@@ -3,6 +3,13 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.5] - 2026-12-18
+
+### Fixed
+- **Single-source-of-truth spool tailer (`internal/apppush`):** Replaced the dual spool + in-memory channel queue with a sequential spool tailer (`spoolPushLoop` / `drainSpool`) and atomic `<spool>.offset` persistence (temp file + `Sync` + `Rename`), eliminating skipped bookings after channel overflow, removing non-portable `O_APPEND` `Seek` calls on Windows, and handling arbitrary `LegacyBridge` outage backlogs and external spool truncation.
+- **TCP write deadlines & pipelined frame boundaries (`internal/helperxml`):** Added `SetWriteDeadline` + write-error handling in `writeResponse` so stalled clients cannot pin connection semaphore slots, tightened the `lr.N == 0` oversized-frame check, and accounted for `reader.Buffered()` when resetting `io.LimitedReader` between pipelined frames.
+- **Shutdown log & bounded simulator memory (`cmd/seki`, `internal/sim`):** Restored final `"seki stopped cleanly"` log after all service defers unwind and capped `sim.Terminal` history slices to `maxSimHistory = 1000`.
+
 ## [0.0.4] - 2026-12-18
 
 ### Added

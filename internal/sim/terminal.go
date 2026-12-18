@@ -14,7 +14,10 @@ import (
 	"github.com/otuschhoff/seki/internal/charset"
 )
 
-const simUDPReadBufSize = 2048
+const (
+	simUDPReadBufSize = 2048
+	maxSimHistory     = 1000
+)
 
 // Terminal simulates a TermProto-compatible UDP terminal.
 type Terminal struct {
@@ -163,11 +166,17 @@ func (t *Terminal) loop(ctx context.Context) {
 			t.mu.Unlock()
 		case TermProto.BlockDataEightAck:
 			t.mu.Lock()
+			if len(t.ackedSwipes) >= maxSimHistory {
+				t.ackedSwipes = t.ackedSwipes[1:]
+			}
 			t.ackedSwipes = append(t.ackedSwipes, pkt.Seq)
 			t.mu.Unlock()
 		case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
 			rec := pkt.PayloadString(t.enc)
 			t.mu.Lock()
+			if len(t.receivedRecs) >= maxSimHistory {
+				t.receivedRecs = t.receivedRecs[1:]
+			}
 			t.receivedRecs = append(t.receivedRecs, rec)
 			t.mu.Unlock()
 			ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: 0})

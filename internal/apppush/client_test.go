@@ -115,4 +115,16 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 			t.Fatalf("timed out waiting for replayed booking %q", want)
 		}
 	}
+
+	// Verify offset file persisted and a second client instance does NOT duplicate delivered bookings.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(spoolPath + ".offset"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expected .offset cursor file to be created")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

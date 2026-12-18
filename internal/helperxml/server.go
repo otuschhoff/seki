@@ -142,20 +142,20 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		if len(line) > 0 {
 			if buf.Len()+len(line) > maxFrameBytes {
 				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-				_, _ = conn.Write([]byte(`<HelperAnswer Status="NACK">frame too large</HelperAnswer>` + "\r\n"))
+				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
 				return
 			}
 			buf.WriteString(line)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				if lr.N == 0 {
+				if lr.N == 0 && buf.Len() >= maxFrameBytes {
 					s.logger.Warn("helperxml single-line frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-					_, _ = conn.Write([]byte(`<HelperAnswer Status="NACK">frame too large</HelperAnswer>` + "\r\n"))
+					_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
 					return
 				}
 				if buf.Len() > 0 {
-					s.processBuffer(ctx, conn, &buf)
+					_ = s.processBuffer(ctx, conn, &buf)
 				}
 			}
 			return
@@ -163,18 +163,31 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		// Helper frames end with </HelperCommand> or self-closing <HelperCommand .../>.
 		cur := buf.String()
 		if strings.Contains(cur, "</HelperCommand>") || (strings.Contains(cur, "<HelperCommand") && strings.Contains(cur, "/>")) {
-			s.processBuffer(ctx, conn, &buf)
-			lr.N = maxFrameBytes + 1
+			if err := s.processBuffer(ctx, conn, &buf); err != nil {
+				return
+			}
+			// Account for any bytes already prefetched by bufio.Reader for the next frame.
+			rem := maxFrameBytes + 1 - int64(reader.Buffered())
+			if rem < 1 {
+				rem = 1
+			}
+			lr.N = rem
 		}
 	}
 }
 
-func (s *Server) processBuffer(ctx context.Context, conn net.Conn, buf *strings.Builder) {
+func (s *Server) processBuffer(ctx context.Context, conn net.Conn, buf *strings.Builder) error {
 	raw := strings.TrimSpace(buf.String())
 	buf.Reset()
 	if raw == "" {
-		return
+		return nil
 	}
 	resp := s.handler.HandleXML(ctx, raw)
-	_, _ = conn.Write([]byte(resp + "\r\n"))
+	return s.writeResponse(conn, resp)
+}
+
+func (s *Server) writeResponse(conn net.Conn, resp string) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(connReadTimeout))
+	_, err := conn.Write([]byte(resp + "\r\n"))
+	return err
 }

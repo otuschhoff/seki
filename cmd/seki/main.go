@@ -26,7 +26,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.4"
+var version = "0.0.5"
 
 const (
 	groupCore   = "core"
@@ -152,6 +152,7 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+			defer logger.Info("seki stopped cleanly")
 
 			pushClient, err := apppush.NewClient(cfg.AppPush, cfg.DataDir, logger)
 			if err != nil {
