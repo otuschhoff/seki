@@ -235,7 +235,10 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if b.Kind == BookingKindStatus {
 		return nil
 	}
-	finr, penr := s.lookupEmployeeByBadge(ctx, b.CompanyID, b.BadgeID)
+	finr, penr, err := s.lookupEmployeeByBadge(ctx, b.CompanyID, b.BadgeID)
+	if err != nil {
+		return err
+	}
 
 	if b.Kind == BookingKindAccess {
 		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
@@ -278,16 +281,19 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	return nil
 }
 
-func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badgeID string) (int, int) {
+func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badgeID string) (int, int, error) {
 	badge := strings.TrimLeft(strings.TrimSpace(badgeID), "0")
 	if badge == "" {
-		return 0, 0
+		if c, convErr := strconv.Atoi(strings.TrimSpace(companyID)); convErr == nil {
+			return c, 0, nil
+		}
+		return 0, 0, nil
 	}
 	now := time.Now()
 	s.cacheMu.RLock()
 	if entry, ok := s.badgeCache[badge]; ok && now.Before(entry.expiresAt) {
 		s.cacheMu.RUnlock()
-		return entry.finr, entry.penr
+		return entry.finr, entry.penr, nil
 	}
 	s.cacheMu.RUnlock()
 
@@ -301,14 +307,17 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 		sql.Named("b2", badge),
 	).Scan(&finr, &penr)
 	if err != nil {
-		if c, convErr := strconv.Atoi(strings.TrimSpace(companyID)); convErr == nil {
-			return c, 0
+		if errors.Is(err, sql.ErrNoRows) {
+			if c, convErr := strconv.Atoi(strings.TrimSpace(companyID)); convErr == nil {
+				return c, 0, nil
+			}
+			return 0, 0, nil
 		}
-		return 0, 0
+		return 0, 0, fmt.Errorf("lookup PERSONAL by badge: %w", err)
 	}
 	empNo, convErr := safeFloatToInt(penr)
 	if convErr != nil {
-		return finr, 0
+		return 0, 0, fmt.Errorf("invalid PENR %v for badge lookup: %w", penr, convErr)
 	}
 	s.cacheMu.Lock()
 	if len(s.badgeCache) >= maxBadgeCacheEntries {
@@ -320,7 +329,7 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 		expiresAt: now.Add(badgeCacheTTL),
 	}
 	s.cacheMu.Unlock()
-	return finr, empNo
+	return finr, empNo, nil
 }
 
 func (s *MSSQLStore) invalidateBadgeCache() {

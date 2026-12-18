@@ -3,6 +3,11 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.5] - 2026-12-18
+
+### Fixed
+- **Propagate transient SQL badge-lookup errors (`adapters/timeaccess/store_mssql.go`):** Updated `MSSQLStore.lookupEmployeeByBadge` to fall back to `(companyID, 0)` only on `sql.ErrNoRows` (unmapped badge), while propagating transient SQL errors and invalid `PENR` bounds from `InsertBooking` so `seki` withholds `<ACK>`/`DataEightAck` and retries instead of writing orphaned zero-`PENR` bookings.
+
 ## [0.3.4] - 2026-12-18
 
 ### Changed

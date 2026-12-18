@@ -20,7 +20,7 @@ import (
 
 const configFilePerm = 0o600
 
-var version = "0.3.4"
+var version = "0.3.5"
 
 type rootOpts struct {
 	logLevel  string
