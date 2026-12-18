@@ -1,0 +1,125 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const clientRequestTimeout = 15 * time.Second
+
+// Client talks to a local sekid instance over its Unix socket or Windows Named Pipe.
+type Client struct {
+	endpoint string
+	http     *http.Client
+}
+
+// NewClient constructs a control IPC client targeting endpoint (or DefaultEndpoint() if empty).
+func NewClient(endpoint string) *Client {
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = DefaultEndpoint()
+	}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialIPC(ctx, endpoint)
+		},
+		DisableCompression: true,
+	}
+	return &Client{
+		endpoint: endpoint,
+		http: &http.Client{
+			Transport: tr,
+			Timeout:   clientRequestTimeout,
+		},
+	}
+}
+
+// Endpoint returns the IPC socket/pipe path used by this client.
+func (c *Client) Endpoint() string {
+	return c.endpoint
+}
+
+// Ping checks whether sekid is reachable and returns runtime metadata.
+func (c *Client) Ping(ctx context.Context) (PingResponse, error) {
+	var resp PingResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/ping", &resp)
+	return resp, err
+}
+
+// ListTerminals returns all configured terminals with live health counters.
+func (c *Client) ListTerminals(ctx context.Context) ([]TerminalInfo, error) {
+	var resp TerminalsResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals", &resp)
+	return resp.Terminals, err
+}
+
+// GetTerminal returns detailed info for one terminal matched by ID, Name, Address, or IP.
+func (c *Client) GetTerminal(ctx context.Context, id string) (TerminalInfo, error) {
+	var resp TerminalInfo
+	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals/"+url.PathEscape(id), &resp)
+	return resp, err
+}
+
+// DBConfig returns the redacted TimeAccess SQL connection configuration.
+func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
+	var resp DBConfigResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/config", &resp)
+	return resp, err
+}
+
+// DBHealth returns live TimeAccess SQL connectivity and catch-up buffer metrics.
+func (c *Client) DBHealth(ctx context.Context) (DBHealthResponse, error) {
+	var resp DBHealthResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/health", &resp)
+	return resp, err
+}
+
+// TriggerDBSync requests an immediate TimeAccess provisioning provisioning sync.
+func (c *Client) TriggerDBSync(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/db/sync", nil)
+}
+
+// ListOrders returns retained Seki orders.
+func (c *Client) ListOrders(ctx context.Context) (OrdersResponse, error) {
+	var resp OrdersResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/orders", &resp)
+	return resp, err
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, method, "http://sekid"+path, nil)
+	if err != nil {
+		return err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("connect to sekid at %q: %w", c.endpoint, err)
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return fmt.Errorf("read sekid response: %w", err)
+	}
+	if res.StatusCode >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
+			return fmt.Errorf("sekid (%d): %s", res.StatusCode, errBody.Error)
+		}
+		return fmt.Errorf("sekid (%d): %s", res.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if dst != nil {
+		if err := json.Unmarshal(body, dst); err != nil {
+			return fmt.Errorf("decode sekid response: %w", err)
+		}
+	}
+	return nil
+}

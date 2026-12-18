@@ -347,9 +347,24 @@ func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) er
 	return d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record)
 }
 
+// Config returns a copy of the daemon's active configuration.
+func (d *Daemon) Config() config.Config {
+	return d.cfg
+}
+
+// ListOrders returns all retained orders for this daemon's client/stream.
+func (d *Daemon) ListOrders() []orders.Order {
+	return d.manager.ListOrders(d.cfg.ClientName, d.cfg.StreamName)
+}
+
 // Health returns a point-in-time snapshot of all configured TermProto terminals.
 func (d *Daemon) Health() []TermProto.TerminalHealth {
 	return d.engine.Health()
+}
+
+// DroppedPackets returns the total inbound UDP packets dropped due to full queues.
+func (d *Daemon) DroppedPackets() uint64 {
+	return d.engine.DroppedPackets()
 }
 
 // HTTPHandler returns an http.Handler serving GET /healthz and GET /metrics for

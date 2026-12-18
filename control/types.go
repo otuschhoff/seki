@@ -1,0 +1,125 @@
+// Package control implements the local management IPC between sekid and sekictl
+// using HTTP+JSON over a Unix domain socket (Linux/macOS) or Windows Named Pipe.
+package control
+
+import (
+	"context"
+	"time"
+
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/orders"
+)
+
+// EnvControlSocket is the environment variable overriding the default IPC endpoint.
+const EnvControlSocket = "SEKI_CONTROL_SOCKET"
+
+// PingResponse is returned by GET /v1/ping.
+type PingResponse struct {
+	Status         string    `json:"status"`
+	Version        string    `json:"version"`
+	PID            int       `json:"pid"`
+	OS             string    `json:"os"`
+	Arch           string    `json:"arch"`
+	StartedAt      time.Time `json:"started_at"`
+	UptimeSeconds  int64     `json:"uptime_seconds"`
+	ClientName     string    `json:"client_name"`
+	StreamName     string    `json:"stream_name"`
+	ReadOnly       bool      `json:"read_only"`
+	DroppedPackets uint64    `json:"dropped_packets"`
+}
+
+// TerminalInfo combines static TerminalConfig and live TerminalHealth.
+type TerminalInfo struct {
+	Name             string    `json:"name"`
+	TerminalID       string    `json:"terminal_id"`
+	Address          string    `json:"address"`
+	IP               string    `json:"ip"`
+	Port             int       `json:"port"`
+	GID              int       `json:"gid"`
+	DID              int       `json:"did"`
+	DeviceRangeStart int       `json:"device_range_start"`
+	DeviceRangeEnd   int       `json:"device_range_end"`
+	Model            string    `json:"model"`
+	ProgramNumber    string    `json:"program_number,omitempty"`
+	DSTExtended      bool      `json:"dst_extended"`
+	BPS              int       `json:"bps"`
+	Mode             int       `json:"mode"`
+	Type             int       `json:"type"`
+	Flags            int       `json:"flags"`
+	Encoding         string    `json:"encoding"`
+	Disabled         bool      `json:"disabled"`
+	Configured       bool      `json:"configured"`
+	Online           bool      `json:"online"`
+	LastSeen         time.Time `json:"last_seen,omitempty"`
+	LastRecvSeq      uint16    `json:"last_recv_seq"`
+	LastSentSeq      uint16    `json:"last_sent_seq"`
+	PacketsIn        uint64    `json:"packets_in"`
+	PacketsOut       uint64    `json:"packets_out"`
+	Retransmits      uint64    `json:"retransmits"`
+	BookingsTotal    uint64    `json:"bookings_total"`
+}
+
+// TerminalsResponse is returned by GET /v1/terminals.
+type TerminalsResponse struct {
+	Terminals []TerminalInfo `json:"terminals"`
+}
+
+// DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
+type DBConfigResponse struct {
+	Configured    bool     `json:"configured"`
+	Mode          string   `json:"mode,omitempty"`
+	Driver        string   `json:"driver,omitempty"`
+	Server        string   `json:"server,omitempty"`
+	Port          string   `json:"port,omitempty"`
+	Database      string   `json:"database,omitempty"`
+	Username      string   `json:"username,omitempty"`
+	Encrypt       string   `json:"encrypt,omitempty"`
+	RedactedDSN   string   `json:"redacted_dsn,omitempty"`
+	Timezone      string   `json:"timezone,omitempty"`
+	SyncTimes     []string `json:"sync_times,omitempty"`
+	StagingDir    string   `json:"staging_dir,omitempty"`
+	AuditDir      string   `json:"audit_dir,omitempty"`
+	BufferFile    string   `json:"buffer_file,omitempty"`
+	WriteAuditLog bool     `json:"write_audit_log"`
+	SendDateTime  bool     `json:"send_date_time"`
+	SendDST       bool     `json:"send_dst"`
+}
+
+// DBHealthResponse is returned by GET /v1/db/health.
+type DBHealthResponse struct {
+	Configured       bool      `json:"configured"`
+	Reachable        bool      `json:"reachable"`
+	LatencyMS        float64   `json:"latency_ms"`
+	CheckedAt        time.Time `json:"checked_at"`
+	Error            string    `json:"error,omitempty"`
+	BufferedPending  int64     `json:"buffered_pending"`
+	ReplayedTotal    uint64    `json:"replayed_total"`
+	BufferFile       string    `json:"buffer_file,omitempty"`
+	BufferLastError  string    `json:"buffer_last_error,omitempty"`
+	LastReplayAt     time.Time `json:"last_replay_at,omitempty"`
+	BookingsReceived uint64    `json:"bookings_received"`
+	BookingsStored   uint64    `json:"bookings_stored"`
+	SyncsCompleted   uint64    `json:"syncs_completed"`
+	SyncsFailed      uint64    `json:"syncs_failed"`
+}
+
+// OrdersResponse is returned by GET /v1/orders.
+type OrdersResponse struct {
+	Orders []orders.Order `json:"orders"`
+}
+
+// DaemonProvider exposes live seki.Daemon state to the control server.
+type DaemonProvider interface {
+	Config() config.Config
+	Health() []TermProto.TerminalHealth
+	ListOrders() []orders.Order
+	DroppedPackets() uint64
+}
+
+// DBProvider optionally exposes TimeAccess SQL configuration, live health, and sync triggers.
+type DBProvider interface {
+	DBConfig() DBConfigResponse
+	DBHealth(ctx context.Context) DBHealthResponse
+	TriggerSync(ctx context.Context) error
+}

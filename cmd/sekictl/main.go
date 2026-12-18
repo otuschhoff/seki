@@ -1,0 +1,119 @@
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/logging"
+)
+
+// version is the semantic release version (override via -ldflags "-X main.version=...").
+var version = "0.4.0"
+
+const (
+	groupDaemon = "daemon"
+	groupDB     = "db"
+	groupConfig = "config"
+	groupTools  = "tools"
+	groupMeta   = "meta"
+
+	simStartupDelay = 150 * time.Millisecond
+	isoDateTimeFmt  = "2006-01-02 15:04:05"
+)
+
+type rootOpts struct {
+	socket    string
+	logLevel  string
+	logFormat string
+	logger    *slog.Logger
+}
+
+func (o *rootOpts) client() *control.Client {
+	return control.NewClient(o.socket)
+}
+
+func main() {
+	opts := &rootOpts{}
+	root := newRootCmd(opts)
+	if err := root.Execute(); err != nil {
+		logger := opts.logger
+		if logger == nil {
+			logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+		}
+		logger.Error("command failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func newRootCmd(opts *rootOpts) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "sekictl",
+		Short:         "CLI for managing, inspecting, and monitoring sekid",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			l, _, err := logging.Setup(config.LoggingConfig{
+				Level:  opts.logLevel,
+				Format: opts.logFormat,
+			}, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			opts.logger = l
+			return nil
+		},
+	}
+
+	root.PersistentFlags().StringVarP(&opts.socket, "socket", "s", control.DefaultEndpoint(), "sekid control socket / Windows named pipe (env: SEKI_CONTROL_SOCKET)")
+	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
+	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
+	_ = root.RegisterFlagCompletionFunc("log-level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		return []string{"debug", "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	_ = root.RegisterFlagCompletionFunc("log-format", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		return []string{"json", "text"}, cobra.ShellCompDirectiveNoFileComp
+	})
+
+	root.AddGroup(
+		&cobra.Group{ID: groupDaemon, Title: "Daemon & Monitoring Commands:"},
+		&cobra.Group{ID: groupDB, Title: "TimeAccess Database Commands:"},
+		&cobra.Group{ID: groupConfig, Title: "Configuration Commands:"},
+		&cobra.Group{ID: groupTools, Title: "Verification & Testing Commands:"},
+		&cobra.Group{ID: groupMeta, Title: "Utility Commands:"},
+	)
+	root.SetHelpCommandGroupID(groupMeta)
+	root.SetCompletionCommandGroupID(groupMeta)
+
+	root.AddCommand(
+		newPingCmd(opts),
+		newTerminalsCmd(opts),
+		newOrdersCmd(opts),
+		newDBCmd(opts),
+		newInitConfigCmd(),
+		newValidateConfigCmd(),
+		newImportINICmd(),
+		newVerifyPCAPCmd(),
+		newSimTerminalCmd(opts),
+		newVersionCmd(),
+	)
+	return root
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "version",
+		Short:   "Print sekictl version",
+		GroupID: groupMeta,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "sekictl %s\n", version)
+			return err
+		},
+	}
+}

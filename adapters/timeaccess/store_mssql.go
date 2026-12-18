@@ -39,6 +39,20 @@ type MSSQLStore struct {
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
 func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
+	store, err := OpenMSSQLStoreLazy(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Ping(ctx); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenMSSQLStoreLazy opens a pooled sql.DB handle without requiring SQL Server
+// to be reachable at startup (ideal when paired with BufferedStore for offline catch-up).
+func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("TimeAccess: sql_dsn is required")
 	}
@@ -49,17 +63,23 @@ func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
 	db.SetMaxOpenConns(sqlMaxOpenConns)
 	db.SetMaxIdleConns(sqlMaxIdleConns)
 	db.SetConnMaxLifetime(sqlConnMaxLifetime)
-
-	pingCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
-	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlserver: %w", err)
-	}
 	return &MSSQLStore{
 		db:         db,
 		badgeCache: make(map[string]badgeCacheEntry),
 	}, nil
+}
+
+// Ping verifies live SQL Server connectivity within sqlPingTimeout.
+func (s *MSSQLStore) Ping(ctx context.Context) error {
+	if s.db == nil {
+		return errors.New("TimeAccess: sql.DB is nil")
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+	if err := s.db.PingContext(pingCtx); err != nil {
+		return fmt.Errorf("ping sqlserver: %w", err)
+	}
+	return nil
 }
 
 func (s *MSSQLStore) Close() error {

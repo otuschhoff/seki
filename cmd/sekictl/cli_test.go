@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/orders"
+)
+
+type stubDaemon struct {
+	cfg    config.Config
+	health []TermProto.TerminalHealth
+}
+
+func (s *stubDaemon) Config() config.Config            { return s.cfg }
+func (s *stubDaemon) Health() []TermProto.TerminalHealth { return s.health }
+func (s *stubDaemon) ListOrders() []orders.Order       { return nil }
+func (s *stubDaemon) DroppedPackets() uint64           { return 0 }
+
+type stubDB struct{}
+
+func (s *stubDB) DBConfig() control.DBConfigResponse {
+	return control.DBConfigResponse{
+		Configured:  true,
+		Mode:        "inmem",
+		Driver:      "sqlserver",
+		Server:      "sql01.corp.example.com",
+		Port:        "1433",
+		Database:    "TimeAccess",
+		Username:    "TimeAccess",
+		Encrypt:     "true",
+		RedactedDSN: "sqlserver://TimeAccess:***@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
+	}
+}
+
+func (s *stubDB) DBHealth(_ context.Context) control.DBHealthResponse {
+	return control.DBHealthResponse{
+		Configured:      true,
+		Reachable:       true,
+		LatencyMS:       2.5,
+		CheckedAt:       time.Now().UTC(),
+		BufferedPending: 3,
+		ReplayedTotal:   12,
+	}
+}
+
+func (s *stubDB) TriggerSync(_ context.Context) error { return nil }
+
+func execCLI(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	opts := &rootOpts{}
+	cmd := newRootCmd(opts)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return stdout.String(), stderr.String(), err
+}
+
+func TestSekictlDaemonCommandsAndExports(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	sock := filepath.Join(tmp, "sekid.sock")
+	cfg := config.DefaultConfig()
+	sd := &stubDaemon{
+		cfg: cfg,
+		health: []TermProto.TerminalHealth{
+			{
+				Name:          cfg.Terminals[0].Name,
+				TerminalID:    cfg.Terminals[0].TerminalID(),
+				IP:            cfg.Terminals[0].IP,
+				Configured:    true,
+				Online:        true,
+				PacketsIn:     100,
+				PacketsOut:    99,
+				BookingsTotal: 5,
+			},
+		},
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := control.NewServer(sock, "0.4.0-test", sd, &stubDB{}, logger)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() { _ = srv.Stop(context.Background()) }()
+
+	// 1. ping
+	out, _, err := execCLI(t, "--socket", sock, "ping")
+	if err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if !strings.Contains(out, "0.4.0-test") || !strings.Contains(out, "EXAMPLE/STREAM01") {
+		t.Fatalf("unexpected ping output:\n%s", out)
+	}
+
+	// 2. terminals list + CSV, JSON, and XLSX exports via tblx
+	csvPath := filepath.Join(tmp, "terms.csv")
+	jsonPath := filepath.Join(tmp, "terms.json")
+	xlsxPath := filepath.Join(tmp, "terms.xlsx")
+	out, _, err = execCLI(t, "--socket", sock, "terminals", "list",
+		"--output-csv="+csvPath,
+		"--output-json="+jsonPath,
+		"--output-xlsx="+xlsxPath,
+	)
+	if err != nil {
+		t.Fatalf("terminals list with exports: %v", err)
+	}
+	if !strings.Contains(out, cfg.Terminals[0].Name) || !strings.Contains(out, "online") {
+		t.Fatalf("unexpected terminals list output:\n%s", out)
+	}
+	for _, p := range []string{csvPath, jsonPath, xlsxPath} {
+		info, statErr := os.Stat(p)
+		if statErr != nil || info.Size() == 0 {
+			t.Fatalf("expected non-empty export file %q: err=%v", p, statErr)
+		}
+	}
+
+	// 3. terminals show
+	out, _, err = execCLI(t, "--socket", sock, "terminals", "show", cfg.Terminals[0].TerminalID())
+	if err != nil {
+		t.Fatalf("terminals show: %v", err)
+	}
+	if !strings.Contains(out, cfg.Terminals[0].IP) || !strings.Contains(out, "100 / 99") {
+		t.Fatalf("unexpected terminals show output:\n%s", out)
+	}
+
+	// 4. db config
+	out, _, err = execCLI(t, "--socket", sock, "db", "config")
+	if err != nil {
+		t.Fatalf("db config: %v", err)
+	}
+	if !strings.Contains(out, "TimeAccess") || !strings.Contains(out, "sql01.corp.example.com") {
+		t.Fatalf("unexpected db config output:\n%s", out)
+	}
+
+	// 5. db health
+	out, _, err = execCLI(t, "--socket", sock, "db", "health")
+	if err != nil {
+		t.Fatalf("db health: %v", err)
+	}
+	if !strings.Contains(out, "2.50") || !strings.Contains(out, "Buffered Bookings") {
+		t.Fatalf("unexpected db health output:\n%s", out)
+	}
+}

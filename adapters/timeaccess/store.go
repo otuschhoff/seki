@@ -24,6 +24,11 @@ type Store interface {
 	Close() error
 }
 
+// Pinger is optionally implemented by Store backends that support health checks.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // MemoryStore is a thread-safe in-memory Store implementation for unit/integration tests.
 type MemoryStore struct {
 	mu          sync.Mutex
@@ -35,6 +40,14 @@ type MemoryStore struct {
 	Bookings    []ParsedBooking
 	Events      []string
 	InsertErr   error // optional injected error to test fallback spooling
+	PingErr     error // optional injected error to test DB health checks
+}
+
+// Ping returns PingErr (nil when healthy).
+func (m *MemoryStore) Ping(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.PingErr
 }
 
 // NewMemoryStore initializes an empty MemoryStore.

@@ -3,6 +3,19 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.0] - 2026-12-18
+
+### Added
+- **Split daemon & CLI binaries (`cmd/sekid`, `cmd/sekictl`, `deploy/systemd/sekid.service`):**
+  - Added `sekid`, a dedicated service daemon supporting Linux `systemd` (`Type=notify` + watchdog) and native Windows Service Control Manager (`golang.org/x/sys/windows/svc`), with optional integrated TimeAccess SQL bridge (`--bridge-config`).
+  - Added `sekictl`, a Cobra management CLI using `github.com/otuschhoff/tblx` for table rendering, view filtering/sorting (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports (`ping`, `terminals [list|show]`, `orders`, `db [config|health|sync]`, plus config/pcap/sim tools).
+- **Local management IPC (`control/`):** Added HTTP+JSON IPC over Unix domain sockets (default `/run/seki/sekid.sock`, `0660`) on Linux/macOS and Windows Named Pipes (`\\.\pipe\sekid` via `github.com/Microsoft/go-winio`, ACL-restricted) on Windows, configurable via `control_socket` or `SEKI_CONTROL_SOCKET`.
+- **OS logging + separate syslog (`logging/`, `config`):** Added native OS logging (Windows Event Log / systemd journald) alongside an independent cross-platform RFC 5424 syslog `slog.Handler` (`udp`, `tcp`, `unix`) with automatic reconnect.
+- **TimeAccess SQL catch-up buffer & DB inspection (`adapters/timeaccess/buffer.go`, `store_mssql.go`):** Added `BufferedStore` (crash-safe JSONL booking spool + atomic `.offset` cursor + background FIFO replay worker) so swipes are never lost during SQL Server outages, `OpenMSSQLStoreLazy`, `Pinger`/`Ping`, and password-redacting `SanitizeDSN`.
+
+### Changed
+- **Unified Go module & build targets (`go.mod`, `Makefile`):** Folded `adapters/timeaccess` into the root `seki` module (preserving import path `seki/adapters/timeaccess`), replaced `cmd/seki` and `deploy/systemd/seki.service` with `cmd/sekid`, `cmd/sekictl`, and `deploy/systemd/sekid.service`, and added `Daemon.Config()`, `Daemon.ListOrders()`, and `Daemon.DroppedPackets()`.
+
 ## [0.3.5] - 2026-12-18
 
 ### Fixed

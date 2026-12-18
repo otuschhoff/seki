@@ -50,15 +50,17 @@ type Config struct {
 	Streams       []string `json:"streams,omitempty"`        // e.g. ["STREAM01"] (empty = auto-discover via ReadStreams)
 
 	// Scheduling & polling intervals:
-	Timezone           string          `json:"timezone,omitempty"`   // IANA timezone for booking timestamps & sync_times (default "Europe/Berlin")
-	SyncTimes          []string        `json:"sync_times"`           // daily HH:MM list, default 04:00..19:00 every 3h
-	PollFlagsInterval  config.Duration `json:"poll_flags_interval"`  // default 10s (FLAGS 5555/5556)
-	BadgeQueueInterval config.Duration `json:"badge_queue_interval"` // default 1m (AUSWEISWARTESCHLANGE)
-	OrderPollTimeout   config.Duration `json:"order_poll_timeout"`   // default 60s
-	SendDateTime       bool            `json:"send_date_time"`       // send DateTimeWrite on sync
-	SendDST            bool            `json:"send_dst"`             // send DaylightSavingTime on sync
-	WriteAuditLog      bool            `json:"write_audit_log"`      // append bookings_*.dat locally
-	AuditDir           string          `json:"audit_dir,omitempty"`  // directory for bookings_*.dat & fallback spool
+	Timezone             string          `json:"timezone,omitempty"`               // IANA timezone for booking timestamps & sync_times (default "Europe/Berlin")
+	SyncTimes            []string        `json:"sync_times"`                       // daily HH:MM list, default 04:00..19:00 every 3h
+	PollFlagsInterval    config.Duration `json:"poll_flags_interval"`              // default 10s (FLAGS 5555/5556)
+	BadgeQueueInterval   config.Duration `json:"badge_queue_interval"`             // default 1m (AUSWEISWARTESCHLANGE)
+	OrderPollTimeout     config.Duration `json:"order_poll_timeout"`               // default 60s
+	SendDateTime         bool            `json:"send_date_time"`                   // send DateTimeWrite on sync
+	SendDST              bool            `json:"send_dst"`                         // send DaylightSavingTime on sync
+	WriteAuditLog        bool            `json:"write_audit_log"`                  // append bookings_*.dat locally
+	AuditDir             string          `json:"audit_dir,omitempty"`              // directory for bookings_*.dat & fallback spool
+	BufferFile           string          `json:"buffer_file,omitempty"`            // durable booking catch-up spool path when SQL is down
+	BufferReplayInterval config.Duration `json:"buffer_replay_interval,omitempty"` // default 10s
 
 	// Layout describes the fixed-width TerminalDefinition record positions.
 	Layout BookingLayout `json:"booking_layout"`

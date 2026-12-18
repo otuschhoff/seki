@@ -1,5 +1,5 @@
 [Unit]
-Description=seki — Seki Unified Terminal Server & Helper
+Description=sekid — Seki Unified Terminal Server & Helper Daemon
 Documentation=https://github.com/otuschhoff/seki
 After=network-online.target
 Wants=network-online.target
@@ -11,15 +11,18 @@ WatchdogSec=30s
 User=seki
 Group=seki
 
-# /etc/seki for seki.json, /var/lib/seki for orders.json, spool & audit files
+# /etc/seki for seki.json, /var/lib/seki for orders.json, spool & catch-up buffer,
+# /run/seki for sekid.sock (local management IPC for sekictl)
 ConfigurationDirectory=seki
 ConfigurationDirectoryMode=0750
 StateDirectory=seki
 StateDirectoryMode=0750
+RuntimeDirectory=seki
+RuntimeDirectoryMode=0750
 WorkingDirectory=/var/lib/seki
 
-ExecStartPre=/usr/local/bin/seki validate-config --config /etc/seki/seki.json
-ExecStart=/usr/local/bin/seki run --config /etc/seki/seki.json --log-format json --log-level info
+ExecStartPre=/usr/local/bin/sekictl validate-config --config /etc/seki/seki.json
+ExecStart=/usr/local/bin/sekid --config /etc/seki/seki.json --control-socket /run/seki/sekid.sock --log-format json --log-level info
 
 Restart=on-failure
 RestartSec=5s
@@ -28,10 +31,10 @@ RestartSec=5s
 TimeoutStopSec=25s
 KillSignal=SIGTERM
 
-# Logging to journald (structured JSON on stderr)
+# Logging to journald (structured JSON on stderr); optional separate syslog via --syslog-addr
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=seki
+SyslogIdentifier=sekid
 
 # Hardening (all bound ports are >1024: UDP 30464, TCP 3001, TCP 9100)
 NoNewPrivileges=yes

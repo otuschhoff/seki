@@ -1,0 +1,465 @@
+package TimeAccess
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/otuschhoff/seki/internal/fsutil"
+)
+
+const (
+	defaultBufferReplayInterval = 10 * time.Second
+	defaultBufferFileName       = "timeaccess_bookings.spool"
+	bufferScannerMaxBytes       = 64 * 1024
+)
+
+// DSNInfo holds sanitized (password-redacted) SQL Server connection metadata.
+type DSNInfo struct {
+	Driver      string `json:"driver"`
+	Server      string `json:"server"`
+	Port        string `json:"port"`
+	Database    string `json:"database"`
+	Username    string `json:"username"`
+	Encrypt     string `json:"encrypt"`
+	RedactedDSN string `json:"redacted_dsn"`
+}
+
+// SanitizeDSN parses a sqlserver:// DSN and strips any password so it is safe
+// to display in sekictl or logs.
+func SanitizeDSN(dsn string) DSNInfo {
+	info := DSNInfo{Driver: "sqlserver"}
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return info
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" {
+		info.RedactedDSN = "<unparseable-dsn-redacted>"
+		return info
+	}
+	info.Driver = u.Scheme
+	info.Server = u.Hostname()
+	info.Port = u.Port()
+	if info.Port == "" {
+		info.Port = "1433"
+	}
+	if u.User != nil {
+		info.Username = u.User.Username()
+		if _, hasPass := u.User.Password(); hasPass {
+			u.User = url.UserPassword(info.Username, "***")
+		}
+	}
+	q := u.Query()
+	for k, vals := range q {
+		if len(vals) == 0 {
+			continue
+		}
+		switch strings.ToLower(k) {
+		case "database":
+			info.Database = vals[0]
+		case "encrypt":
+			info.Encrypt = vals[0]
+		case "password", "pwd":
+			q.Set(k, "***")
+		}
+	}
+	u.RawQuery = q.Encode()
+	info.RedactedDSN = u.String()
+	return info
+}
+
+// BufferStats summarizes the current state of the local DB catch-up buffer.
+type BufferStats struct {
+	BufferFile    string    `json:"buffer_file"`
+	PendingCount  int64     `json:"pending_count"`
+	ReplayedTotal uint64    `json:"replayed_total"`
+	LastError     string    `json:"last_error,omitempty"`
+	LastReplayAt  time.Time `json:"last_replay_at,omitempty"`
+}
+
+// BufferedStore wraps any Store with a crash-safe local JSONL booking buffer.
+// When the TimeAccess SQL Server is unreachable, InsertBooking durably appends
+// the booking to disk and returns nil so terminals do not stall or overflow
+// their internal ring buffers. A background replay loop automatically drains
+// buffered bookings in strict FIFO order once SQL Server recovers.
+type BufferedStore struct {
+	inner          Store
+	bufferPath     string
+	offsetPath     string
+	replayInterval time.Duration
+	logger         *slog.Logger
+
+	mu       sync.Mutex // guards spool file writes, offset updates, and compaction
+	offset   int64
+	pending  atomic.Int64
+	replayed atomic.Uint64
+
+	errMu        sync.RWMutex
+	lastError    string
+	lastReplayAt time.Time
+
+	wakeCh chan struct{}
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewBufferedStore wraps inner with durable booking buffering at bufferPath.
+// Any un-replayed records already present on disk from a previous crash/restart
+// are counted immediately and drained once StartReplay runs.
+func NewBufferedStore(inner Store, bufferPath string, replayInterval time.Duration, logger *slog.Logger) (*BufferedStore, error) {
+	if inner == nil {
+		return nil, errors.New("TimeAccess: inner store is required")
+	}
+	if strings.TrimSpace(bufferPath) == "" {
+		return nil, errors.New("TimeAccess: bufferPath is required")
+	}
+	if replayInterval <= 0 {
+		replayInterval = defaultBufferReplayInterval
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if err := os.MkdirAll(filepath.Dir(bufferPath), fsutil.DirPerm); err != nil {
+		return nil, fmt.Errorf("create buffer dir: %w", err)
+	}
+
+	bs := &BufferedStore{
+		inner:          inner,
+		bufferPath:     bufferPath,
+		offsetPath:     bufferPath + ".offset",
+		replayInterval: replayInterval,
+		logger:         logger.With("component", "TimeAccess-buffer"),
+		wakeCh:         make(chan struct{}, 1),
+	}
+	bs.offset = bs.loadOffset()
+	bs.pending.Store(bs.countPendingLocked())
+	return bs, nil
+}
+
+// StartReplay starts the background SQL catch-up worker.
+func (s *BufferedStore) StartReplay(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.replayLoop(runCtx)
+	}()
+	if s.pending.Load() > 0 {
+		s.triggerReplay()
+	}
+}
+
+// StopReplay stops the background catch-up worker cleanly.
+func (s *BufferedStore) StopReplay() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.wg.Wait()
+}
+
+// Stats returns a point-in-time snapshot of buffer backlog and replay counters.
+func (s *BufferedStore) Stats() BufferStats {
+	s.errMu.RLock()
+	lastErr := s.lastError
+	lastAt := s.lastReplayAt
+	s.errMu.RUnlock()
+	return BufferStats{
+		BufferFile:    s.bufferPath,
+		PendingCount:  s.pending.Load(),
+		ReplayedTotal: s.replayed.Load(),
+		LastError:     lastErr,
+		LastReplayAt:  lastAt,
+	}
+}
+
+// Ping checks the underlying store's health if it implements Pinger.
+func (s *BufferedStore) Ping(ctx context.Context) error {
+	if p, ok := s.inner.(Pinger); ok {
+		return p.Ping(ctx)
+	}
+	return nil
+}
+
+func (s *BufferedStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
+	return s.inner.LoadActiveTerminals(ctx)
+}
+
+func (s *BufferedStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
+	return s.inner.LoadActiveEmployees(ctx, filter)
+}
+
+func (s *BufferedStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
+	return s.inner.LoadAccessRules(ctx)
+}
+
+func (s *BufferedStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
+	return s.inner.PopBadgeQueue(ctx)
+}
+
+func (s *BufferedStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
+	return s.inner.PollAndClearFlag(ctx, flnr)
+}
+
+func (s *BufferedStore) WriteEvent(ctx context.Context, level int, msg string) error {
+	return s.inner.WriteEvent(ctx, level, msg)
+}
+
+func (s *BufferedStore) Close() error {
+	s.StopReplay()
+	return s.inner.Close()
+}
+
+// InsertBooking writes directly to SQL Server when healthy and no backlog exists.
+// If SQL Server fails or a backlog is already queued (preserving strict FIFO order),
+// it durably appends the booking to the local spool file and returns nil.
+func (s *BufferedStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
+	if b.Kind == BookingKindStatus {
+		return nil
+	}
+	if s.pending.Load() == 0 {
+		if err := s.inner.InsertBooking(ctx, b); err == nil {
+			return nil
+		} else {
+			s.recordError(err)
+			s.logger.Warn("TimeAccess SQL insert failed; buffering booking locally for catch-up",
+				"terminal", b.Terminal, "code", b.Code, "err", err)
+		}
+	}
+	if err := s.appendBuffer(b); err != nil {
+		return fmt.Errorf("durable buffer append failed: %w", err)
+	}
+	s.triggerReplay()
+	return nil
+}
+
+// DrainOnce attempts to replay all currently buffered bookings to SQL Server in FIFO order.
+// Returns the number of bookings replayed and the first error encountered (if any).
+func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f, err := os.Open(s.bufferPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.pending.Store(0)
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if s.offset > info.Size() {
+		s.offset = 0
+	}
+	if s.offset == info.Size() {
+		s.pending.Store(0)
+		if info.Size() > 0 {
+			_ = f.Close()
+			s.compactLocked()
+		}
+		return 0, nil
+	}
+	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+
+	r := bufio.NewReaderSize(f, bufferScannerMaxBytes)
+	replayed := 0
+	for {
+		if ctx.Err() != nil {
+			return replayed, ctx.Err()
+		}
+		line, err := r.ReadBytes('\n')
+		if len(line) == 0 && errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return replayed, err
+		}
+		// If a trailing line lacks '\n', wait until complete.
+		if line[len(line)-1] != '\n' {
+			break
+		}
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			var b ParsedBooking
+			if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
+				s.logger.Warn("skipping corrupt buffered booking line", "offset", s.offset, "err", jerr)
+			} else {
+				if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
+					s.recordError(ierr)
+					return replayed, ierr
+				}
+				replayed++
+				s.replayed.Add(1)
+			}
+		}
+		s.offset += int64(len(line))
+		s.saveOffsetLocked(s.offset)
+		if cur := s.pending.Add(-1); cur < 0 {
+			s.pending.Store(0)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+	}
+
+	if replayed > 0 {
+		s.errMu.Lock()
+		s.lastError = ""
+		s.lastReplayAt = time.Now().UTC()
+		s.errMu.Unlock()
+		s.logger.Info("replayed buffered bookings to TimeAccess SQL", "count", replayed, "remaining", s.pending.Load())
+	}
+
+	if s.offset >= info.Size() {
+		_ = f.Close()
+		s.compactLocked()
+		s.pending.Store(0)
+	}
+	return replayed, nil
+}
+
+func (s *BufferedStore) replayLoop(ctx context.Context) {
+	ticker := time.NewTicker(s.replayInterval)
+	defer ticker.Stop()
+
+	runDrain := func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.logger.Error("panic recovered in TimeAccess buffer replay", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		if s.pending.Load() == 0 {
+			return
+		}
+		if _, err := s.DrainOnce(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Debug("buffered booking replay deferred; SQL still unreachable", "pending", s.pending.Load(), "err", err)
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.wakeCh:
+			runDrain()
+		case <-ticker.C:
+			runDrain()
+		}
+	}
+}
+
+func (s *BufferedStore) triggerReplay() {
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *BufferedStore) appendBuffer(b ParsedBooking) error {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(s.bufferPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.pending.Add(1)
+	return nil
+}
+
+func (s *BufferedStore) compactLocked() {
+	if err := os.Truncate(s.bufferPath, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logger.Warn("failed compacting booking buffer", "path", s.bufferPath, "err", err)
+		return
+	}
+	s.offset = 0
+	s.saveOffsetLocked(0)
+}
+
+func (s *BufferedStore) loadOffset() int64 {
+	raw, err := os.ReadFile(s.offsetPath)
+	if err != nil {
+		return 0
+	}
+	off, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || off < 0 {
+		return 0
+	}
+	return off
+}
+
+func (s *BufferedStore) saveOffsetLocked(off int64) {
+	if err := fsutil.AtomicWriteFile(s.offsetPath, []byte(strconv.FormatInt(off, 10)+"\n"), fsutil.FilePerm); err != nil {
+		s.logger.Warn("failed persisting booking buffer offset", "path", s.offsetPath, "err", err)
+	}
+}
+
+func (s *BufferedStore) countPendingLocked() int64 {
+	f, err := os.Open(s.bufferPath)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || s.offset >= info.Size() {
+		return 0
+	}
+	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+		return 0
+	}
+	var count int64
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 4096), bufferScannerMaxBytes)
+	for sc.Scan() {
+		if strings.TrimSpace(sc.Text()) != "" {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *BufferedStore) recordError(err error) {
+	if err == nil {
+		return
+	}
+	s.errMu.Lock()
+	s.lastError = err.Error()
+	s.errMu.Unlock()
+}

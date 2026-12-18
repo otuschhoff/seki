@@ -87,21 +87,41 @@ func (d Duration) Std() time.Duration {
 
 // Config is the top-level configuration for seki.
 type Config struct {
-	ClientName   string           `json:"client_name"`
-	StreamName   string           `json:"stream_name"`
-	HostIP       string           `json:"host_ip"`
-	Timezone     string           `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
-	UDPListen    string           `json:"udp_listen"`
-	HelperListen string           `json:"helper_listen"`
-	MetricsAddr  string           `json:"metrics_addr"`
-	DataDir      string           `json:"data_dir"`
-	StagingDir   string           `json:"staging_dir"`
-	ReadOnly     bool             `json:"read_only_terminals"`
-	ShutdownMode string           `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
-	BackupTime   string           `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
-	AppPush      AppPushConfig    `json:"app_push"`
-	Timings      TimingConfig     `json:"timings"`
-	Terminals    []TerminalConfig `json:"terminals"`
+	ClientName    string           `json:"client_name"`
+	StreamName    string           `json:"stream_name"`
+	HostIP        string           `json:"host_ip"`
+	Timezone      string           `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
+	UDPListen     string           `json:"udp_listen"`
+	HelperListen  string           `json:"helper_listen"`
+	MetricsAddr   string           `json:"metrics_addr"`
+	ControlSocket string           `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
+	DataDir       string           `json:"data_dir"`
+	StagingDir    string           `json:"staging_dir"`
+	ReadOnly      bool             `json:"read_only_terminals"`
+	ShutdownMode  string           `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
+	BackupTime    string           `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
+	Logging       LoggingConfig    `json:"logging,omitempty"`
+	AppPush       AppPushConfig    `json:"app_push"`
+	Timings       TimingConfig     `json:"timings"`
+	Terminals     []TerminalConfig `json:"terminals"`
+}
+
+// LoggingConfig configures daemon OS logging (systemd/journald or Windows Event Log)
+// and optional separate RFC 5424 syslog forwarding.
+type LoggingConfig struct {
+	Level  string       `json:"level,omitempty"`  // debug, info, warn, error
+	Format string       `json:"format,omitempty"` // json, text
+	OSLog  bool         `json:"os_log,omitempty"` // enable OS native log (Windows Event Log / journald)
+	Syslog SyslogConfig `json:"syslog,omitempty"`
+}
+
+// SyslogConfig configures a separate syslog destination (local Unix /dev/log or remote UDP/TCP).
+type SyslogConfig struct {
+	Enabled  bool   `json:"enabled,omitempty"`
+	Network  string `json:"network,omitempty"`  // "udp", "tcp", or "unix" (default "udp")
+	Address  string `json:"address,omitempty"`  // e.g. "127.0.0.1:514" or "/dev/log"
+	Tag      string `json:"tag,omitempty"`      // default "sekid"
+	Facility string `json:"facility,omitempty"` // daemon, local0..local7 (default "daemon")
 }
 
 // Location returns the configured *time.Location for terminal clock/DST commands,
