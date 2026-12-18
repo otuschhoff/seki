@@ -136,11 +136,6 @@ func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []
 }
 
 func (t *Terminal) loop(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.logger.Error("panic recovered in sim-terminal loop", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
 	buf := make([]byte, simUDPReadBufSize)
 	for {
 		n, from, err := t.conn.ReadFromUDP(buf)
@@ -150,41 +145,54 @@ func (t *Terminal) loop(ctx context.Context) {
 			}
 			continue
 		}
-		pkt, err := TermProto.Decode(buf[:n])
-		if err != nil {
-			t.logger.Warn("sim-terminal decode error", "err", err)
-			continue
+		t.safeHandlePacket(buf[:n], from)
+	}
+}
+
+func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.logger.Error("panic recovered in sim-terminal handler", "panic", r, "stack", string(debug.Stack()))
 		}
-		switch pkt.Type {
-		case TermProto.BlockConfigData:
-			t.mu.Lock()
-			t.configured = true
-			t.mu.Unlock()
-		case TermProto.BlockLivePulse:
-			t.mu.Lock()
-			t.livePulses++
-			t.mu.Unlock()
-		case TermProto.BlockDataEightAck:
-			t.mu.Lock()
-			if len(t.ackedSwipes) >= maxSimHistory {
-				t.ackedSwipes = t.ackedSwipes[1:]
-			}
+	}()
+	pkt, err := TermProto.Decode(raw)
+	if err != nil {
+		t.logger.Warn("sim-terminal decode error", "err", err)
+		return
+	}
+	switch pkt.Type {
+	case TermProto.BlockConfigData:
+		t.mu.Lock()
+		t.configured = true
+		t.mu.Unlock()
+	case TermProto.BlockLivePulse:
+		t.mu.Lock()
+		t.livePulses++
+		t.mu.Unlock()
+	case TermProto.BlockDataEightAck:
+		t.mu.Lock()
+		if len(t.ackedSwipes) >= maxSimHistory {
+			copy(t.ackedSwipes, t.ackedSwipes[1:])
+			t.ackedSwipes[len(t.ackedSwipes)-1] = pkt.Seq
+		} else {
 			t.ackedSwipes = append(t.ackedSwipes, pkt.Seq)
-			t.mu.Unlock()
-		case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
-			rec := pkt.PayloadString(t.enc)
-			t.mu.Lock()
-			if len(t.receivedRecs) >= maxSimHistory {
-				t.receivedRecs = t.receivedRecs[1:]
-			}
-			t.receivedRecs = append(t.receivedRecs, rec)
-			t.mu.Unlock()
-			ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
-			if err == nil {
-				_, _ = t.conn.WriteToUDP(ack, from)
-			}
-		default:
-			t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)
 		}
+		t.mu.Unlock()
+	case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
+		rec := pkt.PayloadString(t.enc)
+		t.mu.Lock()
+		if len(t.receivedRecs) >= maxSimHistory {
+			copy(t.receivedRecs, t.receivedRecs[1:])
+			t.receivedRecs[len(t.receivedRecs)-1] = rec
+		} else {
+			t.receivedRecs = append(t.receivedRecs, rec)
+		}
+		t.mu.Unlock()
+		ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
+		if err == nil {
+			_, _ = t.conn.WriteToUDP(ack, from)
+		}
+	default:
+		t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)
 	}
 }

@@ -27,7 +27,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.7"
+var version = "0.0.8"
 
 const (
 	groupCore   = "core"

@@ -65,10 +65,11 @@ type Manager struct {
 	sender RecordSender
 	logger *slog.Logger
 
-	queue  chan string
-	seq    atomic.Uint64
-	wg     sync.WaitGroup
-	cancel context.CancelFunc
+	queue   chan string
+	seq     atomic.Uint64
+	wg      sync.WaitGroup
+	cancel  context.CancelFunc
+	stopped atomic.Bool
 
 	ordersTotal  atomic.Uint64
 	ordersFailed atomic.Uint64
@@ -109,7 +110,11 @@ func (m *Manager) Start(ctx context.Context) {
 }
 
 // Stop waits for in-flight order processing to finish.
+// Calling Stop multiple times is safe and idempotent.
 func (m *Manager) Stop() {
+	if !m.stopped.CompareAndSwap(false, true) {
+		return
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}

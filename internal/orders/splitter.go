@@ -121,12 +121,28 @@ func decodeUTF16(b []byte, order binary.ByteOrder) string {
 	return string(utf16.Decode(u16))
 }
 
-func encodeUTF16BEWithBOM(s string) []byte {
-	u16 := utf16.Encode([]rune(s))
-	out := make([]byte, len(bomUTF16BE)+len(u16)*2)
+func encodeLinesUTF16BEWithBOM(lines []string) []byte {
+	estRunes := 0
+	for _, l := range lines {
+		estRunes += len(l) + 2
+	}
+	out := make([]byte, len(bomUTF16BE), len(bomUTF16BE)+estRunes*2)
 	copy(out, bomUTF16BE)
-	for i, v := range u16 {
-		binary.BigEndian.PutUint16(out[2+2*i:4+2*i], v)
+	appendRune := func(r rune) {
+		if r <= 0xFFFF {
+			out = binary.BigEndian.AppendUint16(out, uint16(r))
+			return
+		}
+		r1, r2 := utf16.EncodeRune(r)
+		out = binary.BigEndian.AppendUint16(out, uint16(r1))
+		out = binary.BigEndian.AppendUint16(out, uint16(r2))
+	}
+	for _, l := range lines {
+		for _, r := range l {
+			appendRune(r)
+		}
+		appendRune('\r')
+		appendRune('\n')
 	}
 	return out
 }
@@ -146,12 +162,7 @@ func WriteAuditFiles(dir, suffix string, byAddr map[string][]string) error {
 			continue
 		}
 		fname := filepath.Join(dir, fmt.Sprintf("terminal%02d%02d.%s", gid, did, suffix))
-		var b strings.Builder
-		for _, l := range lines {
-			b.WriteString(l)
-			b.WriteString("\r\n")
-		}
-		if err := fsutil.AtomicWriteFile(fname, encodeUTF16BEWithBOM(b.String()), fsutil.FilePerm); err != nil {
+		if err := fsutil.AtomicWriteFile(fname, encodeLinesUTF16BEWithBOM(lines), fsutil.FilePerm); err != nil {
 			return err
 		}
 	}

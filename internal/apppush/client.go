@@ -54,6 +54,7 @@ type Client struct {
 	memCh    chan string   // fallback in-memory queue when spoolPath == ""
 	wg       sync.WaitGroup
 	cancel   context.CancelFunc
+	stopped  atomic.Bool
 
 	spooledTotal   atomic.Uint64
 	pushedTotal    atomic.Uint64
@@ -134,7 +135,11 @@ func (c *Client) Start(ctx context.Context) {
 }
 
 // Stop stops the push loop, waits for exit, and closes the persistent spool file.
+// Calling Stop multiple times is safe and idempotent.
 func (c *Client) Stop() {
+	if !c.stopped.CompareAndSwap(false, true) {
+		return
+	}
 	if c.cancel != nil {
 		c.cancel()
 	}
@@ -231,7 +236,7 @@ func (c *Client) loadOffset() int64 {
 }
 
 func (c *Client) saveOffset(off int64) {
-	if c.offsetPath == "" || off <= 0 {
+	if c.offsetPath == "" || off < 0 {
 		return
 	}
 	data := []byte(strconv.FormatInt(off, 10) + "\n")
@@ -296,10 +301,13 @@ func (c *Client) drainSpool(ctx context.Context, tail *spoolTailer, offset int64
 	if tail.f != nil {
 		pathStat, pErr := os.Stat(c.spoolPath)
 		fdStat, fErr := tail.f.Stat()
-		if pErr != nil || fErr != nil || !os.SameFile(pathStat, fdStat) || pathStat.Size() < offset {
+		rotated := pErr == nil && fErr == nil && !os.SameFile(pathStat, fdStat)
+		truncated := pErr == nil && pathStat.Size() < offset
+		if pErr != nil || fErr != nil || rotated || truncated {
 			tail.close()
-			if pErr == nil && pathStat.Size() < offset {
+			if rotated || truncated {
 				offset = 0
+				c.saveOffset(0)
 			}
 		}
 	}

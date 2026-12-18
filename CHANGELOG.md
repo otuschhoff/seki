@@ -3,6 +3,18 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.8] - 2026-12-18
+
+### Fixed
+- **Non-blocking shutdown & spool rotation (`internal/TermProto`, `internal/apppush`, `internal/helperxml`, `internal/orders`):**
+  - Added `doneCh` + `ErrEngineStopped` in `terminalActor.SendRecord` so concurrent callers cannot block after `Engine.Stop()`.
+  - Fixed external spool file rotation in `apppush.drainSpool` to reset and persist `offset = 0` on both `!os.SameFile` rotation and truncation (`saveOffset` now accepts `off >= 0`).
+  - Made `Stop()` idempotent via `atomic.Bool` across `apppush.Client`, `helperxml.Server`, and `orders.Manager`.
+- **Simulator panic resilience & UTF-8 safety (`internal/sim`, `internal/TermProto`):** Scoped panic recovery per datagram in `sim.Terminal`, switched history caps to in-place `copy` shifting to avoid retaining evicted strings, and made `readOnly` log prefix truncation UTF-8 rune-safe.
+
+### Changed
+- **Allocation reduction (`internal/orders`, `internal/helperxml`):** Replaced 4-allocation `WriteAuditFiles` UTF-16 BE conversion with single-allocation `encodeLinesUTF16BEWithBOM`, and eliminated extra string concatenation in `helperxml.Server.writeResponse`.
+
 ## [0.0.7] - 2026-12-18
 
 ### Fixed

@@ -11,6 +11,7 @@ import (
 	"net"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,10 +33,11 @@ type Server struct {
 	handler    *Handler
 	logger     *slog.Logger
 
-	ln     net.Listener
-	sem    chan struct{}
-	wg     sync.WaitGroup
-	cancel context.CancelFunc
+	ln      net.Listener
+	sem     chan struct{}
+	wg      sync.WaitGroup
+	cancel  context.CancelFunc
+	stopped atomic.Bool
 }
 
 // NewServer creates a Helper XML TCP server wired to streams and ord.
@@ -82,7 +84,11 @@ func (s *Server) Addr() net.Addr {
 }
 
 // Stop closes the listener and waits for active client handlers to drain.
+// Calling Stop multiple times is safe and idempotent.
 func (s *Server) Stop() error {
+	if !s.stopped.CompareAndSwap(false, true) {
+		return nil
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -205,6 +211,10 @@ func isCompleteHelperFrame(cur []byte) bool {
 
 func (s *Server) writeResponse(conn net.Conn, resp string) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(connReadTimeout))
-	_, err := conn.Write([]byte(resp + "\r\n"))
+	buf := make([]byte, len(resp)+2)
+	copy(buf, resp)
+	buf[len(resp)] = '\r'
+	buf[len(resp)+1] = '\n'
+	_, err := conn.Write(buf)
 	return err
 }

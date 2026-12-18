@@ -80,6 +80,7 @@ type terminalActor struct {
 
 	inCh   chan inboundDatagram
 	sendCh chan sendRequest
+	doneCh chan struct{}
 	txBuf  [MaxPacketLen]byte // owned by actor goroutine for inbound replies (LivePulse/DataEightAck/ConfigData)
 	cmdBuf [MaxPacketLen]byte // owned by actor goroutine for outbound DataEleven retries (never aliases txBuf)
 
@@ -123,6 +124,7 @@ func newTerminalActor(
 		logger:     logger.With("terminal", cfg.Name, "ip", cfg.IP, "tid", cfg.TerminalID()),
 		inCh:       make(chan inboundDatagram, 64),
 		sendCh:     make(chan sendRequest, 32),
+		doneCh:     make(chan struct{}),
 		peerPort:   uint16(cfg.Port),
 	}
 }
@@ -163,6 +165,7 @@ func (a *terminalActor) peerAddr() netip.AddrPort {
 }
 
 func (a *terminalActor) run(ctx context.Context) {
+	defer close(a.doneCh)
 	for {
 		select {
 		case <-ctx.Done():
@@ -317,8 +320,8 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, record string) sendResult {
 	if a.readOnly {
 		prefix := record
-		if len(prefix) > 4 {
-			prefix = prefix[:4]
+		if runes := []rune(record); len(runes) > 4 {
+			prefix = string(runes[:4])
 		}
 		a.logger.Warn("read-only mode: suppressed outbound terminal record", "prefix", prefix, "len", len(record))
 		return sendResult{ackStatus: AckStatusOK, dialogAnswer: "DRY_RUN"}
@@ -405,15 +408,23 @@ func (a *terminalActor) SendRecord(ctx context.Context, record string) (uint16, 
 	select {
 	case <-ctx.Done():
 		return 0, "", ctx.Err()
+	case <-a.doneCh:
+		return 0, "", ErrEngineStopped
 	case a.sendCh <- req:
 	}
 	select {
 	case <-ctx.Done():
 		return 0, "", ctx.Err()
+	case <-a.doneCh:
+		return 0, "", ErrEngineStopped
 	case res := <-req.respCh:
 		return res.ackStatus, res.dialogAnswer, res.err
 	}
 }
 
-// ErrUnknownTerminal is returned when a record targets an unconfigured terminal.
-var ErrUnknownTerminal = errors.New("TermProto: unknown terminal")
+var (
+	// ErrUnknownTerminal is returned when a record targets an unconfigured terminal.
+	ErrUnknownTerminal = errors.New("TermProto: unknown terminal")
+	// ErrEngineStopped is returned when SendRecord is called on a stopped terminal actor.
+	ErrEngineStopped = errors.New("TermProto: engine stopped")
+)
