@@ -23,6 +23,7 @@ const (
 	httpReadTimeout       = 5 * time.Second
 	httpWriteTimeout      = 10 * time.Second
 	httpIdleTimeout       = 60 * time.Second
+	metricsInitBufSize    = 1024
 )
 
 // HealthSource supplies per-terminal runtime health snapshots.
@@ -64,8 +65,8 @@ func NewServer(addr string, health HealthSource, ord OrderMetrics, push PushMetr
 	}
 }
 
-// Start begins serving HTTP in a background goroutine.
-func (s *Server) Start() error {
+// Start begins serving HTTP in a background goroutine using ctx as BaseContext.
+func (s *Server) Start(ctx context.Context) error {
 	if s.addr == "" {
 		return nil
 	}
@@ -79,6 +80,7 @@ func (s *Server) Start() error {
 	}
 	s.srv = &http.Server{
 		Handler:           mux,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
 		WriteTimeout:      httpWriteTimeout,
@@ -114,7 +116,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		"status":    "ok",
-		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 		"terminals": health,
 	}); err != nil {
 		s.logger.Debug("write /healthz response failed", "err", err)
@@ -123,6 +125,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	var b strings.Builder
+	b.Grow(metricsInitBufSize)
 	b.WriteString("# HELP seki_terminal_online 1 if terminal seen within alive_timeout\n")
 	b.WriteString("# TYPE seki_terminal_online gauge\n")
 	if s.health != nil {

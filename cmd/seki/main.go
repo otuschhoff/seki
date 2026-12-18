@@ -18,6 +18,7 @@ import (
 	"github.com/otuschhoff/seki/internal/apppush"
 	"github.com/otuschhoff/seki/internal/TermProto"
 	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/internal/fsutil"
 	"github.com/otuschhoff/seki/internal/helperxml"
 	"github.com/otuschhoff/seki/internal/observability"
 	"github.com/otuschhoff/seki/internal/orders"
@@ -26,7 +27,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.5"
+var version = "0.0.6"
 
 const (
 	groupCore   = "core"
@@ -196,7 +197,7 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 				}
 			}()
 
-			if err := obsSrv.Start(); err != nil {
+			if err := obsSrv.Start(ctx); err != nil {
 				return err
 			}
 			defer func() {
@@ -235,7 +236,7 @@ func newInitConfigCmd() *cobra.Command {
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
 			}
-			return os.WriteFile(outPath, raw, 0o640)
+			return os.WriteFile(outPath, raw, fsutil.FilePerm)
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Write config to file (default stdout)")

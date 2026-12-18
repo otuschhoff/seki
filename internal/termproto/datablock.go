@@ -41,7 +41,18 @@ const (
 
 	// OfflineModeCommand is appended to a 2-byte TermProto address to switch a terminal offline.
 	OfflineModeCommand = " >0"
+
+	// DataAck status codes (bytes 4..5 of BlockDataAck 0x0013).
+	// Verified against live terminal packet captures (1,130x 0x0003 ACK, 1x 0x0004 NACK).
+	AckStatusOK      uint16 = 0x0003
+	AckStatusNACK    uint16 = 0x0004
+	AckStatusLegacy0 uint16 = 0x0000
 )
+
+// IsAckOK reports whether a BlockDataAck status code represents terminal acceptance.
+func IsAckOK(status uint16) bool {
+	return status == AckStatusOK || status == AckStatusLegacy0
+}
 
 var (
 	ErrPacketTooShort  = errors.New("TermProto: packet shorter than 4-byte header")

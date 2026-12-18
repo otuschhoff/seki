@@ -14,17 +14,24 @@ import (
 )
 
 const (
-	pcapMagicLE       = 0xa1b2c3d4
-	pcapMagicLENano   = 0xa1b23c4d
-	pcapMagicBE       = 0xd4c3b2a1
-	pcapMagicBENano   = 0x4d3cb2a1
-	pcapngSHBMagic    = 0x0a0d0d0a
-	pcapngEPBType     = 0x00000006
-	pcapGlobalHdrLen  = 24
-	pcapPacketHdrLen  = 16
-	etherTypeIPv4     = 0x0800
-	etherTypeVLAN8021 = 0x8100
-	ipProtoUDP        = 17
+	pcapMagicLE        = 0xa1b2c3d4
+	pcapMagicLENano    = 0xa1b23c4d
+	pcapMagicBE        = 0xd4c3b2a1
+	pcapMagicBENano    = 0x4d3cb2a1
+	pcapngSHBMagic     = 0x0a0d0d0a
+	pcapngEPBType      = 0x00000006
+	pcapGlobalHdrLen   = 24
+	pcapPacketHdrLen   = 16
+	pcapngMinBlockLen  = 12
+	pcapngEPBHdrLen    = 28 // 8B block hdr + 4B iface + 8B ts + 4B caplen + 4B origlen
+	pcapngEPBMinLen    = pcapngEPBHdrLen + 4
+	ethHdrLen          = 14
+	ethVLANHdrLen      = 18
+	ipv4MinHdrLen      = 20
+	udpHdrLen          = 8
+	etherTypeIPv4      = 0x0800
+	etherTypeVLAN8021Q = 0x8100
+	ipProtoUDP         = 17
 )
 
 // Report summarizes verification of all UDP packets matching targetPort in a capture.
@@ -101,12 +108,13 @@ func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 }
 
 func readPCAP(raw []byte, bo binary.ByteOrder) ([][]byte, error) {
-	pos := pcapGlobalHdrLen
+	pos := uint64(pcapGlobalHdrLen)
+	total := uint64(len(raw))
 	var frames [][]byte
-	for pos+pcapPacketHdrLen <= len(raw) {
-		inclLen := int(bo.Uint32(raw[pos+8 : pos+12]))
+	for pos+pcapPacketHdrLen <= total {
+		inclLen := uint64(bo.Uint32(raw[pos+8 : pos+12]))
 		pos += pcapPacketHdrLen
-		if inclLen < 0 || pos+inclLen > len(raw) {
+		if inclLen > total-pos {
 			return frames, io.ErrUnexpectedEOF
 		}
 		frames = append(frames, raw[pos:pos+inclLen])
@@ -116,19 +124,19 @@ func readPCAP(raw []byte, bo binary.ByteOrder) ([][]byte, error) {
 }
 
 func readPCAPNG(raw []byte) ([][]byte, error) {
-	pos := 0
+	pos := uint64(0)
+	total := uint64(len(raw))
 	var frames [][]byte
-	for pos+12 <= len(raw) {
+	for pos+pcapngMinBlockLen <= total {
 		blockType := binary.LittleEndian.Uint32(raw[pos : pos+4])
-		blockLen := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
-		if blockLen < 12 || pos+blockLen > len(raw) {
+		blockLen := uint64(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
+		if blockLen < pcapngMinBlockLen || blockLen > total-pos {
 			return frames, io.ErrUnexpectedEOF
 		}
-		// Enhanced Packet Block: 8B hdr + 4B iface + 8B ts + 4B caplen + 4B origlen = 28B
-		if blockType == pcapngEPBType && blockLen >= 32 {
-			capLen := int(binary.LittleEndian.Uint32(raw[pos+20 : pos+24]))
-			if 28+capLen <= blockLen-4 {
-				frames = append(frames, raw[pos+28:pos+28+capLen])
+		if blockType == pcapngEPBType && blockLen >= pcapngEPBMinLen {
+			capLen := uint64(binary.LittleEndian.Uint32(raw[pos+20 : pos+24]))
+			if capLen <= blockLen-pcapngEPBMinLen {
+				frames = append(frames, raw[pos+pcapngEPBHdrLen:pos+pcapngEPBHdrLen+capLen])
 			}
 		}
 		pos += blockLen
@@ -139,20 +147,20 @@ func readPCAPNG(raw []byte) ([][]byte, error) {
 // extractUDPPayload parses Ethernet -> IPv4 -> UDP (and handles 802.1Q VLAN tags or raw IPv4).
 func extractUDPPayload(frame []byte, targetPort uint16) ([]byte, bool) {
 	var ip []byte
-	if len(frame) >= 14 && (binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4) {
-		ip = frame[14:]
-	} else if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021 && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4 {
-		ip = frame[18:]
-	} else if len(frame) >= 20 && (frame[0]>>4) == 4 {
+	if len(frame) >= ethHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4 {
+		ip = frame[ethHdrLen:]
+	} else if len(frame) >= ethVLANHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021Q && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4 {
+		ip = frame[ethVLANHdrLen:]
+	} else if len(frame) >= ipv4MinHdrLen && (frame[0]>>4) == 4 {
 		ip = frame
 	} else {
 		return nil, false
 	}
-	if len(ip) < 20 || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {
+	if len(ip) < ipv4MinHdrLen || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {
 		return nil, false
 	}
 	ihl := int(ip[0]&0x0F) * 4
-	if ihl < 20 || len(ip) < ihl+8 {
+	if ihl < ipv4MinHdrLen || len(ip) < ihl+udpHdrLen {
 		return nil, false
 	}
 	udp := ip[ihl:]
@@ -162,8 +170,8 @@ func extractUDPPayload(frame []byte, targetPort uint16) ([]byte, bool) {
 		return nil, false
 	}
 	udpLen := int(binary.BigEndian.Uint16(udp[4:6]))
-	if udpLen < 8 || udpLen > len(udp) {
+	if udpLen < udpHdrLen || udpLen > len(udp) {
 		return nil, false
 	}
-	return udp[8:udpLen], true
+	return udp[udpHdrLen:udpLen], true
 }

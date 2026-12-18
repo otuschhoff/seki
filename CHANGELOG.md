@@ -3,6 +3,28 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.6] - 2026-12-18
+
+### Fixed
+- **Live TermProto hardware protocol alignment (`internal/TermProto`, `internal/orders`, `internal/helperxml`, `internal/sim`):**
+  - Updated `DataAck` (`0x0013`) status handling to accept real hardware ACK `0x0003` (`AckStatusOK`) and reject `0x0004` (`AckStatusNACK`), verified against a 7,470-packet live production capture (`100%` byte-for-byte round-trip).
+  - Added auto-detection for UTF-16 LE (`PARA.rec`, `ZUTRITT.*`), UTF-16 BE, UTF-8 BOM, and ISO-8859-1 (`SEND.REC`) staging files, recorded `000-00` reset headers, and emitted UTF-16 BE with BOM audit split files per standard UTF-16 BE audit layout.
+  - Added RS-485 sub-terminal (`DeviceRangeStart..DeviceRangeEnd`) address routing (`@A`–`@H`, `AA`–`AP`) onto master controller actors (`Engine.Addresses`, `Engine.ControllerKey`).
+  - Implemented fileless/broadcast orders (`DateTimeWrite` → `U1YYMMDDHHMMSS`, `DaylightSavingTime` → `T8`, `TransparentDataDownload` `000-00` + `>9` broadcast, `ShutdownStream`) and graceful `FinishedOK` skipping for unconfigured `ParameterDownload` targets (`GID 4/5/6`).
+  - Matched real `Helper` XML request/response schema (`<?xml version="1.0" encoding="iso-8859-1"?>`, nested `<Order Command="..." .../>`, `<Client ClientName="..."/>`, `<Stream StreamName="..."/>`, `<Order SectionName="..." Status="..."/>`, `Section` attribute on `ReadOrderStatus`) and fixed multi-line framing when nested `<Order .../>` elements are present.
+- **Panic resilience & bounds safety (`internal/TermProto`, `internal/orders`, `internal/apppush`, `internal/pcapverify`):**
+  - Added panic recovery to parallel offline shutdown and per-controller order workers, converted loop-level recoveries to per-event/per-iteration recoveries so actors/workers never exit into a zombie state, and replaced `uint32`→`int` capture length casts with overflow-safe `uint64` bounds checks.
+
+### Security
+- **Kernel-enforced staging containment (`internal/orders`):** Replaced `filepath.EvalSymlinks` validation with Go `os.OpenRoot(cfg.StagingDir)` to eliminate symlink traversal and TOCTOU races.
+- **PII log redaction (`internal/TermProto`):** Redacted full master records in `readOnly` mode logs to 4-byte command prefix + length.
+
+### Changed
+- **Concurrency, batching & allocations (`internal/orders`, `internal/apppush`, `internal/charset`, `internal/helperxml`, `internal/observability`, `internal/fsutil`):**
+  - Grouped order batches per physical controller IP to eliminate sub-terminal `sendCh` contention, avoided full-file `orders.json` fsync on transient `Running` state (`PutMemoryOnly`), batched `.offset` persistence (`offsetFlushBatch = 32`), and added `context.AfterFunc` deadline cancellation on in-flight `:3005` sends.
+  - Added ASCII fast-paths in `charset.Decode`/`Encode`, switched `helperxml.Server` framing to `bytes.Buffer`, wired `BaseContext` + pre-sized metrics buffer + `time.RFC3339` in `observability.Server`, and extracted shared `internal/fsutil` (`AtomicWriteFile`, `DirPerm`, `FilePerm`).
+  - Ignored `captures/` in `.gitignore` to prevent committing raw production badge/employee captures.
+
 ## [0.0.5] - 2026-12-18
 
 ### Fixed

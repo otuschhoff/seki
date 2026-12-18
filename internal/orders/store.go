@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
 // State represents the execution status of a Seki order (matching standard Helper XML status strings).
@@ -49,7 +51,7 @@ type Store struct {
 	orders map[string]Order
 }
 
-// NewStore opens or creates an order store at path.
+// NewStore opens or creates an order storefsutil.DirPermath.
 func NewStore(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("create store dir: %w", err)
@@ -85,12 +87,30 @@ func (s *Store) Put(o Order) error {
 	return s.flushLocked()
 }
 
+// PutMemoryOnly updates an Order in memory without triggering a full-file fsync
+// (used for transient Running state transitions between durable Pending and Finished states).
+func (s *Store) PutMemoryOnly(o Order) {
+	s.mu.Lock()
+	s.orders[o.ID] = o
+	s.mu.Unlock()
+}
+
 // Get returns an Order by ID.
 func (s *Store) Get(id string) (Order, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orders[id]
 	return o, ok
+}
+
+func compareOrdersDesc(a, b Order) int {
+	if a.CreatedAt.After(b.CreatedAt) {
+		return -1
+	}
+	if a.CreatedAt.Before(b.CreatedAt) {
+		return 1
+	}
+	return strings.Compare(b.ID, a.ID)
 }
 
 // Latest returns the most recently created order for (client, stream).
@@ -103,7 +123,7 @@ func (s *Store) Latest(client, stream string) (Order, bool) {
 		if (client != "" && o.Client != client) || (stream != "" && o.Stream != stream) {
 			continue
 		}
-		if !found || o.CreatedAt.After(best.CreatedAt) || (o.CreatedAt.Equal(best.CreatedAt) && o.ID > best.ID) {
+		if !found || compareOrdersDesc(o, best) < 0 {
 			best = o
 			found = true
 		}
@@ -122,21 +142,7 @@ func (s *Store) List(client, stream string) []Order {
 		}
 		out = append(out, o)
 	}
-	slices.SortFunc(out, func(a, b Order) int {
-		if a.CreatedAt.After(b.CreatedAt) {
-			return -1
-		}
-		if a.CreatedAt.Before(b.CreatedAt) {
-			return 1
-		}
-		if a.ID > b.ID {
-			return -1
-		}
-		if a.ID < b.ID {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(out, compareOrdersDesc)
 	return out
 }
 
@@ -166,15 +172,7 @@ func (s *Store) flushLocked() error {
 		list = append(list, o)
 	}
 	if len(list) > maxRetainedOrders {
-		slices.SortFunc(list, func(a, b Order) int {
-			if a.CreatedAt.After(b.CreatedAt) {
-				return -1
-			}
-			if a.CreatedAt.Before(b.CreatedAt) {
-				return 1
-			}
-			return strings.Compare(b.ID, a.ID)
-		})
+		slices.SortFunc(list, compareOrdersDesc)
 		for _, drop := range list[maxRetainedOrders:] {
 			delete(s.orders, drop.ID)
 		}
@@ -184,5 +182,5 @@ func (s *Store) flushLocked() error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile(s.path, raw, 0o640)
+	return fsutil.AtomicWriteFile(s.path, raw, fsutil.FilePerm)
 }

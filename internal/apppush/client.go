@@ -22,6 +22,7 @@ import (
 
 	"github.com/otuschhoff/seki/internal/TermProto"
 	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
 const (
@@ -29,6 +30,8 @@ const (
 	dialTimeout         = 5 * time.Second
 	ackPrefix           = "<ACK>"
 	spoolTimestampFmt   = "2006-01-02 15:04:05"
+	offsetFlushBatch    = 32
+	panicRestartBackoff = time.Second
 )
 
 // Client filters, spools, and pushes live TermProto booking records to LegacyBridge over TCP :3005.
@@ -86,11 +89,11 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 			spoolPath = filepath.Join(dataDir, cfg.SpoolFile)
 		}
 		offsetPath = spoolPath + ".offset"
-		if err := os.MkdirAll(filepath.Dir(spoolPath), 0o750); err != nil {
+		if err := os.MkdirAll(filepath.Dir(spoolPath), fsutil.DirPerm); err != nil {
 			return nil, fmt.Errorf("create spool dir: %w", err)
 		}
 		var err error
-		spoolFile, err = os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+		spoolFile, err = os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
 			return nil, fmt.Errorf("open spool file %q: %w", spoolPath, err)
 		}
@@ -229,40 +232,15 @@ func (c *Client) saveOffset(off int64) {
 	if c.offsetPath == "" || off <= 0 {
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(c.offsetPath), ".offset-*")
-	if err != nil {
-		c.logger.Warn("failed creating temp offset file", "err", err)
-		return
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.WriteString(strconv.FormatInt(off, 10) + "\n"); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := os.Rename(tmpPath, c.offsetPath); err != nil {
-		_ = os.Remove(tmpPath)
-		c.logger.Warn("failed renaming offset file", "err", err)
+	data := []byte(strconv.FormatInt(off, 10) + "\n")
+	if err := fsutil.AtomicWriteFile(c.offsetPath, data, fsutil.FilePerm); err != nil {
+		c.logger.Warn("failed persisting spool offset", "err", err)
 	}
 }
 
 // spoolPushLoop tails spoolPath sequentially from the persisted byte offset,
 // serving both startup replay and live bookings from a single source of truth.
 func (c *Client) spoolPushLoop(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			c.logger.Error("panic recovered in apppush spoolPushLoop", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
 	var conn net.Conn
 	var reader *bufio.Reader
 	defer func() {
@@ -274,7 +252,7 @@ func (c *Client) spoolPushLoop(ctx context.Context) {
 	offset := c.loadOffset()
 	for {
 		var ok bool
-		offset, conn, reader, ok = c.drainSpool(ctx, offset, conn, reader)
+		offset, conn, reader, ok = c.safeDrainSpool(ctx, offset, conn, reader)
 		if !ok {
 			return
 		}
@@ -284,6 +262,17 @@ func (c *Client) spoolPushLoop(ctx context.Context) {
 		case <-c.notifyCh:
 		}
 	}
+}
+
+func (c *Client) safeDrainSpool(ctx context.Context, offset int64, conn net.Conn, reader *bufio.Reader) (nextOff int64, outConn net.Conn, outReader *bufio.Reader, keepGoing bool) {
+	nextOff, outConn, outReader, keepGoing = offset, conn, reader, true
+	defer func() {
+		if r := recover(); r != nil {
+			c.logger.Error("panic recovered in apppush drainSpool", "panic", r, "stack", string(debug.Stack()))
+			keepGoing = sleepCtx(ctx, panicRestartBackoff)
+		}
+	}()
+	return c.drainSpool(ctx, offset, conn, reader)
 }
 
 func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, reader *bufio.Reader) (int64, net.Conn, *bufio.Reader, bool) {
@@ -304,6 +293,13 @@ func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, re
 	}
 
 	r := bufio.NewReader(f)
+	pendingFlush := 0
+	defer func() {
+		if pendingFlush > 0 {
+			c.saveOffset(offset)
+		}
+	}()
+
 	for {
 		line, err := r.ReadString('\n')
 		if len(line) > 0 && strings.HasSuffix(line, "\n") {
@@ -316,7 +312,11 @@ func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, re
 				}
 			}
 			offset = nextOff
-			c.saveOffset(offset)
+			pendingFlush++
+			if pendingFlush >= offsetFlushBatch {
+				c.saveOffset(offset)
+				pendingFlush = 0
+			}
 		}
 		if err != nil {
 			return offset, conn, reader, true
@@ -325,11 +325,6 @@ func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, re
 }
 
 func (c *Client) memPushLoop(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			c.logger.Error("panic recovered in apppush memPushLoop", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
 	var conn net.Conn
 	var reader *bufio.Reader
 	defer func() {
@@ -344,12 +339,23 @@ func (c *Client) memPushLoop(ctx context.Context) {
 			return
 		case rec := <-c.memCh:
 			var ok bool
-			conn, reader, ok = c.deliverWithRetry(ctx, conn, reader, rec)
+			conn, reader, ok = c.safeDeliver(ctx, conn, reader, rec)
 			if !ok {
 				return
 			}
 		}
 	}
+}
+
+func (c *Client) safeDeliver(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (outConn net.Conn, outReader *bufio.Reader, keepGoing bool) {
+	outConn, outReader, keepGoing = conn, reader, true
+	defer func() {
+		if r := recover(); r != nil {
+			c.logger.Error("panic recovered in apppush memPushLoop", "panic", r, "stack", string(debug.Stack()))
+			keepGoing = sleepCtx(ctx, panicRestartBackoff)
+		}
+	}()
+	return c.deliverWithRetry(ctx, conn, reader, record)
 }
 
 func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (net.Conn, *bufio.Reader, bool) {
@@ -372,7 +378,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			c.logger.Info("connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 		}
 
-		if err := c.sendOne(conn, reader, record); err != nil {
+		if err := c.sendOne(ctx, conn, reader, record); err != nil {
 			c.pushErrorTotal.Add(1)
 			c.logger.Warn("push booking failed; reconnecting", "err", err)
 			_ = conn.Close()
@@ -388,7 +394,12 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 	}
 }
 
-func (c *Client) sendOne(conn net.Conn, reader *bufio.Reader, record string) error {
+func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) error {
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	_ = conn.SetWriteDeadline(time.Now().Add(c.respTimeout))
 	if _, err := conn.Write([]byte(record + c.cfg.LineSeparator)); err != nil {
 		return fmt.Errorf("write booking: %w", err)

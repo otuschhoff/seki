@@ -179,7 +179,7 @@ func (t *Terminal) loop(ctx context.Context) {
 			}
 			t.receivedRecs = append(t.receivedRecs, rec)
 			t.mu.Unlock()
-			ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: 0})
+			ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
 			if err == nil {
 				_, _ = t.conn.WriteToUDP(ack, from)
 			}

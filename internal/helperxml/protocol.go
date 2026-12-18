@@ -16,9 +16,24 @@ import (
 )
 
 const (
-	statusACK          = "ACK"
-	statusNACK         = "NACK"
-	orderFinishedOKMsg = "Auftrag Beendet: FinishedOK"
+	xmlHeader  = `<?xml version="1.0" encoding="iso-8859-1"?>`
+	statusACK  = "ACK"
+	statusNACK = "NACK"
+
+	cmdReadClients               = "ReadClients"
+	cmdReadStreams               = "ReadStreams"
+	cmdStartStream               = "StartStream"
+	cmdWriteOrderDirect          = "WriteOrderDirect"
+	cmdWriteOrder                = "WriteOrder"
+	cmdWriteOrderOverwriteDirect = "WriteOrderOverwriteDirect"
+	cmdWriteOrderOverwrite       = "WriteOrderOverwrite"
+	cmdReadOrderStatus           = "ReadOrderStatus"
+	cmdReadRecentOrderStatus     = "ReadRecentOrderStatus"
+	cmdReadOrders                = "ReadOrders"
+	cmdReadOrdersComplete        = "ReadOrdersComplete"
+	cmdReadOrdersExecuted        = "ReadOrdersExecuted"
+	cmdDeleteOrderFile           = "DeleteOrderFile"
+	cmdSendDataRecord            = "SendDataRecord"
 )
 
 // StreamController handles client/stream discovery and direct terminal sends.
@@ -37,30 +52,65 @@ type OrderController interface {
 	DeleteOrderFile(client, stream string) error
 }
 
+// OrderElement models the nested <Order .../> element sent inside WriteOrderDirect.
+type OrderElement struct {
+	Command       string `xml:"Command,attr"`
+	Subcommand    string `xml:"Subcommand,attr"`
+	Extension     string `xml:"Extension,attr"`
+	Status        string `xml:"Status,attr"`
+	AlternativeID string `xml:"AlternativeID,attr"`
+	GID           string `xml:"GID,attr"`
+	DID           string `xml:"DID,attr"`
+	File          string `xml:"File,attr"`
+	Data          string `xml:"Data,attr"`
+}
+
 // Command models the <HelperCommand> XML request sent by LegacyBridge over TCP :3001.
 type Command struct {
-	XMLName xml.Name `xml:"HelperCommand"`
-	Command string   `xml:"Command,attr"`
-	Client  string   `xml:"Client,attr"`
-	Stream  string   `xml:"Stream,attr"`
-	OrderID string   `xml:"OrderID,attr"`
-	Type    string   `xml:"Type,attr"`
-	File    string   `xml:"File,attr"`
-	GID     string   `xml:"GID,attr"`
-	DID     string   `xml:"DID,attr"`
-	Record  string   `xml:"Record,attr"`
-	Body    string   `xml:",innerxml"`
+	XMLName xml.Name      `xml:"HelperCommand"`
+	Command string        `xml:"Command,attr"`
+	Client  string        `xml:"Client,attr"`
+	Stream  string        `xml:"Stream,attr"`
+	Section string        `xml:"Section,attr"`
+	OrderID string        `xml:"OrderID,attr"`
+	Type    string        `xml:"Type,attr"`
+	File    string        `xml:"File,attr"`
+	GID     string        `xml:"GID,attr"`
+	DID     string        `xml:"DID,attr"`
+	Record  string        `xml:"Record,attr"`
+	Order   *OrderElement `xml:"Order"`
+	Body    string        `xml:",innerxml"`
+}
+
+// ClientAnswer models <Client ClientName="..."/> inside ReadClients responses.
+type ClientAnswer struct {
+	ClientName string `xml:"ClientName,attr"`
+}
+
+// StreamAnswer models <Stream StreamName="..."/> inside ReadStreams responses.
+type StreamAnswer struct {
+	StreamName string `xml:"StreamName,attr"`
+}
+
+// OrderAnswer models <Order SectionName="..." Status="..." Error="..."/> inside
+// WriteOrderDirect, ReadOrderStatus, and ReadOrders responses (matching Helper).
+type OrderAnswer struct {
+	SectionName string `xml:"SectionName,attr,omitempty"`
+	Status      string `xml:"Status,attr,omitempty"`
+	Error       string `xml:"Error,attr,omitempty"`
 }
 
 // Answer models the <HelperAnswer> XML response returned to LegacyBridge.
 type Answer struct {
-	XMLName xml.Name `xml:"HelperAnswer"`
-	Command string   `xml:"Command,attr"`
-	Client  string   `xml:"Client,attr,omitempty"`
-	Stream  string   `xml:"Stream,attr,omitempty"`
-	Status  string   `xml:"Status,attr"`
-	OrderID string   `xml:"OrderID,attr,omitempty"`
-	Message string   `xml:",chardata"`
+	XMLName xml.Name       `xml:"HelperAnswer"`
+	Command string         `xml:"Command,attr"`
+	Client  string         `xml:"Client,attr,omitempty"`
+	Stream  string         `xml:"Stream,attr,omitempty"`
+	Status  string         `xml:"Status,attr"`
+	Clients []ClientAnswer `xml:"Client,omitempty"`
+	Streams []StreamAnswer `xml:"Stream,omitempty"`
+	Orders  []OrderAnswer  `xml:"Order,omitempty"`
+	Message string         `xml:",chardata"`
 }
 
 // Handler parses and dispatches Helper XML commands.
@@ -98,9 +148,9 @@ func (h *Handler) HandleXML(ctx context.Context, raw string) string {
 	}
 	b, err := xml.Marshal(ans)
 	if err != nil {
-		return `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
+		return xmlHeader + `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
 	}
-	return string(b)
+	return xmlHeader + string(b)
 }
 
 func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
@@ -111,12 +161,14 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 	}
 
 	switch cmd.Command {
-	case "ReadClients":
+	case cmdReadClients:
 		base.Status = statusACK
-		base.Message = strings.Join(h.streams.Clients(), ";")
+		for _, c := range h.streams.Clients() {
+			base.Clients = append(base.Clients, ClientAnswer{ClientName: c})
+		}
 		return base
 
-	case "ReadStreams":
+	case cmdReadStreams:
 		streams := h.streams.Streams(cmd.Client)
 		if len(streams) == 0 {
 			base.Status = statusNACK
@@ -124,10 +176,12 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 			return base
 		}
 		base.Status = statusACK
-		base.Message = strings.Join(streams, ";")
+		for _, s := range streams {
+			base.Streams = append(base.Streams, StreamAnswer{StreamName: s})
+		}
 		return base
 
-	case "StartStream":
+	case cmdStartStream:
 		if err := h.streams.StartStream(ctx, cmd.Client, cmd.Stream); err != nil {
 			base.Status = statusNACK
 			base.Message = err.Error()
@@ -136,7 +190,7 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 		base.Status = statusACK
 		return base
 
-	case "WriteOrderDirect", "WriteOrder", "WriteOrderOverwriteDirect", "WriteOrderOverwrite":
+	case cmdWriteOrderDirect, cmdWriteOrder, cmdWriteOrderOverwriteDirect, cmdWriteOrderOverwrite:
 		req := parseOrderRequest(cmd)
 		ord, err := h.orders.SubmitOrder(ctx, req)
 		if err != nil {
@@ -145,40 +199,34 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 			return base
 		}
 		base.Status = statusACK
-		base.OrderID = ord.ID
-		base.Message = ord.ID
+		base.Orders = []OrderAnswer{{SectionName: ord.ID}}
 		return base
 
-	case "ReadOrderStatus", "ReadRecentOrderStatus":
-		ord, ok := h.orders.ReadOrderStatus(cmd.Client, cmd.Stream, cmd.OrderID)
+	case cmdReadOrderStatus, cmdReadRecentOrderStatus:
+		section := cmd.Section
+		if section == "" {
+			section = cmd.OrderID
+		}
+		ord, ok := h.orders.ReadOrderStatus(cmd.Client, cmd.Stream, section)
 		if !ok {
 			base.Status = statusNACK
 			base.Message = "Order not found"
 			return base
 		}
 		base.Status = statusACK
-		base.OrderID = ord.ID
-		switch ord.State {
-		case orders.StateFinishedOK:
-			base.Message = orderFinishedOKMsg
-		case orders.StateFinishedError:
-			base.Message = fmt.Sprintf("Auftrag Beendet: %s (%s)", ord.State, ord.ErrorMessage)
-		default:
-			base.Message = string(ord.State)
-		}
+		base.Orders = []OrderAnswer{orderToAnswer(ord)}
 		return base
 
-	case "ReadOrders", "ReadOrdersComplete", "ReadOrdersExecuted":
+	case cmdReadOrders, cmdReadOrdersComplete, cmdReadOrdersExecuted:
 		list := h.orders.ListOrders(cmd.Client, cmd.Stream)
-		parts := make([]string, 0, len(list))
-		for _, o := range list {
-			parts = append(parts, fmt.Sprintf("%s=%s", o.ID, o.State))
-		}
 		base.Status = statusACK
-		base.Message = strings.Join(parts, ";")
+		base.Orders = make([]OrderAnswer, 0, len(list))
+		for _, o := range list {
+			base.Orders = append(base.Orders, orderToAnswer(o))
+		}
 		return base
 
-	case "DeleteOrderFile":
+	case cmdDeleteOrderFile:
 		if err := h.orders.DeleteOrderFile(cmd.Client, cmd.Stream); err != nil {
 			base.Status = statusNACK
 			base.Message = err.Error()
@@ -187,7 +235,7 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 		base.Status = statusACK
 		return base
 
-	case "SendDataRecord":
+	case cmdSendDataRecord:
 		gid, err := strconv.Atoi(cmd.GID)
 		if err != nil || gid < 0 || gid > config.MaxTermProtoID {
 			base.Status = statusNACK
@@ -219,8 +267,20 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 	}
 }
 
-// parseOrderRequest extracts File, OrderType, GID, DID from either XML attributes
-// or INI-style lines inside <HelperCommand>...</HelperCommand>.
+func orderToAnswer(o orders.Order) OrderAnswer {
+	oa := OrderAnswer{
+		SectionName: o.ID,
+		Status:      string(o.State),
+	}
+	if o.State == orders.StateFinishedError && o.ErrorMessage != "" {
+		oa.Error = o.ErrorMessage
+	}
+	return oa
+}
+
+// parseOrderRequest extracts File, OrderType, GID, DID from a nested <Order .../>
+// element (the native TimeAccess LegacyBridge format), XML attributes on <HelperCommand>,
+// or legacy INI-style key=value lines inside <HelperCommand>...</HelperCommand>.
 func parseOrderRequest(cmd Command) orders.OrderRequest {
 	req := orders.OrderRequest{
 		Client:    cmd.Client,
@@ -230,18 +290,35 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 		GID:       -1,
 		DID:       -1,
 	}
+	if cmd.Order != nil {
+		if cmd.Order.Command != "" {
+			req.OrderType = cmd.Order.Command
+		}
+		if cmd.Order.File != "" {
+			req.File = cmd.Order.File
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(cmd.Order.GID)); err == nil {
+			req.GID = v
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(cmd.Order.DID)); err == nil {
+			req.DID = v
+		}
+	}
 	if cmd.GID != "" {
-		if v, err := strconv.Atoi(cmd.GID); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(cmd.GID)); err == nil {
 			req.GID = v
 		}
 	}
 	if cmd.DID != "" {
-		if v, err := strconv.Atoi(cmd.DID); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(cmd.DID)); err == nil {
 			req.DID = v
 		}
 	}
 	for _, line := range strings.Split(cmd.Body, "\n") {
 		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "<") {
+			continue
+		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
@@ -251,7 +328,7 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 			if req.File == "" {
 				req.File = strings.TrimSpace(v)
 			}
-		case "type", "ordertype", "order":
+		case "type", "ordertype", "order", "command":
 			if req.OrderType == "" {
 				req.OrderType = strings.TrimSpace(v)
 			}

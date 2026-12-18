@@ -41,6 +41,9 @@ var runeToDIN66003 = map[rune]byte{
 
 // Decode converts raw terminal bytes into a UTF-8 Go string using enc.
 func Decode(raw []byte, enc Encoding) string {
+	if enc != DIN66003 && isASCIIBytes(raw) {
+		return string(raw)
+	}
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, c := range raw {
@@ -58,6 +61,9 @@ func Decode(raw []byte, enc Encoding) string {
 // Encode converts a UTF-8 Go string into raw terminal bytes using enc.
 // Runes outside the target encoding are replaced with '?'.
 func Encode(s string, enc Encoding) []byte {
+	if enc != DIN66003 && isASCIIString(s) {
+		return []byte(s)
+	}
 	out := make([]byte, 0, len(s))
 	for len(s) > 0 {
 		r, sz := utf8.DecodeRuneInString(s)
@@ -75,4 +81,22 @@ func Encode(s string, enc Encoding) []byte {
 		}
 	}
 	return out
+}
+
+func isASCIIBytes(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }

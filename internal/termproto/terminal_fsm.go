@@ -161,26 +161,39 @@ func (a *terminalActor) peerAddr() netip.AddrPort {
 }
 
 func (a *terminalActor) run(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			a.logger.Error("panic recovered in terminal actor", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case d := <-a.inCh:
-			a.handleInbound(ctx, d)
+			a.safeHandleInbound(ctx, d)
 		case req := <-a.sendCh:
 			reqCtx := req.ctx
 			if reqCtx == nil {
 				reqCtx = ctx
 			}
-			res := a.sendRecordWithRetry(ctx, reqCtx, req.record)
-			req.respCh <- res
+			req.respCh <- a.safeSendRecord(ctx, reqCtx, req.record)
 		}
 	}
+}
+
+func (a *terminalActor) safeHandleInbound(ctx context.Context, d inboundDatagram) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.logger.Error("panic recovered handling inbound datagram", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	a.handleInbound(ctx, d)
+}
+
+func (a *terminalActor) safeSendRecord(runCtx, reqCtx context.Context, record string) (res sendResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.logger.Error("panic recovered sending record", "panic", r, "stack", string(debug.Stack()))
+			res = sendResult{err: fmt.Errorf("internal panic sending record: %v", r)}
+		}
+	}()
+	return a.sendRecordWithRetry(runCtx, reqCtx, record)
 }
 
 func (a *terminalActor) handleInbound(ctx context.Context, d inboundDatagram) {
@@ -301,8 +314,12 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 
 func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, record string) sendResult {
 	if a.readOnly {
-		a.logger.Warn("read-only mode: suppressed outbound terminal record", "record", record)
-		return sendResult{ackStatus: 0, dialogAnswer: "DRY_RUN"}
+		prefix := record
+		if len(prefix) > 4 {
+			prefix = prefix[:4]
+		}
+		a.logger.Warn("read-only mode: suppressed outbound terminal record", "prefix", prefix, "len", len(record))
+		return sendResult{ackStatus: AckStatusOK, dialogAnswer: "DRY_RUN"}
 	}
 
 	a.mu.Lock()

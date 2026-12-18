@@ -2,6 +2,7 @@ package helperxml
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"time"
 )
@@ -19,6 +19,11 @@ const (
 	maxConcurrentConns = 16
 	connReadTimeout    = 30 * time.Second
 	connReadBufSize    = 4096
+)
+
+var (
+	helperCmdOpenTag  = []byte("<HelperCommand")
+	helperCmdCloseTag = []byte("</HelperCommand>")
 )
 
 // Server listens on TCP :3001 and serves Helper XML commands.
@@ -131,21 +136,21 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	// can never allocate more than maxFrameBytes+1 bytes in memory.
 	lr := &io.LimitedReader{R: conn, N: maxFrameBytes + 1}
 	reader := bufio.NewReaderSize(lr, connReadBufSize)
-	var buf strings.Builder
+	var buf bytes.Buffer
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-		line, err := reader.ReadString('\n')
+		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			if buf.Len()+len(line) > maxFrameBytes {
 				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
 				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
 				return
 			}
-			buf.WriteString(line)
+			buf.Write(line)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -154,17 +159,21 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 					_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
 					return
 				}
-				if buf.Len() > 0 {
-					_ = s.processBuffer(ctx, conn, &buf)
+				if raw := bytes.TrimSpace(buf.Bytes()); len(raw) > 0 {
+					_ = s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)))
 				}
 			}
 			return
 		}
-		// Helper frames end with </HelperCommand> or self-closing <HelperCommand .../>.
-		cur := buf.String()
-		if strings.Contains(cur, "</HelperCommand>") || (strings.Contains(cur, "<HelperCommand") && strings.Contains(cur, "/>")) {
-			if err := s.processBuffer(ctx, conn, &buf); err != nil {
-				return
+		// Helper frames end with </HelperCommand> or a self-closing <HelperCommand .../>.
+		// Nested child elements such as <Order .../> must NOT terminate the frame early.
+		if isCompleteHelperFrame(buf.Bytes()) {
+			raw := bytes.TrimSpace(buf.Bytes())
+			buf.Reset()
+			if len(raw) > 0 {
+				if err := s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw))); err != nil {
+					return
+				}
 			}
 			// Account for any bytes already prefetched by bufio.Reader for the next frame.
 			rem := maxFrameBytes + 1 - int64(reader.Buffered())
@@ -176,14 +185,19 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func (s *Server) processBuffer(ctx context.Context, conn net.Conn, buf *strings.Builder) error {
-	raw := strings.TrimSpace(buf.String())
-	buf.Reset()
-	if raw == "" {
-		return nil
+func isCompleteHelperFrame(cur []byte) bool {
+	if bytes.Contains(cur, helperCmdCloseTag) {
+		return true
 	}
-	resp := s.handler.HandleXML(ctx, raw)
-	return s.writeResponse(conn, resp)
+	idx := bytes.Index(cur, helperCmdOpenTag)
+	if idx < 0 {
+		return false
+	}
+	end := bytes.IndexByte(cur[idx:], '>')
+	if end < 0 {
+		return false
+	}
+	return end > 0 && cur[idx+end-1] == '/'
 }
 
 func (s *Server) writeResponse(conn net.Conn, resp string) error {

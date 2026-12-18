@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,6 +89,15 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		)
 		e.byIP[ip] = actor
 		e.byAddr[tc.TermProtoAddress()] = actor
+		if tc.DeviceRangeEnd >= tc.DeviceRangeStart {
+			for did := tc.DeviceRangeStart; did <= tc.DeviceRangeEnd; did++ {
+				if subAddr, err := FormatAddress(tc.GID, did); err == nil {
+					if _, exists := e.byAddr[subAddr]; !exists {
+						e.byAddr[subAddr] = actor
+					}
+				}
+			}
+		}
 		e.actors = append(e.actors, actor)
 	}
 	return e, nil
@@ -151,6 +161,11 @@ func (e *Engine) Stop(ctx context.Context) error {
 			offWG.Add(1)
 			go func() {
 				defer offWG.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						e.logger.Error("panic recovered during offline shutdown", "terminal", a.cfg.Name, "panic", r, "stack", string(debug.Stack()))
+					}
+				}()
 				devCtx, devCancel := context.WithTimeout(ctx, offlineShutdownPerDev)
 				defer devCancel()
 				cmd := a.cfg.TermProtoAddress() + OfflineModeCommand
@@ -181,11 +196,6 @@ func (e *Engine) sendUDP(dst netip.AddrPort, data []byte) error {
 }
 
 func (e *Engine) receiveLoop(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			e.logger.Error("panic recovered in UDP receiveLoop", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
 	buf := make([]byte, udpReadBufSize)
 	for {
 		n, addrPort, err := e.conn.ReadFromUDPAddrPort(buf)
@@ -196,23 +206,41 @@ func (e *Engine) receiveLoop(ctx context.Context) {
 			e.logger.Error("UDP read error", "err", err)
 			continue
 		}
-		pkt, err := Decode(buf[:n])
-		if err != nil {
-			e.logger.Warn("dropping malformed UDP packet", "from", addrPort.String(), "len", n, "err", err)
-			continue
-		}
-		ip := addrPort.Addr().Unmap()
-		actor, ok := e.byIP[ip]
-		if !ok {
-			e.logger.Warn("ignoring UDP packet from unconfigured IP", "from", addrPort.String(), "type", pkt.Type)
-			continue
-		}
-		select {
-		case actor.inCh <- inboundDatagram{from: addrPort, pkt: pkt}:
-		default:
-			e.logger.Warn("terminal inbound queue full, dropping packet", "terminal", actor.cfg.Name, "seq", pkt.Seq)
-		}
+		e.dispatchDatagram(addrPort, buf[:n])
 	}
+}
+
+func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
+	defer func() {
+		if r := recover(); r != nil {
+			e.logger.Error("panic recovered in UDP dispatch", "from", addrPort.String(), "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	pkt, err := Decode(raw)
+	if err != nil {
+		e.logger.Warn("dropping malformed UDP packet", "from", addrPort.String(), "len", len(raw), "err", err)
+		return
+	}
+	ip := addrPort.Addr().Unmap()
+	actor, ok := e.byIP[ip]
+	if !ok {
+		e.logger.Warn("ignoring UDP packet from unconfigured IP", "from", addrPort.String(), "type", pkt.Type)
+		return
+	}
+	select {
+	case actor.inCh <- inboundDatagram{from: addrPort, pkt: pkt}:
+	default:
+		e.logger.Warn("terminal inbound queue full, dropping packet", "terminal", actor.cfg.Name, "seq", pkt.Seq)
+	}
+}
+
+// ControllerKey returns the physical controller IP owning TermProtoAddr, allowing
+// callers to group sub-terminal batches onto a single sequential worker per IP.
+func (e *Engine) ControllerKey(TermProtoAddr string) string {
+	if actor, ok := e.byAddr[TermProtoAddr]; ok {
+		return actor.cfg.IP
+	}
+	return TermProtoAddr
 }
 
 // SendRecord routes a TermProto record (prefixed with 2-byte TermProto address) to its terminal actor.
@@ -222,6 +250,17 @@ func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record st
 		return 0, "", fmt.Errorf("%w: address %q", ErrUnknownTerminal, TermProtoAddr)
 	}
 	return actor.SendRecord(ctx, record)
+}
+
+// Addresses returns all routable 2-byte TermProto addresses (primary controllers
+// plus RS-485 sub-terminals in DeviceRangeStart..DeviceRangeEnd), sorted.
+func (e *Engine) Addresses() []string {
+	addrs := make([]string, 0, len(e.byAddr))
+	for addr := range e.byAddr {
+		addrs = append(addrs, addr)
+	}
+	sort.Strings(addrs)
+	return addrs
 }
 
 // SendToGIDDID routes a record by numeric GID/DID.
