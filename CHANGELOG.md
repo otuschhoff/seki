@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.7] - 2026-12-18
+
+### Fixed
+- **Deterministic ordering & strict config validation (`internal/config`, `internal/orders`):**
+  - Added `net.SplitHostPort` validation for `udp_listen`, `helper_listen`, `metrics_addr`, and `app_push.target_addr`, plus `DeviceRangeStart <= DeviceRangeEnd <= MaxTermProtoID` and overlapping sub-terminal range checks; exported `config.BackupTimeLayout`.
+  - Made `ImportStreamINI` deterministic (sorted sections and terminals by `(GID, DID, Name)`), broadened secret stripping (`password`, `passwd`, `pwd`, `secret`, `token`), and validated imported configs.
+  - Sorted per-controller `[]termBatch` slices by TermProto address before dispatch and isolated per-tick panic recovery in `backupLoop`.
+- **Bounds & context safety (`internal/TermProto`, `cmd/seki`):** Enforced `MaxPacketLen` on `BlockDataAck` encoding, named `ConfigRequestVerLen` and `DataAckHdr`, and made `sim-terminal` startup delay context-aware.
+
+### Changed
+- **Zero-alloc UDP TX & persistent spool tailer (`internal/TermProto`, `internal/apppush`):**
+  - Added `TermProto.EncodeTo(dst, pkt)` and dedicated non-aliasing `txBuf`/`cmdBuf` arrays on `terminalActor` for zero-allocation UDP transmissions.
+  - Kept a persistent `*os.File` + `*bufio.Reader` (`spoolTailer`) open in `apppush.spoolPushLoop` with external rotation/truncation detection and partial-line rewind, and reused `pushBuf` in `sendOne`.
+- **Security & tests (`internal/helperxml`, `internal/fsutil`, `internal/config`):** Added a non-loopback bind warning on `helperxml.Server`, unit tests for `fsutil.AtomicWriteFile`, and expanded config validation tests.
+
 ## [0.0.6] - 2026-12-18
 
 ### Fixed

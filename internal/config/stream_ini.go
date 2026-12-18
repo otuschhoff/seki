@@ -2,13 +2,25 @@ package config
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/otuschhoff/seki/internal/charset"
 )
+
+func isSecretKey(key string) bool {
+	lk := strings.ToLower(key)
+	for _, tok := range []string{"password", "passwd", "pwd", "secret", "token"} {
+		if strings.Contains(lk, tok) {
+			return true
+		}
+	}
+	return false
+}
 
 // ImportStreamINI parses a stream*.ini stream configuration file (stripping any
 // plaintext *Password* fields) and produces a clean Config struct.
@@ -41,8 +53,8 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		}
 		if k, v, ok := strings.Cut(line, "="); ok && curSec != "" {
 			key := strings.TrimSpace(k)
-			if strings.Contains(strings.ToLower(key), "password") {
-				continue // never import plaintext FTP passwords
+			if isSecretKey(key) {
+				continue // never import plaintext passwords/secrets/tokens
 			}
 			sections[curSec][key] = strings.TrimSpace(v)
 		}
@@ -51,7 +63,14 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		return Config{}, fmt.Errorf("scan ini %q: %w", path, err)
 	}
 
-	for sec, kv := range sections {
+	secNames := make([]string, 0, len(sections))
+	for sec := range sections {
+		secNames = append(secNames, sec)
+	}
+	slices.Sort(secNames)
+
+	for _, sec := range secNames {
+		kv := sections[sec]
 		if hip := kv["HostIPAddress"]; hip != "" {
 			cfg.HostIP = hip
 		}
@@ -97,6 +116,18 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			})
 		}
 	}
+	slices.SortFunc(cfg.Terminals, func(a, b TerminalConfig) int {
+		if c := cmp.Compare(a.GID, b.GID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.DID, b.DID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("validate imported ini %q: %w", path, err)
+	}
 	return cfg, nil
 }

@@ -27,7 +27,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.6"
+var version = "0.0.7"
 
 const (
 	groupCore   = "core"
@@ -354,7 +354,13 @@ func newSimTerminalCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			if booking != "" {
-				time.Sleep(simStartupDelay)
+				timer := time.NewTimer(simStartupDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil
+				case <-timer.C:
+				}
 				if _, err := t.SendBooking(booking); err != nil {
 					return err
 				}

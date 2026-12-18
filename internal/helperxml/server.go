@@ -66,6 +66,9 @@ func (s *Server) Start(ctx context.Context) error {
 		defer s.wg.Done()
 		s.acceptLoop(runCtx)
 	}()
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && !tcpAddr.IP.IsLoopback() {
+		s.logger.Warn("helper XML server bound to non-loopback address without authentication", "addr", ln.Addr().String())
+	}
 	s.logger.Info("helper XML server listening", "addr", ln.Addr().String())
 	return nil
 }

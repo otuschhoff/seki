@@ -80,6 +80,8 @@ type terminalActor struct {
 
 	inCh   chan inboundDatagram
 	sendCh chan sendRequest
+	txBuf  [MaxPacketLen]byte // owned by actor goroutine for inbound replies (LivePulse/DataEightAck/ConfigData)
+	cmdBuf [MaxPacketLen]byte // owned by actor goroutine for outbound DataEleven retries (never aliases txBuf)
 
 	mu          sync.RWMutex
 	configured  bool
@@ -233,7 +235,7 @@ func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 			PollTimeout:      a.pollTO,
 		},
 	}
-	raw, err := Encode(pkt)
+	raw, err := EncodeTo(a.txBuf[:], pkt)
 	if err != nil {
 		a.logger.Error("encode ConfigData failed", "err", err)
 		return
@@ -251,7 +253,7 @@ func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 
 func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort, pkt Packet) {
 	if !pkt.HasPayload {
-		lp, err := Encode(Packet{Seq: pkt.Seq, Type: BlockLivePulse})
+		lp, err := EncodeTo(a.txBuf[:], Packet{Seq: pkt.Seq, Type: BlockLivePulse})
 		if err != nil {
 			a.logger.Error("encode LivePulse failed", "err", err)
 			return
@@ -297,7 +299,7 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 		a.mu.Unlock()
 	}
 
-	ack, err := Encode(Packet{Seq: pkt.Seq, Type: BlockDataEightAck})
+	ack, err := EncodeTo(a.txBuf[:], Packet{Seq: pkt.Seq, Type: BlockDataEightAck})
 	if err != nil {
 		a.logger.Error("encode DataEightAck failed", "err", err)
 		return
@@ -337,7 +339,7 @@ func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, reco
 		HasPayload:  true,
 		RawPayload:  payload,
 	}
-	raw, err := Encode(pkt)
+	raw, err := EncodeTo(a.cmdBuf[:], pkt)
 	if err != nil {
 		return sendResult{err: err}
 	}

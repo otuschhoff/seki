@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"os"
 	"strings"
@@ -17,8 +18,9 @@ import (
 
 // TermProto protocol and serial-adapter configuration constants (56-byte ConfigData block).
 const (
-	TermProtoAddrBase = '@' // ASCII 64; 2-byte address is (64+GID, 64+DID)
-	MaxTermProtoID    = 63
+	TermProtoAddrBase  = '@' // ASCII 64; 2-byte address is (64+GID, 64+DID)
+	MaxTermProtoID     = 63
+	BackupTimeLayout = "15:04"
 
 	DefaultUDPPort       = 30464
 	DefaultBPS           = 9600
@@ -225,6 +227,22 @@ func (c Config) Validate() error {
 			return fmt.Errorf("invalid host_ip %q (must be IPv4)", c.HostIP)
 		}
 	}
+	for name, addr := range map[string]string{
+		"udp_listen":    c.UDPListen,
+		"helper_listen": c.HelperListen,
+		"metrics_addr":  c.MetricsAddr,
+	} {
+		if addr != "" {
+			if _, _, err := net.SplitHostPort(addr); err != nil {
+				return fmt.Errorf("invalid %s %q: %w", name, addr, err)
+			}
+		}
+	}
+	if c.AppPush.Enabled && c.AppPush.TargetAddr != "" {
+		if _, _, err := net.SplitHostPort(c.AppPush.TargetAddr); err != nil {
+			return fmt.Errorf("invalid app_push.target_addr %q: %w", c.AppPush.TargetAddr, err)
+		}
+	}
 	if c.Timings.AckTimeout <= 0 {
 		return errors.New("timings.ack_timeout must be > 0")
 	}
@@ -244,7 +262,7 @@ func (c Config) Validate() error {
 		return errors.New("app_push.response_timeout must be > 0")
 	}
 	if c.BackupTime != "" {
-		if _, err := time.Parse("15:04", c.BackupTime); err != nil {
+		if _, err := time.Parse(BackupTimeLayout, c.BackupTime); err != nil {
 			return fmt.Errorf("invalid nightly_backup_time %q (want HH:MM): %w", c.BackupTime, err)
 		}
 	}
@@ -263,18 +281,32 @@ func (c Config) Validate() error {
 		if t.GID < 0 || t.GID > MaxTermProtoID || t.DID < 0 || t.DID > MaxTermProtoID {
 			return fmt.Errorf("terminal[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, t.Name, MaxTermProtoID, t.GID, t.DID)
 		}
-		if t.DeviceRangeStart < 0 || t.DeviceRangeEnd < 0 || t.BPS < 0 || t.Mode < 0 || t.Type < 0 || t.Flags < 0 {
+		if t.DeviceRangeStart < 0 || t.DeviceRangeEnd < 0 || t.DeviceRangeStart > MaxTermProtoID || t.DeviceRangeEnd > MaxTermProtoID || t.DeviceRangeStart > t.DeviceRangeEnd {
+			return fmt.Errorf("terminal[%d] (%s) invalid device_range %d..%d (want 0..%d with start <= end)", i, t.Name, t.DeviceRangeStart, t.DeviceRangeEnd, MaxTermProtoID)
+		}
+		if t.BPS < 0 || t.Mode < 0 || t.Type < 0 || t.Flags < 0 {
 			return fmt.Errorf("terminal[%d] (%s) serial/config values must be >= 0", i, t.Name)
 		}
-		addr := t.TermProtoAddress()
-		if _, dup := seenAddr[addr]; dup {
-			return fmt.Errorf("duplicate TermProto address %q (GID=%d DID=%d)", addr, t.GID, t.DID)
-		}
-		seenAddr[addr] = struct{}{}
 		if _, dup := seenIP[t.IP]; dup {
 			return fmt.Errorf("duplicate terminal IP %q", t.IP)
 		}
 		seenIP[t.IP] = struct{}{}
+
+		primaryAddr := t.TermProtoAddress()
+		if _, dup := seenAddr[primaryAddr]; dup {
+			return fmt.Errorf("duplicate TermProto address %q (GID=%d DID=%d)", primaryAddr, t.GID, t.DID)
+		}
+		seenAddr[primaryAddr] = struct{}{}
+		for did := t.DeviceRangeStart; did <= t.DeviceRangeEnd; did++ {
+			subAddr := string([]byte{byte(TermProtoAddrBase + t.GID), byte(TermProtoAddrBase + did)})
+			if subAddr == primaryAddr {
+				continue
+			}
+			if _, dup := seenAddr[subAddr]; dup {
+				return fmt.Errorf("overlapping sub-terminal TermProto address %q (GID=%d DID=%d)", subAddr, t.GID, did)
+			}
+			seenAddr[subAddr] = struct{}{}
+		}
 	}
 	return nil
 }

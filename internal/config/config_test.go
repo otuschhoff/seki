@@ -36,6 +36,26 @@ func TestValidateRejectsDuplicatesAndBadValues(t *testing.T) {
 	if err := cfg2.Validate(); err == nil {
 		t.Fatal("expected invalid backup time error")
 	}
+
+	cfg3 := DefaultConfig()
+	cfg3.HelperListen = "not-a-host-port"
+	if err := cfg3.Validate(); err == nil {
+		t.Fatal("expected invalid helper_listen error")
+	}
+
+	cfg4 := DefaultConfig()
+	cfg4.Terminals[0].DeviceRangeStart = 9
+	cfg4.Terminals[0].DeviceRangeEnd = 4
+	if err := cfg4.Validate(); err == nil {
+		t.Fatal("expected invalid device_range start > end error")
+	}
+
+	cfg5 := DefaultConfig()
+	// Terminal 2 (GID=3, DID=1) overlapping Terminal 3 (GID=3, DID=2)
+	cfg5.Terminals[2].DeviceRangeEnd = 2
+	if err := cfg5.Validate(); err == nil {
+		t.Fatal("expected overlapping sub-terminal range error")
+	}
 }
 
 func TestImportStreamINIStripsPasswords(t *testing.T) {

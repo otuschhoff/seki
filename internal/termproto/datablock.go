@@ -32,12 +32,14 @@ const (
 )
 
 const (
-	HeaderLen     = 4
-	ConfigDataLen = 56
-	StatusLen     = 68
-	DataElevenHdr = 10
-	DataTwelveHdr = 6
-	MaxPacketLen  = 512
+	HeaderLen           = 4
+	ConfigRequestVerLen = 6
+	ConfigDataLen       = 56
+	StatusLen           = 68
+	DataElevenHdr       = 10
+	DataTwelveHdr       = 6
+	DataAckHdr          = 6
+	MaxPacketLen        = 512
 
 	// OfflineModeCommand is appended to a 2-byte TermProto address to switch a terminal offline.
 	OfflineModeCommand = " >0"
@@ -166,8 +168,8 @@ func Decode(raw []byte) (Packet, error) {
 		return pkt, nil
 
 	case BlockConfigRequest, BlockEncConfigRequest:
-		if len(raw) >= 6 {
-			pkt.ConfigVersion = binary.BigEndian.Uint16(raw[4:6])
+		if len(raw) >= ConfigRequestVerLen {
+			pkt.ConfigVersion = binary.BigEndian.Uint16(raw[4:ConfigRequestVerLen])
 		}
 		return pkt, nil
 
@@ -224,12 +226,12 @@ func Decode(raw []byte) (Packet, error) {
 		return pkt, nil
 
 	case BlockDataAck:
-		if len(raw) < 6 {
-			return Packet{}, fmt.Errorf("%w: DataAck expected >= 6 bytes, got %d", ErrInvalidLength, len(raw))
+		if len(raw) < DataAckHdr {
+			return Packet{}, fmt.Errorf("%w: DataAck expected >= %d bytes, got %d", ErrInvalidLength, DataAckHdr, len(raw))
 		}
-		pkt.AckStatus = binary.BigEndian.Uint16(raw[4:6])
-		if len(raw) > 6 {
-			pkt.DialogAnswer = append([]byte(nil), raw[6:]...)
+		pkt.AckStatus = binary.BigEndian.Uint16(raw[4:DataAckHdr])
+		if len(raw) > DataAckHdr {
+			pkt.DialogAnswer = append([]byte(nil), raw[DataAckHdr:]...)
 		}
 		return pkt, nil
 
@@ -245,33 +247,48 @@ func copyTrimNUL(b []byte) []byte {
 	return append([]byte(nil), b...)
 }
 
-// Encode serializes a Packet into its exact TermProto UDP wire bytes.
+// Encode serializes a Packet into a freshly allocated TermProto UDP wire slice.
 func Encode(pkt Packet) ([]byte, error) {
+	return EncodeTo(nil, pkt)
+}
+
+// EncodeTo serializes a Packet into dst (allocating if cap(dst) is insufficient)
+// and returns the subslice containing the exact TermProto UDP wire bytes.
+func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
+	alloc := func(n int) []byte {
+		if cap(dst) >= n {
+			b := dst[:n]
+			clear(b)
+			return b
+		}
+		return make([]byte, n)
+	}
+
 	switch pkt.Type {
 	case BlockLivePulse, BlockReset, BlockDataEightAck:
-		buf := make([]byte, HeaderLen)
+		buf := alloc(HeaderLen)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
 		return buf, nil
 
 	case BlockConfigRequest:
 		if pkt.ConfigVersion == 0 {
-			buf := make([]byte, HeaderLen)
+			buf := alloc(HeaderLen)
 			binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 			binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
 			return buf, nil
 		}
-		buf := make([]byte, 6)
+		buf := alloc(ConfigRequestVerLen)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
-		binary.BigEndian.PutUint16(buf[4:6], pkt.ConfigVersion)
+		binary.BigEndian.PutUint16(buf[4:ConfigRequestVerLen], pkt.ConfigVersion)
 		return buf, nil
 
 	case BlockConfigData:
 		if pkt.Config == nil {
 			return nil, errors.New("TermProto: ConfigData packet missing Config struct")
 		}
-		buf := make([]byte, ConfigDataLen)
+		buf := alloc(ConfigDataLen)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockConfigData))
 		copy(buf[4:8], pkt.Config.ServerIP[:])
@@ -297,7 +314,7 @@ func Encode(pkt Packet) ([]byte, error) {
 		if n > MaxPacketLen {
 			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
 		}
-		buf := make([]byte, n)
+		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataEight))
 		copy(buf[4:StatusLen], pkt.StatusHeader[:])
@@ -312,7 +329,7 @@ func Encode(pkt Packet) ([]byte, error) {
 		if n > MaxPacketLen {
 			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
 		}
-		buf := make([]byte, n)
+		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataEleven))
 		binary.BigEndian.PutUint16(buf[4:6], pkt.LastRecvSeq)
@@ -327,7 +344,7 @@ func Encode(pkt Packet) ([]byte, error) {
 		if n > MaxPacketLen {
 			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
 		}
-		buf := make([]byte, n)
+		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataTwelve))
 		binary.BigEndian.PutUint16(buf[4:6], pkt.DeviceID)
@@ -336,12 +353,15 @@ func Encode(pkt Packet) ([]byte, error) {
 		return buf, nil
 
 	case BlockDataAck:
-		n := 6 + len(pkt.DialogAnswer)
-		buf := make([]byte, n)
+		n := DataAckHdr + len(pkt.DialogAnswer)
+		if n > MaxPacketLen {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		}
+		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataAck))
-		binary.BigEndian.PutUint16(buf[4:6], pkt.AckStatus)
-		copy(buf[6:], pkt.DialogAnswer)
+		binary.BigEndian.PutUint16(buf[4:DataAckHdr], pkt.AckStatus)
+		copy(buf[DataAckHdr:], pkt.DialogAnswer)
 		return buf, nil
 
 	default:

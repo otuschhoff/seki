@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,6 +450,11 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 		key := m.sender.ControllerKey(b.addr)
 		byController[key] = append(byController[key], b)
 	}
+	for _, group := range byController {
+		slices.SortFunc(group, func(a, b termBatch) int {
+			return strings.Compare(a.addr, b.addr)
+		})
+	}
 
 	var (
 		wg    sync.WaitGroup
@@ -500,12 +506,7 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 }
 
 func (m *Manager) backupLoop(ctx context.Context) {
-	defer func() {
-		if r := recover(); r != nil {
-			m.logger.Error("panic recovered in backupLoop", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
-	t, err := time.Parse("15:04", m.cfg.BackupTime)
+	t, err := time.Parse(config.BackupTimeLayout, m.cfg.BackupTime)
 	if err != nil {
 		return
 	}
@@ -521,13 +522,22 @@ func (m *Manager) backupLoop(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-			// TODO: trigger TermProto parameter upload once wire command is verified in live pcap.
-			m.logger.Info("nightly parameter backup hook triggered", "scheduled", m.cfg.BackupTime)
-			for _, h := range m.sender.Health() {
-				if h.Online {
-					m.logger.Info("nightly backup check", "terminal", h.Name, "tid", h.TerminalID, "online", h.Online)
-				}
-			}
+			m.runBackupTick()
+		}
+	}
+}
+
+func (m *Manager) runBackupTick() {
+	defer func() {
+		if r := recover(); r != nil {
+			m.logger.Error("panic recovered in nightly backup tick", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	// TODO: trigger TermProto parameter upload once wire command is verified in live pcap.
+	m.logger.Info("nightly parameter backup hook triggered", "scheduled", m.cfg.BackupTime)
+	for _, h := range m.sender.Health() {
+		if h.Online {
+			m.logger.Info("nightly backup check", "terminal", h.Name, "tid", h.TerminalID, "online", h.Online)
 		}
 	}
 }

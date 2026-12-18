@@ -42,7 +42,8 @@ type Client struct {
 	spoolPath      string
 	offsetPath     string
 	spoolFile      *os.File
-	spoolBuf       []byte
+	spoolBuf       []byte // guarded by spoolMu
+	pushBuf        []byte // owned exclusively by the push loop goroutine
 	blacklist      map[string]struct{}
 	reconnectDelay time.Duration
 	respTimeout    time.Duration
@@ -104,6 +105,7 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		offsetPath:     offsetPath,
 		spoolFile:      spoolFile,
 		spoolBuf:       make([]byte, 0, 256),
+		pushBuf:        make([]byte, 0, 256),
 		blacklist:      bl,
 		reconnectDelay: rd,
 		respTimeout:    rt,
@@ -238,12 +240,26 @@ func (c *Client) saveOffset(off int64) {
 	}
 }
 
+type spoolTailer struct {
+	f *os.File
+	r *bufio.Reader
+}
+
+func (t *spoolTailer) close() {
+	if t.f != nil {
+		_ = t.f.Close()
+		t.f = nil
+	}
+}
+
 // spoolPushLoop tails spoolPath sequentially from the persisted byte offset,
 // serving both startup replay and live bookings from a single source of truth.
 func (c *Client) spoolPushLoop(ctx context.Context) {
 	var conn net.Conn
 	var reader *bufio.Reader
+	tail := &spoolTailer{r: bufio.NewReader(nil)}
 	defer func() {
+		tail.close()
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -252,7 +268,7 @@ func (c *Client) spoolPushLoop(ctx context.Context) {
 	offset := c.loadOffset()
 	for {
 		var ok bool
-		offset, conn, reader, ok = c.safeDrainSpool(ctx, offset, conn, reader)
+		offset, conn, reader, ok = c.safeDrainSpool(ctx, tail, offset, conn, reader)
 		if !ok {
 			return
 		}
@@ -264,7 +280,7 @@ func (c *Client) spoolPushLoop(ctx context.Context) {
 	}
 }
 
-func (c *Client) safeDrainSpool(ctx context.Context, offset int64, conn net.Conn, reader *bufio.Reader) (nextOff int64, outConn net.Conn, outReader *bufio.Reader, keepGoing bool) {
+func (c *Client) safeDrainSpool(ctx context.Context, tail *spoolTailer, offset int64, conn net.Conn, reader *bufio.Reader) (nextOff int64, outConn net.Conn, outReader *bufio.Reader, keepGoing bool) {
 	nextOff, outConn, outReader, keepGoing = offset, conn, reader, true
 	defer func() {
 		if r := recover(); r != nil {
@@ -272,27 +288,39 @@ func (c *Client) safeDrainSpool(ctx context.Context, offset int64, conn net.Conn
 			keepGoing = sleepCtx(ctx, panicRestartBackoff)
 		}
 	}()
-	return c.drainSpool(ctx, offset, conn, reader)
+	return c.drainSpool(ctx, tail, offset, conn, reader)
 }
 
-func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, reader *bufio.Reader) (int64, net.Conn, *bufio.Reader, bool) {
-	f, err := os.Open(c.spoolPath)
-	if err != nil {
-		return offset, conn, reader, true
-	}
-	defer f.Close()
-
-	if offset > 0 {
-		if st, err := f.Stat(); err == nil && st.Size() < offset {
-			// Spool file was truncated/rotated externally; reset cursor to start.
-			offset = 0
+func (c *Client) drainSpool(ctx context.Context, tail *spoolTailer, offset int64, conn net.Conn, reader *bufio.Reader) (int64, net.Conn, *bufio.Reader, bool) {
+	// Detect external rotation or truncation before reading from the persistent handle.
+	if tail.f != nil {
+		pathStat, pErr := os.Stat(c.spoolPath)
+		fdStat, fErr := tail.f.Stat()
+		if pErr != nil || fErr != nil || !os.SameFile(pathStat, fdStat) || pathStat.Size() < offset {
+			tail.close()
+			if pErr == nil && pathStat.Size() < offset {
+				offset = 0
+			}
 		}
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+	}
+	if tail.f == nil {
+		f, err := os.Open(c.spoolPath)
+		if err != nil {
 			return offset, conn, reader, true
 		}
+		if offset > 0 {
+			if st, err := f.Stat(); err == nil && st.Size() < offset {
+				offset = 0
+			}
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				_ = f.Close()
+				return offset, conn, reader, true
+			}
+		}
+		tail.f = f
+		tail.r.Reset(f)
 	}
 
-	r := bufio.NewReader(f)
 	pendingFlush := 0
 	defer func() {
 		if pendingFlush > 0 {
@@ -301,7 +329,7 @@ func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, re
 	}()
 
 	for {
-		line, err := r.ReadString('\n')
+		line, err := tail.r.ReadString('\n')
 		if len(line) > 0 && strings.HasSuffix(line, "\n") {
 			nextOff := offset + int64(len(line))
 			trimmed := strings.TrimRight(line, "\r\n")
@@ -316,6 +344,13 @@ func (c *Client) drainSpool(ctx context.Context, offset int64, conn net.Conn, re
 			if pendingFlush >= offsetFlushBatch {
 				c.saveOffset(offset)
 				pendingFlush = 0
+			}
+		} else if len(line) > 0 {
+			// Partial line without newline: rewind to last committed offset for next wakeup.
+			if _, seekErr := tail.f.Seek(offset, io.SeekStart); seekErr == nil {
+				tail.r.Reset(tail.f)
+			} else {
+				tail.close()
 			}
 		}
 		if err != nil {
@@ -400,8 +435,11 @@ func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reade
 	})
 	defer stopCancel()
 
+	c.pushBuf = c.pushBuf[:0]
+	c.pushBuf = append(c.pushBuf, record...)
+	c.pushBuf = append(c.pushBuf, c.cfg.LineSeparator...)
 	_ = conn.SetWriteDeadline(time.Now().Add(c.respTimeout))
-	if _, err := conn.Write([]byte(record + c.cfg.LineSeparator)); err != nil {
+	if _, err := conn.Write(c.pushBuf); err != nil {
 		return fmt.Errorf("write booking: %w", err)
 	}
 	if !c.cfg.RequireACK {
