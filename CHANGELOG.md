@@ -3,6 +3,13 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.2] - 2026-12-18
+
+### Fixed
+- **TimeAccess SQL schema & atomic badge queue (`adapters/timeaccess/store_mssql.go`):** Fixed `dbo.PERSONAL` column names to live-verified `PEAUSWEIS` (`CAST(PEAUSWEIS AS bigint)`) and `PEZUTRITT`, chunked `LoadActiveEmployees` badge-queue filters in batches of 500 to stay within SQL Server's 2,100-parameter limit, and replaced `SELECT` + `DELETE` in `PopBadgeQueue` with atomic `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`.
+- **ACK-after-persist & XML/network hardening (`adapters/timeaccess/transport_network.go`):** Deferred TCP `:3005` `<ACK>` until `onBook` succeeds (returning UTF-16BE `<NAK>` on persistence failure so Seki retains the swipe in its spool), replaced `fmt.Sprintf(..., %q)` XML formatting with `encoding/xml.Marshal` so Windows paths are not corrupted, added `maxBookingConns = 16` semaphore, read deadlines, `context.AfterFunc` cancellation, panic recovery, bounded `readUTF16BELine` (`64 KiB` / `maxLeadingNULs = 4`), and atomic temp-file writes for staged files and `Fehler.dat`.
+- **TermProto commit records & timezone/PII safety (`adapters/timeaccess/record.go`, `config.go`, `bridge.go`):** Added `<addr> Y9` and `<addr> >9` commit lines to `BuildSendRec` and `BuildZutrittFiles`, added validated `Timezone` config (default `Europe/Berlin`), redacted raw booking payloads and employee badge IDs from logs, and added per-tick panic recovery in background poll loops.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added

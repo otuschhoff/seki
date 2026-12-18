@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -23,10 +24,20 @@ var LegacyBridgeACK16 = []byte{
 	0x00, '<', 0x00, 'A', 0x00, 'C', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
 }
 
+// LegacyBridgeNAK16 is the UTF-16BE "<NAK>\r\n\0" reply signaling a transient downstream error
+// so Seki retains the booking in its spool and retries.
+var LegacyBridgeNAK16 = []byte{
+	0x00, '<', 0x00, 'N', 0x00, 'A', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
+}
+
 const (
 	netDialTimeout       = 5 * time.Second
 	netIOTimeout         = 15 * time.Second
+	bookingReadTimeout   = 5 * time.Minute
 	netOrderPollInterval = 250 * time.Millisecond
+	maxBookingConns      = 16
+	maxUTF16LineBytes    = 64 * 1024
+	maxLeadingNULs       = 4
 )
 
 // NetworkTransport talks to a standalone seki (or compatible external) instance
@@ -38,6 +49,7 @@ type NetworkTransport struct {
 
 	mu     sync.Mutex
 	ln     net.Listener
+	sem    chan struct{}
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	onBook BookingHandler
@@ -51,6 +63,7 @@ func NewNetworkTransport(cfg Config, logger *slog.Logger) *NetworkTransport {
 	return &NetworkTransport{
 		cfg:    cfg,
 		logger: logger.With("transport", "network"),
+		sem:    make(chan struct{}, maxBookingConns),
 	}
 }
 
@@ -115,6 +128,11 @@ func (t *NetworkTransport) Stop(_ context.Context) error {
 }
 
 func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.logger.Error("panic recovered in booking acceptLoop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -124,9 +142,19 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 			t.logger.Warn("booking listener accept error", "err", err)
 			continue
 		}
+		select {
+		case t.sem <- struct{}{}:
+		default:
+			t.logger.Warn("max concurrent booking connections reached; rejecting", "remote", conn.RemoteAddr().String())
+			_ = conn.Close()
+			continue
+		}
 		t.wg.Add(1)
 		go func(c net.Conn) {
-			defer t.wg.Done()
+			defer func() {
+				<-t.sem
+				t.wg.Done()
+			}()
 			t.handleBookingConn(ctx, c)
 		}(conn)
 	}
@@ -134,6 +162,11 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 
 func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			t.logger.Error("panic recovered in booking connection handler", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = conn.SetReadDeadline(time.Now())
 	})
@@ -141,35 +174,78 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 
 	r := bufio.NewReader(conn)
 	for ctx.Err() == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(bookingReadTimeout))
 		line, err := readUTF16BELine(r)
 		if err != nil {
 			return
 		}
-		// Immediately ACK every frame with LegacyBridge's 16-byte UTF-16BE "<ACK>\r\n\0".
-		_, _ = conn.Write(LegacyBridgeACK16)
-
 		trimmed := strings.TrimRight(line, "\r\n\x00")
 		if trimmed == "" || strings.Contains(trimmed, "<-c") || strings.Contains(trimmed, "0S7") {
+			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
+			_, _ = conn.Write(LegacyBridgeACK16)
 			continue
 		}
 		if strings.Contains(trimmed, "<-e") {
+			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
+			_, _ = conn.Write(LegacyBridgeACK16)
 			return
 		}
+		// Persist booking BEFORE sending <ACK> so a transient SQL failure causes Seki
+		// to retain the swipe in its spool and retry instead of losing data.
 		if t.onBook != nil {
 			if err := t.onBook(ctx, trimmed); err != nil {
-				t.logger.Error("booking handler error", "record", trimmed, "err", err)
+				t.logger.Error("booking handler error; returning <NAK>", "prefix", safePrefix(trimmed, 4), "len", len(trimmed), "err", err)
+				_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
+				_, _ = conn.Write(LegacyBridgeNAK16)
+				return
 			}
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
+		if _, err := conn.Write(LegacyBridgeACK16); err != nil {
+			return
 		}
 	}
 }
 
-// ExecuteOrder stages p.Data to StagingDir (when present), submits WriteOrderDirect
-// over UTF-16BE TCP :3001, and polls ReadOrderStatus until FinishedOK/FinishedError.
+type helperCmdXML struct {
+	XMLName xml.Name        `xml:"HelperCommand"`
+	Command string          `xml:"Command,attr"`
+	Client  string          `xml:"Client,attr,omitempty"`
+	Stream  string          `xml:"Stream,attr,omitempty"`
+	Section string          `xml:"Section,attr,omitempty"`
+	Order   *helperOrderXML `xml:"Order,omitempty"`
+}
+
+type helperOrderXML struct {
+	Command            string `xml:"Command,attr"`
+	Subcommand         string `xml:"Subcommand,attr"`
+	Extension          string `xml:"Extension,attr"`
+	Status             string `xml:"Status,attr"`
+	AlternativeID      string `xml:"AlternativeID,attr"`
+	GID                string `xml:"GID,attr"`
+	DID                string `xml:"DID,attr"`
+	File               string `xml:"File,attr"`
+	Data               string `xml:"Data,attr"`
+	Priority           string `xml:"Priority,attr"`
+	SchedulerActivated string `xml:"SchedulerActivated,attr"`
+	FTPEnabled         string `xml:"FTPEnabled,attr"`
+}
+
+func marshalHelperCmd(cmd helperCmdXML) (string, error) {
+	b, err := xml.Marshal(cmd)
+	if err != nil {
+		return "", err
+	}
+	return "<?xml version=\"1.0\"?>\r\n" + string(b) + "\r\n", nil
+}
+
+// ExecuteOrder stages p.Data atomically to StagingDir (when present), submits WriteOrderDirect
+// over UTF-16BE TCP :3001 using xml.Marshal, and polls ReadOrderStatus until FinishedOK/FinishedError.
 func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (string, error) {
 	filePath := ""
 	if len(p.Data) > 0 && p.FileName != "" {
 		filePath = filepath.Join(t.cfg.StagingDir, filepath.Base(p.FileName))
-		if err := os.WriteFile(filePath, p.Data, 0o640); err != nil {
+		if err := atomicWriteFile(filePath, p.Data, filePerm); err != nil {
 			return "", fmt.Errorf("stage file %q: %w", filePath, err)
 		}
 	}
@@ -183,7 +259,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 
 	clientName := t.cfg.ClientName
 	if clientName == "" {
-		ans, err := t.sendHelperXML(conn, r, "<?xml version=\"1.0\"?>\r\n<HelperCommand Command=\"ReadClients\"/>\r\n")
+		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadClients"})
 		if err != nil {
 			return "", err
 		}
@@ -195,7 +271,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 
 	streams := t.cfg.Streams
 	if len(streams) == 0 {
-		ans, err := t.sendHelperXML(conn, r, fmt.Sprintf("<?xml version=\"1.0\"?>\r\n<HelperCommand Command=\"ReadStreams\" Client=%q/>\r\n", clientName))
+		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadStreams", Client: clientName})
 		if err != nil {
 			return "", err
 		}
@@ -217,16 +293,28 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 
 	lastStatus := ""
 	for _, stream := range streams {
-		if _, err := t.sendHelperXML(conn, r, fmt.Sprintf("<?xml version=\"1.0\"?>\r\n<HelperCommand Command=\"StartStream\" Client=%q Stream=%q/>\r\n", clientName, stream)); err != nil {
+		if _, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "StartStream", Client: clientName, Stream: stream}); err != nil {
 			return "", fmt.Errorf("StartStream %s: %w", stream, err)
 		}
-		writeCmd := fmt.Sprintf(
-			"<?xml version=\"1.0\"?>\r\n<HelperCommand Command=\"WriteOrderDirect\" Client=%q Stream=%q>\r\n"+
-				"<Order Command=%q Subcommand=%q Extension=%q Status=\"\" AlternativeID=\"*\" GID=%q DID=%q File=%q Data=\"\" Priority=\"2\" SchedulerActivated=\"N\" FTPEnabled=\"N\"/>\r\n"+
-				"</HelperCommand>\r\n",
-			clientName, stream, p.OrderType, p.Subcommand, p.Extension, gidStr, didStr, filePath,
-		)
-		ans, err := t.sendHelperXML(conn, r, writeCmd)
+		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{
+			Command: "WriteOrderDirect",
+			Client:  clientName,
+			Stream:  stream,
+			Order: &helperOrderXML{
+				Command:            p.OrderType,
+				Subcommand:         p.Subcommand,
+				Extension:          p.Extension,
+				Status:             "",
+				AlternativeID:      "*",
+				GID:                gidStr,
+				DID:                didStr,
+				File:               filePath,
+				Data:               "",
+				Priority:           "2",
+				SchedulerActivated: "N",
+				FTPEnabled:         "N",
+			},
+		})
 		if err != nil {
 			return "", fmt.Errorf("WriteOrderDirect %s/%s: %w", stream, p.OrderType, err)
 		}
@@ -240,7 +328,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 		}
 		lastStatus = status
 	}
-	_ = os.WriteFile(filepath.Join(t.cfg.StagingDir, "Fehler.dat"), []byte("Auftrag Beendet: "+lastStatus+"\r\n"), 0o640)
+	_ = atomicWriteFile(filepath.Join(t.cfg.StagingDir, "Fehler.dat"), []byte("Auftrag Beendet: "+lastStatus+"\r\n"), filePerm)
 	return lastStatus, nil
 }
 
@@ -250,9 +338,9 @@ func (t *NetworkTransport) pollOrderStatus(ctx context.Context, conn net.Conn, r
 	ticker := time.NewTicker(netOrderPollInterval)
 	defer ticker.Stop()
 
-	req := fmt.Sprintf("<?xml version=\"1.0\"?>\r\n<HelperCommand Command=\"ReadOrderStatus\" Client=%q Stream=%q Section=%q/>\r\n", client, stream, orderID)
+	req := helperCmdXML{Command: "ReadOrderStatus", Client: client, Stream: stream, Section: orderID}
 	for {
-		ans, err := t.sendHelperXML(conn, r, req)
+		ans, err := t.sendHelperCmd(ctx, conn, r, req)
 		if err != nil {
 			return "", err
 		}
@@ -291,7 +379,16 @@ type helperAnswer struct {
 	Message string `xml:",chardata"`
 }
 
-func (t *NetworkTransport) sendHelperXML(conn net.Conn, r *bufio.Reader, xmlReq string) (helperAnswer, error) {
+func (t *NetworkTransport) sendHelperCmd(ctx context.Context, conn net.Conn, r *bufio.Reader, cmd helperCmdXML) (helperAnswer, error) {
+	xmlReq, err := marshalHelperCmd(cmd)
+	if err != nil {
+		return helperAnswer{}, fmt.Errorf("marshal HelperCommand %s: %w", cmd.Command, err)
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
 	if _, err := conn.Write(charset.EncodeUTF16BE(xmlReq)); err != nil {
 		return helperAnswer{}, fmt.Errorf("write HelperCommand: %w", err)
@@ -312,14 +409,22 @@ func (t *NetworkTransport) sendHelperXML(conn net.Conn, r *bufio.Reader, xmlReq 
 	return ans, nil
 }
 
+// readUTF16BELine reads one newline-terminated UTF-16BE line with strict bounds
+// on both total length (maxUTF16LineBytes) and leading NUL padding (maxLeadingNULs).
 func readUTF16BELine(r *bufio.Reader) (string, error) {
-	var raw []byte
+	var stackBuf [128]byte
+	raw := stackBuf[:0]
 	var pair [2]byte
-	for {
+	leadingNULs := 0
+	for len(raw) < maxUTF16LineBytes {
 		if _, err := io.ReadFull(r, pair[:]); err != nil {
 			return "", err
 		}
 		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
+			leadingNULs++
+			if leadingNULs > maxLeadingNULs {
+				return "", errors.New("UTF-16BE line exceeded max leading NUL padding")
+			}
 			continue
 		}
 		raw = append(raw, pair[0], pair[1])
@@ -327,4 +432,40 @@ func readUTF16BELine(r *bufio.Reader) (string, error) {
 			return charset.DecodeUTF16BE(raw), nil
 		}
 	}
+	return "", errors.New("UTF-16BE line exceeded max length")
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

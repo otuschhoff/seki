@@ -22,6 +22,9 @@ const (
 	BookingKindTime   BookingKind = "time"   // B1/B2/B0/B3..B6/BA/BB -> BUCHUNGSDATEI
 	BookingKindAccess BookingKind = "access" // A0/a0 -> ZUTRITTSDATEN
 	BookingKindStatus BookingKind = "status" // non-booking status record (ignored)
+
+	// allTerminalsIndex is TimeAccess's sentinel ZUTERMINAL value meaning "all access-enabled terminals".
+	allTerminalsIndex = 32123
 )
 
 // BookingLayout defines 1-based fixed-width field positions matching TimeAccess's
@@ -244,6 +247,7 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 		return nil, errors.New("no active TermProto terminals available for SEND.REC")
 	}
 
+	out.Grow(len(netTerms) * (len(employees)*24 + 8))
 	for _, t := range netTerms {
 		addr, _, _, _ := t.TermProtoAddress()
 		for _, emp := range employees {
@@ -261,6 +265,8 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 			// Compact TermProto Y0 master record: <addr> Y0<badge><seq><group>
 			fmt.Fprintf(&out, "%s Y0%s%s%s\r\n", addr, badge, seq, grp)
 		}
+		// Terminate each controller's master-record block with "<addr> Y9" commit.
+		fmt.Fprintf(&out, "%s Y9\r\n", addr)
 	}
 	return charset.Encode(out.String(), charset.ISO88591), nil
 }
@@ -272,7 +278,7 @@ func BuildParaRec() []byte {
 }
 
 // BuildZutrittFiles generates per-terminal ZUTRITT.<TEINDEX> payloads (UTF-16LE with BOM)
-// for every active access-enabled network terminal that has matching rules.
+// for every active access-enabled network terminal that has matching rules, terminated with "<addr> >9".
 func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte {
 	result := make(map[int][]byte)
 	for _, t := range terminals {
@@ -287,7 +293,7 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 		b.WriteString("000-00\r\n")
 		count := 0
 		for _, r := range rules {
-			if r.TerminalIdx != t.Index && r.TerminalIdx != 32123 {
+			if r.TerminalIdx != t.Index && r.TerminalIdx != allTerminalsIndex {
 				continue
 			}
 			from := strings.ReplaceAll(strings.TrimSpace(r.FromHHMM), ":", "")
@@ -307,6 +313,7 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 			count++
 		}
 		if count > 0 {
+			fmt.Fprintf(&b, "%s >9\r\n", addr)
 			result[t.Index] = encodeUTF16LEWithBOM(b.String())
 		}
 	}

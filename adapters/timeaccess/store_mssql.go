@@ -17,6 +17,7 @@ const (
 	sqlMaxIdleConns    = 4
 	sqlConnMaxLifetime = 15 * time.Minute
 	sqlPingTimeout     = 10 * time.Second
+	maxFilterBatch     = 500 // 2 params per item = 1,000 params (well below SQL Server's 2,100 cap)
 )
 
 // MSSQLStore implements Store against live SQL Server TimeAccess.
@@ -78,10 +79,27 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 }
 
 func (s *MSSQLStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
+	if len(filter) <= maxFilterBatch {
+		return s.loadActiveEmployeesBatch(ctx, filter)
+	}
+	var all []Employee
+	for start := 0; start < len(filter); start += maxFilterBatch {
+		end := min(start+maxFilterBatch, len(filter))
+		chunk, err := s.loadActiveEmployeesBatch(ctx, filter[start:end])
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, chunk...)
+	}
+	return all, nil
+}
+
+func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
 	// Latest valid-from record per employee matching LegacyBridge's active-employee-query.
-	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), P1.PEAUSW), ''),
+	// Column names PEAUSWEIS and PEZUTRITT are verified against live sql01:TimeAccess dbo.PERSONAL.
+	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), CAST(P1.PEAUSWEIS AS bigint)), ''),
 		COALESCE(CONVERT(varchar(16), P1.PEFOLGE), ''),
-		COALESCE(P1.PENAME, ''), COALESCE(CONVERT(varchar(16), P1.PEZUTGR), ''),
+		COALESCE(P1.PENAME, ''), COALESCE(CONVERT(varchar(16), P1.PEZUTRITT), ''),
 		COALESCE(CONVERT(varchar(16), P1.PEPIN), '')
 		FROM dbo.PERSONAL P1
 		WHERE P1.PEGUELTIG_AB = (
@@ -150,40 +168,25 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 	return out, rows.Err()
 }
 
+// PopBadgeQueue atomically drains dbo.AUSWEISWARTESCHLANGE using SQL Server
+// DELETE ... OUTPUT DELETED so concurrently inserted badge updates are never lost.
 func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	rows, err := s.db.QueryContext(ctx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`)
 	if err != nil {
-		return nil, fmt.Errorf("begin badge queue tx: %w", err)
+		return nil, fmt.Errorf("pop AUSWEISWARTESCHLANGE: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rows.Close()
 
-	rows, err := tx.QueryContext(ctx, `SELECT AWFINR, AWPENR FROM dbo.AUSWEISWARTESCHLANGE`)
-	if err != nil {
-		return nil, fmt.Errorf("query AUSWEISWARTESCHLANGE: %w", err)
-	}
 	var out []BadgeQueueItem
 	for rows.Next() {
 		var finr int
 		var penr float64
 		if err := rows.Scan(&finr, &penr); err != nil {
-			_ = rows.Close()
 			return nil, fmt.Errorf("scan AUSWEISWARTESCHLANGE: %w", err)
 		}
 		out = append(out, BadgeQueueItem{CompanyID: finr, EmployeeNo: int(penr)})
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE`); err != nil {
-		return nil, fmt.Errorf("clear AUSWEISWARTESCHLANGE: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit badge queue tx: %w", err)
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
@@ -251,7 +254,7 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 	var penr float64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT TOP 1 PEFINR, PENR FROM dbo.PERSONAL
-		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), PEAUSW))) IN (@b1, @b2)
+		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), CAST(PEAUSWEIS AS bigint)))) IN (@b1, @b2)
 		 ORDER BY PEGUELTIG_AB DESC`,
 		sql.Named("b1", strings.TrimSpace(badgeID)),
 		sql.Named("b2", badge),

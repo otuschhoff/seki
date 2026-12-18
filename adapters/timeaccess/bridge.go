@@ -7,15 +7,24 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/otuschhoff/seki"
+	"github.com/otuschhoff/seki/config"
 )
 
 const (
 	flagRegenerateAndSend = 5555
 	flagSendOnly          = 5556
+	eventLevelInfo        = 3
+	schedTickInterval     = 30 * time.Second
+	dirPerm               = 0o750
+	filePerm              = 0o640
 )
 
 // Bridge synchronizes TimeAccess TimeAccess with TermProto-compatible terminals:
@@ -25,6 +34,7 @@ const (
 //     the 10s FLAGS (5555/5556) on-demand trigger poller, and the 1m AUSWEISWARTESCHLANGE poller.
 type Bridge struct {
 	cfg       Config
+	loc       *time.Location
 	store     Store
 	transport Transport
 	logger    *slog.Logger
@@ -66,6 +76,7 @@ func NewBridge(cfg Config, store Store, transport Transport, logger *slog.Logger
 	}
 	return &Bridge{
 		cfg:       cfg,
+		loc:       cfg.Location(),
 		store:     store,
 		transport: transport,
 		logger:    logger.With("component", "TimeAccess-bridge", "mode", string(cfg.Mode)),
@@ -90,7 +101,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 		return nil
 	}
 	if b.cfg.WriteAuditLog && b.cfg.AuditDir != "" {
-		if err := os.MkdirAll(b.cfg.AuditDir, 0o750); err != nil {
+		if err := os.MkdirAll(b.cfg.AuditDir, dirPerm); err != nil {
 			return fmt.Errorf("create audit dir %q: %w", b.cfg.AuditDir, err)
 		}
 	}
@@ -134,18 +145,18 @@ func (b *Bridge) Run(ctx context.Context) error {
 		return err
 	}
 	<-ctx.Done()
-	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
 	defer cancel()
 	return b.Stop(shutCtx)
 }
 
 // HandleBooking parses a raw TermProto record and persists it to TimeAccess
-// (plus optional bookings_YYYYMMDD.dat audit log).
+// (plus optional bookings_YYYYMMDD.dat audit log). Never logs raw employee badge PII.
 func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 	b.bookingsReceived.Add(1)
-	parsed, err := ParseBooking(rawRecord, b.cfg.Layout, time.Local)
+	parsed, err := ParseBooking(rawRecord, b.cfg.Layout, b.loc)
 	if err != nil {
-		b.logger.Warn("ignoring unparseable booking record", "raw", rawRecord, "err", err)
+		b.logger.Warn("ignoring unparseable booking record", "prefix", safePrefix(rawRecord, 4), "len", len(rawRecord), "err", err)
 		return nil
 	}
 	if parsed.Kind == BookingKindStatus {
@@ -155,18 +166,26 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 		b.appendAuditLine(parsed.Raw)
 	}
 	if err := b.store.InsertBooking(ctx, parsed); err != nil {
-		b.logger.Error("failed inserting booking into SQL", "badge", parsed.BadgeID, "code", parsed.Code, "err", err)
+		b.logger.Error("failed inserting booking into SQL", "terminal", parsed.Terminal, "code", parsed.Code, "err", err)
 		return err
 	}
 	b.bookingsStored.Add(1)
 	return nil
 }
 
+func safePrefix(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes])
+	}
+	return s
+}
+
 func (b *Bridge) appendAuditLine(line string) {
 	b.auditMu.Lock()
 	defer b.auditMu.Unlock()
-	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", time.Now().Format("20060102")))
-	f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", time.Now().In(b.loc).Format("20060102")))
+	f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
 	if err != nil {
 		b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
 		return
@@ -212,7 +231,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	// Partial badge-queue pushes only send SEND.REC; full syncs also send PARA.rec, time/DST, and ZUTRITT.*.
 	if len(badgeFilter) > 0 {
 		b.syncsCompleted.Add(1)
-		_ = b.store.WriteEvent(ctx, 3, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees)))
+		_ = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees)))
 		return nil
 	}
 
@@ -287,7 +306,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	}
 
 	b.syncsCompleted.Add(1)
-	_ = b.store.WriteEvent(ctx, 3, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices)))
+	_ = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices)))
 	return nil
 }
 
@@ -296,7 +315,7 @@ func (b *Bridge) pollLoops(ctx context.Context) {
 	defer flagTick.Stop()
 	badgeTick := time.NewTicker(b.cfg.BadgeQueueInterval.Std())
 	defer badgeTick.Stop()
-	schedTick := time.NewTicker(30 * time.Second)
+	schedTick := time.NewTicker(schedTickInterval)
 	defer schedTick.Stop()
 
 	lastSchedKey := ""
@@ -305,27 +324,39 @@ func (b *Bridge) pollLoops(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-flagTick.C:
-			b.checkFlags(ctx)
+			b.safeRun("checkFlags", func() { b.checkFlags(ctx) })
 		case <-badgeTick.C:
-			b.checkBadgeQueue(ctx)
+			b.safeRun("checkBadgeQueue", func() { b.checkBadgeQueue(ctx) })
 		case now := <-schedTick.C:
-			hhmm := now.Format("15:04")
-			key := now.Format("2006-01-02 ") + hhmm
+			localNow := now.In(b.loc)
+			hhmm := localNow.Format(config.BackupTimeLayout)
+			key := localNow.Format("2006-01-02 ") + hhmm
 			if key == lastSchedKey {
 				continue
 			}
 			for _, want := range b.cfg.SyncTimes {
-				if want == hhmm {
+				if strings.TrimSpace(want) == hhmm {
 					lastSchedKey = key
-					b.logger.Info("starting scheduled provisioning sync", "time", hhmm)
-					if err := b.SyncNow(ctx, nil); err != nil {
-						b.logger.Error("scheduled provisioning sync failed", "err", err)
-					}
+					b.logger.Info("starting scheduled provisioning sync", "time", hhmm, "timezone", b.loc.String())
+					b.safeRun("scheduledSync", func() {
+						if err := b.SyncNow(ctx, nil); err != nil {
+							b.logger.Error("scheduled provisioning sync failed", "err", err)
+						}
+					})
 					break
 				}
 			}
 		}
 	}
+}
+
+func (b *Bridge) safeRun(op string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			b.logger.Error("panic recovered in bridge background loop", "op", op, "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
 }
 
 func (b *Bridge) checkFlags(ctx context.Context) {

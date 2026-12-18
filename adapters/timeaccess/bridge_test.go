@@ -1,9 +1,14 @@
 package TimeAccess
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/xml"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,7 +180,7 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	}
 	_, recs, _, _ := term.Snapshot()
 	joined := strings.Join(recs, "\n")
-	for _, want := range []string{"@@ Y0001130101", "@@ Y100402", "@@ >9", "@@ >3p01060022001111100"} {
+	for _, want := range []string{"@@ Y0001130101", "@@ Y100402", "@@ Y9", "@@ >9", "@@ >3p01060022001111100"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected terminal to receive %q, got:\n%s", want, joined)
 		}
@@ -295,4 +300,113 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string)
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestMarshalHelperCmdWindowsPath(t *testing.T) {
+	t.Parallel()
+	winPath := `C:\ProgramData\TimeAccess\R&D\SEND.REC`
+	out, err := marshalHelperCmd(helperCmdXML{
+		Command: "WriteOrderDirect",
+		Client:  "EXAMPLE",
+		Stream:  "STREAM01",
+		Order: &helperOrderXML{
+			Command: "MasterRecordDownload",
+			File:    winPath,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshalHelperCmd: %v", err)
+	}
+	if strings.Contains(out, `\\`) {
+		t.Fatalf("backslashes must not be Go-escaped in XML: %s", out)
+	}
+	// Verify round-trip XML unmarshaling recovers the exact Windows path.
+	idx := strings.Index(out, "<HelperCommand")
+	var parsed helperCmdXML
+	if err := xml.Unmarshal([]byte(out[idx:]), &parsed); err != nil {
+		t.Fatalf("xml.Unmarshal: %v\nxml=%s", err, out)
+	}
+	if parsed.Order == nil || parsed.Order.File != winPath {
+		t.Fatalf("round-trip File mismatch: got %+v, want %q", parsed.Order, winPath)
+	}
+}
+
+func TestReadUTF16BELineBounds(t *testing.T) {
+	t.Parallel()
+
+	// Oversized line without newline must fail rather than allocate unbounded memory.
+	oversized := bytes.Repeat([]byte{0x00, 'A'}, maxUTF16LineBytes/2+8)
+	if _, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(oversized))); err == nil {
+		t.Fatal("expected error for oversized UTF-16BE line")
+	}
+
+	// Excessive leading NUL padding must fail.
+	nulFlood := bytes.Repeat([]byte{0x00, 0x00}, maxLeadingNULs+2)
+	if _, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(nulFlood))); err == nil {
+		t.Fatal("expected error for excessive leading NULs")
+	}
+
+	// Normal line with 1 leading NUL succeeds.
+	valid := append([]byte{0x00, 0x00}, charset.EncodeUTF16BE("OK\r\n")...)
+	line, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(valid)))
+	if err != nil || line != "OK\r\n" {
+		t.Fatalf("unexpected valid line result: %q err=%v", line, err)
+	}
+}
+
+func TestNetworkTransportACKAfterPersist(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cfg := DefaultConfig(ModeNetwork)
+	cfg.BookingListen = "127.0.0.1:0"
+	cfg.StagingDir = t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	nt := NewNetworkTransport(cfg, logger)
+	if err := nt.Start(ctx, func(context.Context, string) error {
+		return errors.New("simulated SQL failure")
+	}); err != nil {
+		t.Fatalf("nt.Start: %v", err)
+	}
+	defer nt.Stop(context.Background())
+
+	conn, err := net.DialTimeout("tcp", nt.BookingAddr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Handshake should still ACK.
+	if _, err := conn.Write(charset.EncodeUTF16BE("<-c EXAMPLE -s STREAM01>\r\n")); err != nil {
+		t.Fatalf("write handshake: %v", err)
+	}
+	reply := make([]byte, 16)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatalf("read handshake reply: %v", err)
+	}
+	if !bytes.Equal(reply, LegacyBridgeACK16) {
+		t.Fatalf("expected ACK for handshake, got %x", reply)
+	}
+
+	// Booking whose handler fails must receive <NAK>, NOT <ACK>.
+	if _, err := conn.Write(charset.EncodeUTF16BE("@@ B1 2612180830000000010000113\r\n")); err != nil {
+		t.Fatalf("write booking: %v", err)
+	}
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatalf("read booking reply: %v", err)
+	}
+	if !bytes.Equal(reply, LegacyBridgeNAK16) {
+		t.Fatalf("expected NAK when persistence fails, got %x", reply)
+	}
+}
+
+func TestConfigInvalidTimezone(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig(ModeInMemory)
+	cfg.Timezone = "Not/A_Real_Zone"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected Validate to reject invalid timezone")
+	}
 }

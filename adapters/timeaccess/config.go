@@ -50,6 +50,7 @@ type Config struct {
 	Streams       []string `json:"streams,omitempty"`        // e.g. ["STREAM01"] (empty = auto-discover via ReadStreams)
 
 	// Scheduling & polling intervals:
+	Timezone           string          `json:"timezone,omitempty"`   // IANA timezone for booking timestamps & sync_times (default "Europe/Berlin")
 	SyncTimes          []string        `json:"sync_times"`           // daily HH:MM list, default 04:00..19:00 every 3h
 	PollFlagsInterval  config.Duration `json:"poll_flags_interval"`  // default 10s (FLAGS 5555/5556)
 	BadgeQueueInterval config.Duration `json:"badge_queue_interval"` // default 1m (AUSWEISWARTESCHLANGE)
@@ -61,6 +62,16 @@ type Config struct {
 
 	// Layout describes the fixed-width TerminalDefinition record positions.
 	Layout BookingLayout `json:"booking_layout"`
+}
+
+// Location returns the configured *time.Location, falling back to time.Local if empty/invalid.
+func (c Config) Location() *time.Location {
+	if tz := strings.TrimSpace(c.Timezone); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return time.Local
 }
 
 // DefaultConfig returns a ready-to-use configuration matching standard
@@ -80,6 +91,7 @@ func DefaultConfig(mode TransportMode) Config {
 		StagingDir:         "./terminaldaten",
 		ClientName:         "EXAMPLE",
 		Streams:            []string{"STREAM01"},
+		Timezone:           config.DefaultTimezone,
 		SyncTimes:          []string{"04:00", "07:00", "10:00", "13:00", "16:00", "19:00"},
 		PollFlagsInterval:  config.Duration(10 * time.Second),
 		BadgeQueueInterval: config.Duration(1 * time.Minute),
@@ -133,6 +145,9 @@ func (c *Config) ApplyDefaults() {
 	if c.ClientName == "" {
 		c.ClientName = "EXAMPLE"
 	}
+	if strings.TrimSpace(c.Timezone) == "" {
+		c.Timezone = config.DefaultTimezone
+	}
 	if c.Layout.TerminalPos == 0 {
 		c.Layout = DefaultBookingLayout()
 	}
@@ -166,8 +181,13 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid mode %q (want %q or %q)", c.Mode, ModeInMemory, ModeNetwork)
 	}
+	if tz := strings.TrimSpace(c.Timezone); tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("invalid timezone %q: %w", c.Timezone, err)
+		}
+	}
 	for _, ts := range c.SyncTimes {
-		if _, err := time.Parse("15:04", strings.TrimSpace(ts)); err != nil {
+		if _, err := time.Parse(config.BackupTimeLayout, strings.TrimSpace(ts)); err != nil {
 			return fmt.Errorf("invalid sync_times entry %q (want HH:MM): %w", ts, err)
 		}
 	}
