@@ -34,9 +34,16 @@ type Engine struct {
 	byAddr map[string]*terminalActor // 2-byte TermProto address ("@@", "A@", "CA", ...)
 	actors []*terminalActor
 
-	wg      sync.WaitGroup
-	cancel  context.CancelFunc
-	stopped atomic.Bool
+	wg             sync.WaitGroup
+	cancel         context.CancelFunc
+	stopped        atomic.Bool
+	droppedPackets atomic.Uint64
+}
+
+// DroppedPackets returns the total number of inbound UDP packets dropped due to
+// full per-terminal actor queues.
+func (e *Engine) DroppedPackets() uint64 {
+	return e.droppedPackets.Load()
 }
 
 // NewEngine creates a TermProto UDP Engine for all enabled terminals in cfg.
@@ -265,6 +272,7 @@ func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 	select {
 	case actor.inCh <- inboundDatagram{from: addrPort, pkt: pkt}:
 	default:
+		e.droppedPackets.Add(1)
 		e.logger.Warn("terminal inbound queue full, dropping packet", "terminal", actor.cfg.Name, "seq", pkt.Seq)
 	}
 }

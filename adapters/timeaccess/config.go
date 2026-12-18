@@ -108,7 +108,12 @@ func DefaultConfig(mode TransportMode) Config {
 	return cfg
 }
 
+// EnvSQLDSN is an optional environment variable that overrides Config.SQLDSN
+// when loading configuration so database credentials do not need to be stored in JSON files.
+const EnvSQLDSN = "TIMEACCESS_SQL_DSN"
+
 // LoadConfig reads, applies defaults to, and validates a JSON Config file.
+// If TIMEACCESS_SQL_DSN is set in the environment, it overrides sql_dsn from the file.
 func LoadConfig(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -117,6 +122,9 @@ func LoadConfig(path string) (Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse TimeAccess config %q: %w", path, err)
+	}
+	if envDSN := strings.TrimSpace(os.Getenv(EnvSQLDSN)); envDSN != "" {
+		cfg.SQLDSN = envDSN
 	}
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {

@@ -1,15 +1,12 @@
 package TimeAccess
 
 import (
-	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
@@ -25,6 +22,12 @@ const (
 
 	// allTerminalsIndex is TimeAccess's sentinel ZUTERMINAL value meaning "all access-enabled terminals".
 	allTerminalsIndex = 32123
+	TermProtoFileHeader = "000-00"
+	badgePadWidth     = 5
+	groupPadWidth     = 2
+	defaultFromHHMM   = "0000"
+	defaultToHHMM     = "2359"
+	defaultDayMask    = "1111111"
 )
 
 // BookingLayout defines 1-based fixed-width field positions matching TimeAccess's
@@ -230,9 +233,6 @@ type AccessRule struct {
 // BuildSendRec generates a TermProto SEND.REC master-record payload (ISO-8859-1)
 // for all active non-group TermProto terminals.
 func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
-	var out bytes.Buffer
-	out.WriteString("000-00\r\n")
-
 	netTerms := make([]Terminal, 0, len(terminals))
 	for _, t := range terminals {
 		if !t.Active || strings.EqualFold(strings.TrimSpace(t.Type), "Gruppe") {
@@ -247,7 +247,9 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 		return nil, errors.New("no active TermProto terminals available for SEND.REC")
 	}
 
-	out.Grow(len(netTerms) * (len(employees)*24 + 8))
+	var out strings.Builder
+	out.Grow(len(TermProtoFileHeader) + 2 + len(netTerms)*(len(employees)*24+8))
+	out.WriteString(TermProtoFileHeader + "\r\n")
 	for _, t := range netTerms {
 		addr, _, _, _ := t.TermProtoAddress()
 		for _, emp := range employees {
@@ -255,18 +257,23 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 			if badge == "" {
 				continue
 			}
-			badge = leftPadZero(badge, 5)
+			out.WriteString(addr)
 			if emp.DeletedBadge || !emp.Active {
-				fmt.Fprintf(&out, "%s Y1%s\r\n", addr, badge)
+				out.WriteString(" Y1")
+				writeZeroPadded(&out, badge, badgePadWidth)
+				out.WriteString("\r\n")
 				continue
 			}
-			grp := leftPadZero(strings.TrimSpace(emp.AccessGroup), 2)
-			seq := leftPadZero(strings.TrimSpace(emp.SequenceNo), 2)
 			// Compact TermProto Y0 master record: <addr> Y0<badge><seq><group>
-			fmt.Fprintf(&out, "%s Y0%s%s%s\r\n", addr, badge, seq, grp)
+			out.WriteString(" Y0")
+			writeZeroPadded(&out, badge, badgePadWidth)
+			writeZeroPadded(&out, strings.TrimSpace(emp.SequenceNo), groupPadWidth)
+			writeZeroPadded(&out, strings.TrimSpace(emp.AccessGroup), groupPadWidth)
+			out.WriteString("\r\n")
 		}
 		// Terminate each controller's master-record block with "<addr> Y9" commit.
-		fmt.Fprintf(&out, "%s Y9\r\n", addr)
+		out.WriteString(addr)
+		out.WriteString(" Y9\r\n")
 	}
 	return charset.Encode(out.String(), charset.ISO88591), nil
 }
@@ -274,7 +281,7 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 // BuildParaRec generates the standard TermProto PARA.rec commit payload (UTF-16LE with BOM,
 // matching LegacyBridge's output and seki's TransparentDataDownload broadcast template).
 func BuildParaRec() []byte {
-	return encodeUTF16LEWithBOM("000-00\r\n@@ >9\r\n")
+	return charset.EncodeUTF16LEWithBOM(TermProtoFileHeader + "\r\n@@ >9\r\n")
 }
 
 // BuildZutrittFiles generates per-terminal ZUTRITT.<TEINDEX> payloads (UTF-16LE with BOM)
@@ -290,7 +297,7 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 			continue
 		}
 		var b strings.Builder
-		b.WriteString("000-00\r\n")
+		b.WriteString(TermProtoFileHeader + "\r\n")
 		count := 0
 		for _, r := range rules {
 			if r.TerminalIdx != t.Index && r.TerminalIdx != allTerminalsIndex {
@@ -299,41 +306,40 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 			from := strings.ReplaceAll(strings.TrimSpace(r.FromHHMM), ":", "")
 			to := strings.ReplaceAll(strings.TrimSpace(r.ToHHMM), ":", "")
 			if from == "" {
-				from = "0000"
+				from = defaultFromHHMM
 			}
 			if to == "" {
-				to = "2359"
+				to = defaultToHHMM
 			}
 			mask := r.DayMask
 			if len(mask) != 7 {
-				mask = "1111111"
+				mask = defaultDayMask
 			}
-			grp := leftPadZero(strings.TrimSpace(r.GroupCode), 2)
-			fmt.Fprintf(&b, "%s >3p%s%s%s%s\r\n", addr, grp, from, to, mask)
+			b.WriteString(addr)
+			b.WriteString(" >3p")
+			writeZeroPadded(&b, strings.TrimSpace(r.GroupCode), groupPadWidth)
+			b.WriteString(from)
+			b.WriteString(to)
+			b.WriteString(mask)
+			b.WriteString("\r\n")
 			count++
 		}
 		if count > 0 {
-			fmt.Fprintf(&b, "%s >9\r\n", addr)
-			result[t.Index] = encodeUTF16LEWithBOM(b.String())
+			b.WriteString(addr)
+			b.WriteString(" >9\r\n")
+			result[t.Index] = charset.EncodeUTF16LEWithBOM(b.String())
 		}
 	}
 	return result
 }
 
-func leftPadZero(s string, width int) string {
+func writeZeroPadded(b *strings.Builder, s string, width int) {
 	if len(s) >= width {
-		return s[len(s)-width:]
+		b.WriteString(s[len(s)-width:])
+		return
 	}
-	return strings.Repeat("0", width-len(s)) + s
-}
-
-func encodeUTF16LEWithBOM(s string) []byte {
-	u16 := utf16.Encode([]rune(s))
-	out := make([]byte, 2+len(u16)*2)
-	out[0] = 0xFF
-	out[1] = 0xFE
-	for i, v := range u16 {
-		binary.LittleEndian.PutUint16(out[2+i*2:], v)
+	for i := len(s); i < width; i++ {
+		b.WriteByte('0')
 	}
-	return out
+	b.WriteString(s)
 }

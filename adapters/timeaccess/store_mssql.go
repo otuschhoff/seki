@@ -5,24 +5,36 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/microsoft/go-mssqldb"
 )
 
 const (
-	sqlMaxOpenConns    = 8
-	sqlMaxIdleConns    = 4
-	sqlConnMaxLifetime = 15 * time.Minute
-	sqlPingTimeout     = 10 * time.Second
-	maxFilterBatch     = 500 // 2 params per item = 1,000 params (well below SQL Server's 2,100 cap)
+	sqlMaxOpenConns      = 8
+	sqlMaxIdleConns      = 4
+	sqlConnMaxLifetime   = 15 * time.Minute
+	sqlPingTimeout       = 10 * time.Second
+	maxFilterBatch       = 500 // 2 params per item = 1,000 params (well below SQL Server's 2,100 cap)
+	badgeCacheTTL        = 5 * time.Minute
+	maxBadgeCacheEntries = 10000
 )
+
+type badgeCacheEntry struct {
+	finr      int
+	penr      int
+	expiresAt time.Time
+}
 
 // MSSQLStore implements Store against live SQL Server TimeAccess.
 type MSSQLStore struct {
-	db *sql.DB
+	db         *sql.DB
+	cacheMu    sync.RWMutex
+	badgeCache map[string]badgeCacheEntry
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -44,7 +56,10 @@ func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlserver: %w", err)
 	}
-	return &MSSQLStore{db: db}, nil
+	return &MSSQLStore{
+		db:         db,
+		badgeCache: make(map[string]badgeCacheEntry),
+	}, nil
 }
 
 func (s *MSSQLStore) Close() error {
@@ -132,11 +147,19 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 		if err := rows.Scan(&e.CompanyID, &penr, &e.BadgeID, &e.SequenceNo, &e.DisplayName, &e.AccessGroup, &e.PIN); err != nil {
 			return nil, fmt.Errorf("scan PERSONAL: %w", err)
 		}
-		e.EmployeeNo = int(penr)
+		empNo, err := safeFloatToInt(penr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PENR %v: %w", penr, err)
+		}
+		e.EmployeeNo = empNo
 		e.Active = strings.TrimSpace(e.BadgeID) != "" && strings.TrimSpace(e.BadgeID) != "0"
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.invalidateBadgeCache()
+	return out, nil
 }
 
 func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
@@ -184,7 +207,11 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 		if err := rows.Scan(&finr, &penr); err != nil {
 			return nil, fmt.Errorf("scan AUSWEISWARTESCHLANGE: %w", err)
 		}
-		out = append(out, BadgeQueueItem{CompanyID: finr, EmployeeNo: int(penr)})
+		empNo, err := safeFloatToInt(penr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid AWPENR %v: %w", penr, err)
+		}
+		out = append(out, BadgeQueueItem{CompanyID: finr, EmployeeNo: empNo})
 	}
 	return out, rows.Err()
 }
@@ -250,6 +277,14 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 	if badge == "" {
 		return 0, 0
 	}
+	now := time.Now()
+	s.cacheMu.RLock()
+	if entry, ok := s.badgeCache[badge]; ok && now.Before(entry.expiresAt) {
+		s.cacheMu.RUnlock()
+		return entry.finr, entry.penr
+	}
+	s.cacheMu.RUnlock()
+
 	var finr int
 	var penr float64
 	err := s.db.QueryRowContext(ctx,
@@ -265,7 +300,34 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 		}
 		return 0, 0
 	}
-	return finr, int(penr)
+	empNo, convErr := safeFloatToInt(penr)
+	if convErr != nil {
+		return finr, 0
+	}
+	s.cacheMu.Lock()
+	if len(s.badgeCache) >= maxBadgeCacheEntries {
+		clear(s.badgeCache)
+	}
+	s.badgeCache[badge] = badgeCacheEntry{
+		finr:      finr,
+		penr:      empNo,
+		expiresAt: now.Add(badgeCacheTTL),
+	}
+	s.cacheMu.Unlock()
+	return finr, empNo
+}
+
+func (s *MSSQLStore) invalidateBadgeCache() {
+	s.cacheMu.Lock()
+	clear(s.badgeCache)
+	s.cacheMu.Unlock()
+}
+
+func safeFloatToInt(v float64) (int, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, fmt.Errorf("value %v out of int32 range", v)
+	}
+	return int(math.Round(v)), nil
 }
 
 func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) error {

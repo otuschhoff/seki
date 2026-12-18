@@ -3,6 +3,22 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.3] - 2026-12-18
+
+### Added
+- **UDP dropped-packet metric & env DSN override (`TermProto`, `observability`, `adapters/timeaccess`):** Exported `Engine.DroppedPackets()` (`seki_udp_dropped_packets_total` in `/metrics`), added `TIMEACCESS_SQL_DSN` environment variable override in `TimeAccess.LoadConfig`, and added a 5-minute TTL badge-lookup cache (`maxBadgeCacheEntries = 10000`, invalidated on `LoadActiveEmployees`) in `MSSQLStore`.
+
+### Changed
+- **UTF-16 consolidation & allocation trims (`charset`, `orders`, `apppush`, `helperxml`, `adapters/timeaccess`):**
+  - Consolidated `DecodeUTF16LE`, `EncodeUTF16LEWithBOM`, and bounded `ReadUTF16BELine` (with scratch-buffer reuse and stack `[128]uint16` decode fast-path) into `charset`, removing duplicate implementations from `orders/splitter.go`, `apppush/client.go`, `adapters/timeaccess/record.go`, and `adapters/timeaccess/transport_network.go`.
+  - Kept the daily `bookings_YYYYMMDD.dat` audit file handle open on `TimeAccess.Bridge` (auto-rotating daily and closing in `Stop`), replaced `leftPadZero`/`fmt.Fprintf` with direct `writeZeroPadded` writes into `strings.Builder`, returned `string` directly from `helperxml.readHelperLine`, and coalesced simultaneous `FLAGS` `5555` + `5556` triggers into one sync.
+  - Replaced magic numbers with named constants (`actorInQueueCap`/`actorSendQueueCap`/`actorAutoReplyCap`, `AllTerminals`, `logPrefixRunes`, `TermProtoFileHeader`, `badgePadWidth`, `groupPadWidth`).
+
+### Fixed
+- **Security, error visibility & cancellation (`helperxml`, `orders`, `adapters/timeaccess`):**
+  - Explicitly disabled XML internal entity expansion (`dec.Entity = map[string]string{}`) in `helperxml` and `NetworkTransport.sendHelperCmd`.
+  - Wrote `TimeAccess-seki init-config` atomically with `0600` permissions, added a warning on group/world-readable config files, bounded `sync-now` shutdown with `seki.DefaultShutdownTimeout`, added `safeFloatToInt` bounds checks for SQL `PENR`/`AWPENR`, logged previously ignored audit/`WriteEvent`/`Fehler.dat` errors at `Warn`, and added explicit `ctx.Err()` checks inside `orders.dispatchBatches`.
+
 ## [0.3.2] - 2026-12-18
 
 ### Fixed

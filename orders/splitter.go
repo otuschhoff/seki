@@ -5,13 +5,11 @@ package orders
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
@@ -102,7 +100,7 @@ func SplitReader(r io.Reader) (SplitResult, error) {
 func decodeStagingBytes(raw []byte) string {
 	switch {
 	case bytes.HasPrefix(raw, bomUTF16LE):
-		return decodeUTF16LE(raw[len(bomUTF16LE):])
+		return charset.DecodeUTF16LE(raw)
 	case bytes.HasPrefix(raw, bomUTF16BE):
 		return charset.DecodeUTF16BE(raw)
 	case bytes.HasPrefix(raw, bomUTF8):
@@ -110,15 +108,6 @@ func decodeStagingBytes(raw []byte) string {
 	default:
 		return charset.Decode(raw, charset.ISO88591)
 	}
-}
-
-func decodeUTF16LE(b []byte) string {
-	n := len(b) / 2
-	u16 := make([]uint16, n)
-	for i := 0; i < n; i++ {
-		u16[i] = binary.LittleEndian.Uint16(b[2*i : 2*i+2])
-	}
-	return string(utf16.Decode(u16))
 }
 
 func encodeLinesUTF16BEWithBOM(lines []string) []byte {

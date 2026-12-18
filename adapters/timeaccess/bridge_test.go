@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -336,19 +338,19 @@ func TestReadUTF16BELineBounds(t *testing.T) {
 
 	// Oversized line without newline must fail rather than allocate unbounded memory.
 	oversized := bytes.Repeat([]byte{0x00, 'A'}, maxUTF16LineBytes/2+8)
-	if _, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(oversized))); err == nil {
+	if _, err := charset.ReadUTF16BELine(bufio.NewReader(bytes.NewReader(oversized)), maxUTF16LineBytes, maxLeadingNULs, nil); err == nil {
 		t.Fatal("expected error for oversized UTF-16BE line")
 	}
 
 	// Excessive leading NUL padding must fail.
 	nulFlood := bytes.Repeat([]byte{0x00, 0x00}, maxLeadingNULs+2)
-	if _, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(nulFlood))); err == nil {
+	if _, err := charset.ReadUTF16BELine(bufio.NewReader(bytes.NewReader(nulFlood)), maxUTF16LineBytes, maxLeadingNULs, nil); err == nil {
 		t.Fatal("expected error for excessive leading NULs")
 	}
 
 	// Normal line with 1 leading NUL succeeds.
 	valid := append([]byte{0x00, 0x00}, charset.EncodeUTF16BE("OK\r\n")...)
-	line, err := readUTF16BELine(bufio.NewReader(bytes.NewReader(valid)))
+	line, err := charset.ReadUTF16BELine(bufio.NewReader(bytes.NewReader(valid)), maxUTF16LineBytes, maxLeadingNULs, nil)
 	if err != nil || line != "OK\r\n" {
 		t.Fatalf("unexpected valid line result: %q err=%v", line, err)
 	}
@@ -408,5 +410,40 @@ func TestConfigInvalidTimezone(t *testing.T) {
 	cfg.Timezone = "Not/A_Real_Zone"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected Validate to reject invalid timezone")
+	}
+}
+
+func TestLoadConfigEnvSQLDSNOverride(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "TimeAccess.json")
+	cfg := DefaultConfig(ModeNetwork)
+	cfg.SQLDSN = "sqlserver://placeholder"
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := AtomicWriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile: %v", err)
+	}
+	const wantDSN = "sqlserver://envuser@db.example:1433?database=TimeAccess&encrypt=true"
+	t.Setenv(EnvSQLDSN, wantDSN)
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.SQLDSN != wantDSN {
+		t.Fatalf("expected env override %q, got %q", wantDSN, loaded.SQLDSN)
+	}
+}
+
+func TestSafeFloatToIntBounds(t *testing.T) {
+	t.Parallel()
+	if got, err := safeFloatToInt(12345.0); err != nil || got != 12345 {
+		t.Fatalf("safeFloatToInt(12345) = %d, %v", got, err)
+	}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), float64(math.MaxInt32) + 100} {
+		if _, err := safeFloatToInt(bad); err == nil {
+			t.Fatalf("expected error for %v", bad)
+		}
 	}
 }

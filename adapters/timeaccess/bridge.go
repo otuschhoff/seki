@@ -19,10 +19,13 @@ import (
 )
 
 const (
+	// flagRegenerateAndSend (5555) and flagSendOnly (5556) are TimeAccess LegacyBridge's
+	// dbo.FLAGS.FLNR trigger codes for on-demand terminal provisioning.
 	flagRegenerateAndSend = 5555
 	flagSendOnly          = 5556
 	eventLevelInfo        = 3
 	schedTickInterval     = 30 * time.Second
+	logPrefixRunes        = 4
 	dirPerm               = 0o750
 	filePerm              = 0o640
 )
@@ -39,12 +42,14 @@ type Bridge struct {
 	transport Transport
 	logger    *slog.Logger
 
-	mu      sync.Mutex
-	syncMu  sync.Mutex // serializes SyncNow / badge pushes
-	auditMu sync.Mutex
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	started bool
+	mu        sync.Mutex
+	syncMu    sync.Mutex // serializes SyncNow / badge pushes
+	auditMu   sync.Mutex
+	auditDay  string
+	auditFile *os.File
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	started   bool
 
 	bookingsReceived atomic.Uint64
 	bookingsStored   atomic.Uint64
@@ -136,7 +141,9 @@ func (b *Bridge) Stop(ctx context.Context) error {
 		cancel()
 	}
 	b.wg.Wait()
-	return b.transport.Stop(ctx)
+	stopErr := b.transport.Stop(ctx)
+	b.closeAuditFile()
+	return stopErr
 }
 
 // Run starts the bridge, blocks until ctx is canceled, and shuts down gracefully.
@@ -156,7 +163,7 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 	b.bookingsReceived.Add(1)
 	parsed, err := ParseBooking(rawRecord, b.cfg.Layout, b.loc)
 	if err != nil {
-		b.logger.Warn("ignoring unparseable booking record", "prefix", safePrefix(rawRecord, 4), "len", len(rawRecord), "err", err)
+		b.logger.Warn("ignoring unparseable booking record", "prefix", safePrefix(rawRecord, logPrefixRunes), "len", len(rawRecord), "err", err)
 		return nil
 	}
 	if parsed.Kind == BookingKindStatus {
@@ -184,14 +191,42 @@ func safePrefix(s string, maxRunes int) string {
 func (b *Bridge) appendAuditLine(line string) {
 	b.auditMu.Lock()
 	defer b.auditMu.Unlock()
-	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", time.Now().In(b.loc).Format("20060102")))
-	f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
-	if err != nil {
-		b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
+	day := time.Now().In(b.loc).Format("20060102")
+	if b.auditFile == nil || b.auditDay != day {
+		if b.auditFile != nil {
+			if err := b.auditFile.Close(); err != nil {
+				b.logger.Warn("failed closing previous booking audit log", "day", b.auditDay, "err", err)
+			}
+			b.auditFile = nil
+		}
+		fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", day))
+		f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
+		if err != nil {
+			b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
+			return
+		}
+		b.auditFile = f
+		b.auditDay = day
+	}
+	if _, err := b.auditFile.WriteString(line); err != nil {
+		b.logger.Warn("failed writing booking audit log", "day", day, "err", err)
 		return
 	}
-	_, _ = f.WriteString(line + "\r\n")
-	_ = f.Close()
+	if _, err := b.auditFile.WriteString("\r\n"); err != nil {
+		b.logger.Warn("failed writing booking audit log newline", "day", day, "err", err)
+	}
+}
+
+func (b *Bridge) closeAuditFile() {
+	b.auditMu.Lock()
+	defer b.auditMu.Unlock()
+	if b.auditFile != nil {
+		if err := b.auditFile.Close(); err != nil {
+			b.logger.Warn("failed closing booking audit log", "day", b.auditDay, "err", err)
+		}
+		b.auditFile = nil
+		b.auditDay = ""
+	}
 }
 
 // SyncNow executes a full LegacyBridge provisioning provisioning cycle:
@@ -221,8 +256,8 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		OrderType: "MasterRecordDownload",
 		FileName:  "SEND.REC",
 		Data:      sendRec,
-		GID:       -1,
-		DID:       -1,
+		GID:       AllTerminals,
+		DID:       AllTerminals,
 	}); err != nil {
 		b.syncsFailed.Add(1)
 		return fmt.Errorf("MasterRecordDownload: %w", err)
@@ -231,7 +266,9 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	// Partial badge-queue pushes only send SEND.REC; full syncs also send PARA.rec, time/DST, and ZUTRITT.*.
 	if len(badgeFilter) > 0 {
 		b.syncsCompleted.Add(1)
-		_ = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees)))
+		if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
+			b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+		}
 		return nil
 	}
 
@@ -239,8 +276,8 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		OrderType: "TransparentDataDownload",
 		FileName:  "PARA.rec",
 		Data:      BuildParaRec(),
-		GID:       -1,
-		DID:       -1,
+		GID:       AllTerminals,
+		DID:       AllTerminals,
 	}); err != nil {
 		b.syncsFailed.Add(1)
 		return fmt.Errorf("TransparentDataDownload PARA.rec: %w", err)
@@ -250,8 +287,8 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		if _, err := b.transport.ExecuteOrder(ctx, OrderPayload{
 			OrderType:  "DateTimeWrite",
 			Subcommand: "SystemSeconds",
-			GID:        -1,
-			DID:        -1,
+			GID:        AllTerminals,
+			DID:        AllTerminals,
 		}); err != nil {
 			b.syncsFailed.Add(1)
 			return fmt.Errorf("DateTimeWrite: %w", err)
@@ -261,8 +298,8 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	if b.cfg.SendDST {
 		if _, err := b.transport.ExecuteOrder(ctx, OrderPayload{
 			OrderType: "DaylightSavingTime",
-			GID:       -1,
-			DID:       -1,
+			GID:       AllTerminals,
+			DID:       AllTerminals,
 		}); err != nil {
 			b.syncsFailed.Add(1)
 			return fmt.Errorf("DaylightSavingTime: %w", err)
@@ -304,7 +341,9 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 			return fmt.Errorf("ParameterDownload ZUTRITT.%d: %w", idx, err)
 		}
 	}
-
+	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
+		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+	}
 	b.syncsCompleted.Add(1)
 	_ = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices)))
 	return nil
@@ -360,6 +399,7 @@ func (b *Bridge) safeRun(op string, fn func()) {
 }
 
 func (b *Bridge) checkFlags(ctx context.Context) {
+	var firedFlags []int
 	for _, flnr := range []int{flagRegenerateAndSend, flagSendOnly} {
 		fired, err := b.store.PollAndClearFlag(ctx, flnr)
 		if err != nil {
@@ -367,10 +407,14 @@ func (b *Bridge) checkFlags(ctx context.Context) {
 			continue
 		}
 		if fired {
-			b.logger.Info("on-demand sync triggered via SQL FLAGS", "flnr", flnr)
-			if err := b.SyncNow(ctx, nil); err != nil {
-				b.logger.Error("on-demand sync failed", "flnr", flnr, "err", err)
-			}
+			firedFlags = append(firedFlags, flnr)
+		}
+	}
+	// Coalesce simultaneous 5555 + 5556 triggers into a single full sync.
+	if len(firedFlags) > 0 {
+		b.logger.Info("on-demand sync triggered via SQL FLAGS", "flags", firedFlags)
+		if err := b.SyncNow(ctx, nil); err != nil {
+			b.logger.Error("on-demand sync failed", "flags", firedFlags, "err", err)
 		}
 	}
 }

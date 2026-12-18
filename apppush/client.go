@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -367,34 +366,17 @@ func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 	if !c.utf16be {
 		return reader.ReadString('\n')
 	}
-	var stackBuf [64]byte
-	raw := stackBuf[:0]
-	var pair [2]byte
-	leadingNULs := 0
-	for len(raw) < maxACKBytes {
-		if _, err := io.ReadFull(reader, pair[:]); err != nil {
-			return "", err
-		}
-		// Skip up to maxLeadingNULs UTF-16BE NUL code units (e.g. trailing 0x00 0x00 from prior ACK).
-		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
-			leadingNULs++
-			if leadingNULs > maxLeadingNULs {
-				return "", errors.New("UTF-16BE ACK exceeded max leading NUL padding")
-			}
-			continue
-		}
-		raw = append(raw, pair[0], pair[1])
-		if pair[0] == 0x00 && pair[1] == '\n' {
-			// Consume an immediately-buffered trailing UTF-16BE NUL (LegacyBridge's 16-byte LegacyBridgeACK).
-			if reader.Buffered() >= 2 {
-				if peek, err := reader.Peek(2); err == nil && peek[0] == 0x00 && peek[1] == 0x00 {
-					_, _ = reader.Discard(2)
-				}
-			}
-			return charset.DecodeUTF16BE(raw), nil
+	line, err := charset.ReadUTF16BELine(reader, maxACKBytes, maxLeadingNULs, nil)
+	if err != nil {
+		return "", err
+	}
+	// Consume an immediately-buffered trailing UTF-16BE NUL (LegacyBridge's 16-byte LegacyBridgeACK).
+	if reader.Buffered() >= 2 {
+		if peek, err := reader.Peek(2); err == nil && peek[0] == 0x00 && peek[1] == 0x00 {
+			_, _ = reader.Discard(2)
 		}
 	}
-	return "", errors.New("UTF-16BE ACK exceeded max length")
+	return line, nil
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

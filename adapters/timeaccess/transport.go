@@ -2,6 +2,9 @@ package TimeAccess
 
 import "context"
 
+// AllTerminals is the sentinel GID/DID value meaning "*" (broadcast to all terminals).
+const AllTerminals = -1
+
 // OrderPayload describes one provisioning order sent from TimeAccess to Seki.
 type OrderPayload struct {
 	OrderType  string // MasterRecordDownload, TransparentDataDownload, ParameterDownload, DateTimeWrite, DaylightSavingTime

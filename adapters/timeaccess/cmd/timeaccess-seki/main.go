@@ -14,10 +14,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 )
 
-var version = "0.3.2"
+const configFilePerm = 0o600
+
+var version = "0.3.3"
 
 type rootOpts struct {
 	logLevel  string
@@ -78,6 +81,7 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnPermissiveConfig(cfgPath, opts.logger)
 			if modeOverride != "" {
 				cfg.Mode = TimeAccess.TransportMode(strings.ToLower(strings.TrimSpace(modeOverride)))
 				if err := cfg.Validate(); err != nil {
@@ -134,7 +138,13 @@ func newSyncNowCmd(opts *rootOpts) *cobra.Command {
 			if err := bridge.Start(ctx); err != nil {
 				return err
 			}
-			defer bridge.Stop(context.Background())
+			defer func() {
+				shutCtx, shutCancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+				defer shutCancel()
+				if err := bridge.Stop(shutCtx); err != nil {
+					opts.logger.Warn("bridge stop error after sync-now", "err", err)
+				}
+			}()
 
 			return bridge.SyncNow(ctx, nil)
 		},
@@ -161,10 +171,10 @@ func newInitConfigCmd() *cobra.Command {
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
 			}
-			if err := os.WriteFile(outPath, raw, 0o640); err != nil {
+			if err := TimeAccess.AtomicWriteFile(outPath, raw, configFilePerm); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s (mode=%s)\n", outPath, cfg.Mode)
+			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s (mode=%s, perm=0600)\n", outPath, cfg.Mode)
 			return nil
 		},
 	}
@@ -198,6 +208,15 @@ func newVersionCmd() *cobra.Command {
 		Run: func(cmd *cobra.Command, _ []string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "TimeAccess-seki %s\n", version)
 		},
+	}
+}
+
+func warnPermissiveConfig(path string, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		logger.Warn("config file is group/world readable; recommend chmod 0600 or using TIMEACCESS_SQL_DSN env var", "path", path, "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
 }
 

@@ -381,6 +381,10 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 			}
 
 			for _, batch := range group {
+				if ctx.Err() != nil {
+					recordErr(ctx.Err())
+					break
+				}
 				if !batch.dstTime.IsZero() {
 					if sendLine(batch.addr, batch.addr+TermProto.ProgramNumberReadCmd) {
 						continue
@@ -393,6 +397,10 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 					continue
 				}
 				for _, rec := range batch.lines {
+					if ctx.Err() != nil {
+						recordErr(ctx.Err())
+						break
+					}
 					if sendLine(batch.addr, rec) {
 						break
 					}

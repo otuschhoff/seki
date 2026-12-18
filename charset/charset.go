@@ -3,7 +3,10 @@
 package charset
 
 import (
+	"bufio"
 	"encoding/binary"
+	"errors"
+	"io"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -147,9 +150,99 @@ func DecodeUTF16BE(raw []byte) string {
 		}
 		return string(out)
 	}
-	u16 := make([]uint16, n)
+	var stackU16 [128]uint16
+	var u16 []uint16
+	if n <= len(stackU16) {
+		u16 = stackU16[:n]
+	} else {
+		u16 = make([]uint16, n)
+	}
 	for i := 0; i < n; i++ {
 		u16[i] = binary.BigEndian.Uint16(raw[i*2:])
 	}
 	return string(utf16.Decode(u16))
+}
+
+// DecodeUTF16LE decodes UTF-16 Little-Endian bytes (stripping an optional 0xFF 0xFE BOM)
+// into a UTF-8 Go string. A trailing odd byte is ignored.
+func DecodeUTF16LE(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+		raw = raw[2:]
+	}
+	n := len(raw) / 2
+	if n == 0 {
+		return ""
+	}
+	var stackU16 [128]uint16
+	var u16 []uint16
+	if n <= len(stackU16) {
+		u16 = stackU16[:n]
+	} else {
+		u16 = make([]uint16, n)
+	}
+	for i := 0; i < n; i++ {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
+	}
+	return string(utf16.Decode(u16))
+}
+
+// EncodeUTF16LEWithBOM encodes s as UTF-16 Little-Endian prefixed with a 0xFF 0xFE BOM,
+// matching LegacyBridge's PARA.rec and ZUTRITT.* staging files.
+func EncodeUTF16LEWithBOM(s string) []byte {
+	out := make([]byte, 2, 2+len(s)*2)
+	out[0], out[1] = 0xFF, 0xFE
+	for _, r := range s {
+		if r <= 0xFFFF && (r < 0xD800 || r > 0xDFFF) {
+			out = append(out, byte(r), byte(r>>8))
+			continue
+		}
+		r1, r2 := utf16.EncodeRune(r)
+		out = append(out, byte(r1), byte(r1>>8), byte(r2), byte(r2>>8))
+	}
+	return out
+}
+
+// ReadUTF16BELine reads a single newline-terminated UTF-16 Big-Endian line from r,
+// bounding both total wire byte length (maxBytes) and leading NUL code-unit padding
+// (maxLeadingNULs, e.g. trailing 0x00 0x00 left by LegacyBridge's 16-byte "<ACK>\r\n\0").
+// If scratch is non-nil, its backing array is reused across calls to reduce allocations.
+func ReadUTF16BELine(r *bufio.Reader, maxBytes, maxLeadingNULs int, scratch *[]byte) (string, error) {
+	var stackBuf [128]byte
+	var raw []byte
+	if scratch != nil {
+		raw = (*scratch)[:0]
+	} else {
+		raw = stackBuf[:0]
+	}
+	var pair [2]byte
+	leadingNULs := 0
+	for len(raw) < maxBytes {
+		if _, err := io.ReadFull(r, pair[:]); err != nil {
+			if scratch != nil {
+				*scratch = raw
+			}
+			return "", err
+		}
+		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
+			leadingNULs++
+			if leadingNULs > maxLeadingNULs {
+				if scratch != nil {
+					*scratch = raw
+				}
+				return "", errors.New("UTF-16BE line exceeded max leading NUL padding")
+			}
+			continue
+		}
+		raw = append(raw, pair[0], pair[1])
+		if pair[0] == 0x00 && pair[1] == '\n' {
+			if scratch != nil {
+				*scratch = raw
+			}
+			return DecodeUTF16BE(raw), nil
+		}
+	}
+	if scratch != nil {
+		*scratch = raw
+	}
+	return "", errors.New("UTF-16BE line exceeded max length")
 }

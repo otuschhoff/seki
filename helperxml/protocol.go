@@ -136,7 +136,9 @@ func NewHandler(streams StreamController, ord OrderController, logger *slog.Logg
 func (h *Handler) HandleXML(ctx context.Context, raw string) string {
 	var cmd Command
 	var ans Answer
-	if err := xml.Unmarshal([]byte(raw), &cmd); err != nil {
+	dec := xml.NewDecoder(strings.NewReader(raw))
+	dec.Entity = map[string]string{} // explicitly disable internal entity expansion
+	if err := dec.Decode(&cmd); err != nil {
 		h.logger.Warn("malformed HelperCommand XML", "err", err)
 		ans = Answer{
 			Command: "Unknown",

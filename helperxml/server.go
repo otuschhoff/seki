@@ -192,7 +192,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`, utf16be)
 				return
 			}
-			buf.Write(line)
+			buf.WriteString(line)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -227,9 +227,9 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) ([]byte, error) {
+func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) (string, error) {
 	if !utf16be {
-		return reader.ReadBytes('\n')
+		return reader.ReadString('\n')
 	}
 	raw := (*rawBuf)[:0]
 	var pair [2]byte
@@ -243,15 +243,15 @@ func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]
 				err = io.EOF
 			}
 			*rawBuf = raw
-			return []byte(charset.DecodeUTF16BE(raw)), err
+			return charset.DecodeUTF16BE(raw), err
 		}
 		if pair[0] == 0x00 && pair[1] == '\n' {
 			*rawBuf = raw
-			return []byte(charset.DecodeUTF16BE(raw)), nil
+			return charset.DecodeUTF16BE(raw), nil
 		}
 	}
 	*rawBuf = raw
-	return []byte(charset.DecodeUTF16BE(raw)), nil
+	return charset.DecodeUTF16BE(raw), nil
 }
 
 func isCompleteHelperFrame(cur []byte) bool {

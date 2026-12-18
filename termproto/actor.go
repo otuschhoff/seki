@@ -16,6 +16,12 @@ import (
 	"github.com/otuschhoff/seki/config"
 )
 
+const (
+	actorInQueueCap   = 64
+	actorSendQueueCap = 32
+	actorAutoReplyCap = 16
+)
+
 // BookingEvent represents a live record received from a terminal via DataEight.
 type BookingEvent struct {
 	ReceivedAt time.Time
@@ -135,9 +141,9 @@ func newTerminalActor(
 		sendUDP:     sendUDP,
 		onBook:      onBook,
 		logger:      logger.With("terminal", cfg.Name, "ip", cfg.IP, "tid", cfg.TerminalID()),
-		inCh:        make(chan inboundDatagram, 64),
-		sendCh:      make(chan sendRequest, 32),
-		autoReplyCh: make(chan string, 16),
+		inCh:        make(chan inboundDatagram, actorInQueueCap),
+		sendCh:      make(chan sendRequest, actorSendQueueCap),
+		autoReplyCh: make(chan string, actorAutoReplyCap),
 		doneCh:      make(chan struct{}),
 		peerPort:    uint16(cfg.Port),
 	}

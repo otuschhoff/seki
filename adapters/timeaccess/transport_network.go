@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -173,9 +172,10 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 	defer stopCancel()
 
 	r := bufio.NewReader(conn)
+	lineBuf := make([]byte, 0, 256)
 	for ctx.Err() == nil {
 		_ = conn.SetReadDeadline(time.Now().Add(bookingReadTimeout))
-		line, err := readUTF16BELine(r)
+		line, err := charset.ReadUTF16BELine(r, maxUTF16LineBytes, maxLeadingNULs, &lineBuf)
 		if err != nil {
 			return
 		}
@@ -194,7 +194,7 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 		// to retain the swipe in its spool and retry instead of losing data.
 		if t.onBook != nil {
 			if err := t.onBook(ctx, trimmed); err != nil {
-				t.logger.Error("booking handler error; returning <NAK>", "prefix", safePrefix(trimmed, 4), "len", len(trimmed), "err", err)
+				t.logger.Error("booking handler error; returning <NAK>", "prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
 				_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
 				_, _ = conn.Write(LegacyBridgeNAK16)
 				return
@@ -245,7 +245,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 	filePath := ""
 	if len(p.Data) > 0 && p.FileName != "" {
 		filePath = filepath.Join(t.cfg.StagingDir, filepath.Base(p.FileName))
-		if err := atomicWriteFile(filePath, p.Data, filePerm); err != nil {
+		if err := AtomicWriteFile(filePath, p.Data, filePerm); err != nil {
 			return "", fmt.Errorf("stage file %q: %w", filePath, err)
 		}
 	}
@@ -328,7 +328,10 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 		}
 		lastStatus = status
 	}
-	_ = atomicWriteFile(filepath.Join(t.cfg.StagingDir, "Fehler.dat"), []byte("Auftrag Beendet: "+lastStatus+"\r\n"), filePerm)
+	fehlerPath := filepath.Join(t.cfg.StagingDir, "Fehler.dat")
+	if err := AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+lastStatus+"\r\n"), filePerm); err != nil {
+		t.logger.Warn("failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
+	}
 	return lastStatus, nil
 }
 
@@ -394,7 +397,7 @@ func (t *NetworkTransport) sendHelperCmd(ctx context.Context, conn net.Conn, r *
 		return helperAnswer{}, fmt.Errorf("write HelperCommand: %w", err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(netIOTimeout))
-	line, err := readUTF16BELine(r)
+	line, err := charset.ReadUTF16BELine(r, maxUTF16LineBytes, maxLeadingNULs, nil)
 	if err != nil {
 		return helperAnswer{}, fmt.Errorf("read HelperAnswer: %w", err)
 	}
@@ -403,39 +406,17 @@ func (t *NetworkTransport) sendHelperCmd(ctx context.Context, conn net.Conn, r *
 		return helperAnswer{}, fmt.Errorf("unexpected HelperAnswer: %q", line)
 	}
 	var ans helperAnswer
-	if err := xml.Unmarshal([]byte(line[idx:]), &ans); err != nil {
+	dec := xml.NewDecoder(strings.NewReader(line[idx:]))
+	dec.Entity = map[string]string{} // explicitly disable internal entity expansion
+	if err := dec.Decode(&ans); err != nil {
 		return helperAnswer{}, fmt.Errorf("parse HelperAnswer %q: %w", line, err)
 	}
 	return ans, nil
 }
 
-// readUTF16BELine reads one newline-terminated UTF-16BE line with strict bounds
-// on both total length (maxUTF16LineBytes) and leading NUL padding (maxLeadingNULs).
-func readUTF16BELine(r *bufio.Reader) (string, error) {
-	var stackBuf [128]byte
-	raw := stackBuf[:0]
-	var pair [2]byte
-	leadingNULs := 0
-	for len(raw) < maxUTF16LineBytes {
-		if _, err := io.ReadFull(r, pair[:]); err != nil {
-			return "", err
-		}
-		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
-			leadingNULs++
-			if leadingNULs > maxLeadingNULs {
-				return "", errors.New("UTF-16BE line exceeded max leading NUL padding")
-			}
-			continue
-		}
-		raw = append(raw, pair[0], pair[1])
-		if pair[0] == 0x00 && pair[1] == '\n' {
-			return charset.DecodeUTF16BE(raw), nil
-		}
-	}
-	return "", errors.New("UTF-16BE line exceeded max length")
-}
-
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+// AtomicWriteFile writes data to a temporary file in the same directory, syncs,
+// applies perm, and atomically renames it into place.
+func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {

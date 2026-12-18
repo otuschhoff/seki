@@ -146,6 +146,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(&b, "seki_terminal_retransmits_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.Retransmits)
 			fmt.Fprintf(&b, "seki_terminal_bookings_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.BookingsTotal)
 		}
+		if ds, ok := s.health.(interface{ DroppedPackets() uint64 }); ok {
+			fmt.Fprintf(&b, "seki_udp_dropped_packets_total %d\n", ds.DroppedPackets())
+		}
 	}
 	if s.orders != nil {
 		tot, failed := s.orders.Metrics()
