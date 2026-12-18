@@ -8,9 +8,16 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	maxFrameBytes      = 64 * 1024
+	maxConcurrentConns = 16
+	connReadTimeout    = 30 * time.Second
 )
 
 // Server listens on TCP :3001 and serves Helper XML commands.
@@ -20,6 +27,7 @@ type Server struct {
 	logger     *slog.Logger
 
 	ln     net.Listener
+	sem    chan struct{}
 	wg     sync.WaitGroup
 	cancel context.CancelFunc
 }
@@ -33,6 +41,7 @@ func NewServer(listenAddr string, streams StreamController, ord OrderController,
 		listenAddr: listenAddr,
 		handler:    NewHandler(streams, ord, logger),
 		logger:     logger.With("component", "helperxml"),
+		sem:        make(chan struct{}, maxConcurrentConns),
 	}
 }
 
@@ -77,6 +86,11 @@ func (s *Server) Stop() error {
 }
 
 func (s *Server) acceptLoop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("panic recovered in helperxml acceptLoop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -86,10 +100,20 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			s.logger.Error("accept failed", "err", err)
 			continue
 		}
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			s.logger.Warn("max concurrent helperxml connections reached; rejecting", "remote", conn.RemoteAddr().String())
+			_ = conn.Close()
+			continue
+		}
 		c := conn
 		s.wg.Add(1)
 		go func() {
-			defer s.wg.Done()
+			defer func() {
+				<-s.sem
+				s.wg.Done()
+			}()
 			s.handleConn(ctx, c)
 		}()
 	}
@@ -97,16 +121,26 @@ func (s *Server) acceptLoop(ctx context.Context) {
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
-	reader := bufio.NewReader(conn)
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("panic recovered in helperxml handleConn", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	reader := bufio.NewReaderSize(conn, 4096)
 	var buf strings.Builder
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
+			if buf.Len()+len(line) > maxFrameBytes {
+				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
+				_, _ = conn.Write([]byte(`<HelperAnswer Status="NACK">frame too large</HelperAnswer>` + "\r\n"))
+				return
+			}
 			buf.WriteString(line)
 		}
 		if err != nil {

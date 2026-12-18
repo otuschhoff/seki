@@ -23,12 +23,13 @@ func TestBlacklistAndDurableSpool(t *testing.T) {
 		Enabled:         false, // test filtering + spooling without TCP
 		Blacklist:       []string{"X", "S", ">", "Y"},
 		SpoolFile:       "test.booking",
-		ReconnectDelay:  "100ms",
-		ResponseTimeout: "1s",
+		ReconnectDelay:  config.Duration(100 * time.Millisecond),
+		ResponseTimeout: config.Duration(time.Second),
 	}, dir, logger)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	defer c.Stop()
 
 	ctx := context.Background()
 	if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ X00000"}); err != nil {

@@ -11,7 +11,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/otuschhoff/seki/internal/config"
 	"github.com/otuschhoff/seki/internal/orders"
+)
+
+const (
+	statusACK          = "ACK"
+	statusNACK         = "NACK"
+	orderFinishedOKMsg = "Auftrag Beendet: FinishedOK"
 )
 
 // StreamController handles client/stream discovery and direct terminal sends.
@@ -78,15 +85,22 @@ func NewHandler(streams StreamController, ord OrderController, logger *slog.Logg
 // HandleXML parses one <HelperCommand> XML document and returns the <HelperAnswer> XML string.
 func (h *Handler) HandleXML(ctx context.Context, raw string) string {
 	var cmd Command
+	var ans Answer
 	if err := xml.Unmarshal([]byte(raw), &cmd); err != nil {
 		h.logger.Warn("malformed HelperCommand XML", "err", err)
-		return marshalAnswer(Answer{
+		ans = Answer{
 			Command: "Unknown",
-			Status:  "NACK",
+			Status:  statusNACK,
 			Message: fmt.Sprintf("XML parse error: %v", err),
-		})
+		}
+	} else {
+		ans = h.dispatch(ctx, cmd)
 	}
-	return marshalAnswer(h.dispatch(ctx, cmd))
+	b, err := xml.Marshal(ans)
+	if err != nil {
+		return `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
+	}
+	return string(b)
 }
 
 func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
@@ -98,39 +112,39 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 
 	switch cmd.Command {
 	case "ReadClients":
-		base.Status = "ACK"
+		base.Status = statusACK
 		base.Message = strings.Join(h.streams.Clients(), ";")
 		return base
 
 	case "ReadStreams":
 		streams := h.streams.Streams(cmd.Client)
 		if len(streams) == 0 {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = "No streams found"
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		base.Message = strings.Join(streams, ";")
 		return base
 
 	case "StartStream":
 		if err := h.streams.StartStream(ctx, cmd.Client, cmd.Stream); err != nil {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		return base
 
 	case "WriteOrderDirect", "WriteOrder", "WriteOrderOverwriteDirect", "WriteOrderOverwrite":
 		req := parseOrderRequest(cmd)
 		ord, err := h.orders.SubmitOrder(ctx, req)
 		if err != nil {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		base.OrderID = ord.ID
 		base.Message = ord.ID
 		return base
@@ -138,15 +152,15 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 	case "ReadOrderStatus", "ReadRecentOrderStatus":
 		ord, ok := h.orders.ReadOrderStatus(cmd.Client, cmd.Stream, cmd.OrderID)
 		if !ok {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = "Order not found"
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		base.OrderID = ord.ID
 		switch ord.State {
 		case orders.StateFinishedOK:
-			base.Message = "Auftrag Beendet: FinishedOK"
+			base.Message = orderFinishedOKMsg
 		case orders.StateFinishedError:
 			base.Message = fmt.Sprintf("Auftrag Beendet: %s (%s)", ord.State, ord.ErrorMessage)
 		default:
@@ -160,36 +174,46 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 		for _, o := range list {
 			parts = append(parts, fmt.Sprintf("%s=%s", o.ID, o.State))
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		base.Message = strings.Join(parts, ";")
 		return base
 
 	case "DeleteOrderFile":
 		if err := h.orders.DeleteOrderFile(cmd.Client, cmd.Stream); err != nil {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		return base
 
 	case "SendDataRecord":
-		gid, _ := strconv.Atoi(cmd.GID)
-		did, _ := strconv.Atoi(cmd.DID)
+		gid, err := strconv.Atoi(cmd.GID)
+		if err != nil || gid < 0 || gid > config.MaxTermProtoID {
+			base.Status = statusNACK
+			base.Message = fmt.Sprintf("invalid GID %q", cmd.GID)
+			return base
+		}
+		did, err := strconv.Atoi(cmd.DID)
+		if err != nil || did < 0 || did > config.MaxTermProtoID {
+			base.Status = statusNACK
+			base.Message = fmt.Sprintf("invalid DID %q", cmd.DID)
+			return base
+		}
 		rec := cmd.Record
 		if rec == "" {
 			rec = strings.TrimSpace(cmd.Body)
 		}
 		if err := h.streams.SendDataRecord(ctx, cmd.Client, cmd.Stream, gid, did, rec); err != nil {
-			base.Status = "NACK"
+			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
-		base.Status = "ACK"
+		base.Status = statusACK
 		return base
 
 	default:
-		base.Status = "NACK"
+		base.Status = statusNACK
 		base.Message = fmt.Sprintf("Unsupported command %q", cmd.Command)
 		return base
 	}
@@ -242,12 +266,4 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 		}
 	}
 	return req
-}
-
-func marshalAnswer(ans Answer) string {
-	b, err := xml.Marshal(ans)
-	if err != nil {
-		return `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
-	}
-	return string(b)
 }

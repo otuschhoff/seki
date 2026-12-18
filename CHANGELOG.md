@@ -3,6 +3,22 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.3] - 2026-12-18
+
+### Security
+- **Staging-directory path containment (`internal/orders`):** `WriteOrderDirect` now resolves symlinks and enforces that `File` stays within `cfg.StagingDir`, preventing arbitrary host file reads over TCP `:3001`.
+- **Bounded TCP `:3001` server (`internal/helperxml`):** Enforced `64 KiB` max frame size and `16` max concurrent connections semaphore to mitigate memory/goroutine DoS.
+- **Strict `GID`/`DID` validation (`internal/helperxml`, `internal/TermProto`):** Rejected non-integer or out-of-range (`0..63`) `GID`/`DID` values with `NACK` instead of wrapping `byte(...)`.
+
+### Fixed
+- **Graceful `Offline` shutdown (`internal/TermProto`):** Derived `Engine` lifecycle context via `context.WithoutCancel` and made `Stop()` idempotent so parallel `Offline` (`>0`) commands actually reach all terminals after `SIGINT`/`SIGTERM`.
+- **Caller context propagation (`internal/TermProto`):** Propagated caller `ctx` into `terminalActor` send requests so canceled callers abort retries immediately; reused a single `time.Timer` across retry attempts.
+- **Panic safety & error handling:** Replaced per-packet `netip.MustParseAddr` with pre-parsed `netip.Addr`, added `defer recover()` with stack trace logging to all long-lived goroutines, logged `orders.Store.Put` errors, rolled back orphaned `Pending` orders on queue-full, validated durations in `apppush.NewClient`, and checked `strconv.Atoi` errors in `ImportStreamINI`.
+
+### Changed
+- **Performance & scalability:** Fanned out multi-terminal order pushes concurrently across terminal actors, kept `apppush` spool `*os.File` open persistently, pruned `orders.json` beyond 500 retained orders, converted hot-path `terminalActor` counters to `atomic.Uint64`, and used `strings.Builder` in `WriteAuditFiles`.
+- **Deduplication & cleanup:** Centralized `TermProto.FormatAddress` / `TermProto.ParseAddress`, replaced 4 `*Duration()` wrappers with `config.Duration` JSON type, promoted magic numbers/strings to named constants across `config`, `TermProto`, `orders`, `helperxml`, `apppush`, and `pcapverify`, and removed unused `SendReset`, `ServerIPAddr`, and `marshalAnswer`.
+
 ## [0.0.2] - 2026-12-18
 
 ### Changed

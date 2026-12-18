@@ -9,6 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/otuschhoff/seki/internal/TermProto"
+)
+
+const (
+	TermProtoFileHeader = "000-00"
+	scannerInitBuf    = 4096
+	scannerMaxBuf     = 64 * 1024
 )
 
 // SplitResult maps a 2-byte TermProto terminal address (e.g. "@@", "A@", "CA")
@@ -36,25 +44,17 @@ func SplitReader(r io.Reader) (SplitResult, error) {
 		ByAddress: make(map[string][]string),
 	}
 	sc := bufio.NewScanner(r)
-	// Allow long parameter lines up to 64 KiB.
-	sc.Buffer(make([]byte, 4096), 64*1024)
+	sc.Buffer(make([]byte, scannerInitBuf), scannerMaxBuf)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r\n")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		// Skip TermProto file header markers like "000-00"
-		if strings.HasPrefix(line, "000-00") {
+		if strings.HasPrefix(line, TermProtoFileHeader) || len(line) < 3 {
 			res.Skipped++
 			continue
 		}
-		if len(line) < 3 {
-			res.Skipped++
-			continue
-		}
-		// Valid TermProto terminal addresses have two ASCII bytes >= '@' (64) and <= 127.
-		b0, b1 := line[0], line[1]
-		if b0 < '@' || b0 > 127 || b1 < '@' || b1 > 127 {
+		if _, _, ok := TermProto.ParseAddress(line[:2]); !ok {
 			res.Skipped++
 			continue
 		}
@@ -77,14 +77,17 @@ func WriteAuditFiles(dir, suffix string, byAddr map[string][]string) error {
 		return fmt.Errorf("create audit dir %q: %w", dir, err)
 	}
 	for addr, lines := range byAddr {
-		if len(addr) != 2 {
+		gid, did, ok := TermProto.ParseAddress(addr)
+		if !ok {
 			continue
 		}
-		gid := int(addr[0]) - 64
-		did := int(addr[1]) - 64
 		fname := filepath.Join(dir, fmt.Sprintf("terminal%02d%02d.%s", gid, did, suffix))
-		content := strings.Join(lines, "\r\n") + "\r\n"
-		if err := atomicWriteFile(fname, []byte(content), 0o640); err != nil {
+		var b strings.Builder
+		for _, l := range lines {
+			b.WriteString(l)
+			b.WriteString("\r\n")
+		}
+		if err := atomicWriteFile(fname, []byte(b.String()), 0o640); err != nil {
 			return err
 		}
 	}

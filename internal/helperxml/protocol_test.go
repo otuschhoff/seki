@@ -76,6 +76,8 @@ func TestHandlerCommands(t *testing.T) {
 		{"ReadOrders", `<HelperCommand Command="ReadOrders" Client="EXAMPLE" Stream="STREAM01"/>`, `ORDER_1=FinishedOK`},
 		{"DeleteOrderFile", `<HelperCommand Command="DeleteOrderFile" Client="EXAMPLE" Stream="STREAM01"/>`, `Status="ACK"`},
 		{"SendDataRecord", `<HelperCommand Command="SendDataRecord" Client="EXAMPLE" Stream="STREAM01" GID="0" DID="0" Record="@@ &gt;9"/>`, `Status="ACK"`},
+		{"SendDataRecord-badGID", `<HelperCommand Command="SendDataRecord" Client="EXAMPLE" Stream="STREAM01" GID="99" DID="0" Record="@@ &gt;9"/>`, `Status="NACK"`},
+		{"SendDataRecord-nonIntDID", `<HelperCommand Command="SendDataRecord" Client="EXAMPLE" Stream="STREAM01" GID="0" DID="abc" Record="@@ &gt;9"/>`, `Status="NACK"`},
 	}
 
 	for _, tc := range cases {

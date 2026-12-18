@@ -13,6 +13,20 @@ import (
 	"github.com/otuschhoff/seki/internal/TermProto"
 )
 
+const (
+	pcapMagicLE       = 0xa1b2c3d4
+	pcapMagicLENano   = 0xa1b23c4d
+	pcapMagicBE       = 0xd4c3b2a1
+	pcapMagicBENano   = 0x4d3cb2a1
+	pcapngSHBMagic    = 0x0a0d0d0a
+	pcapngEPBType     = 0x00000006
+	pcapGlobalHdrLen  = 24
+	pcapPacketHdrLen  = 16
+	etherTypeIPv4     = 0x0800
+	etherTypeVLAN8021 = 0x8100
+	ipProtoUDP        = 17
+)
+
 // Report summarizes verification of all UDP packets matching targetPort in a capture.
 type Report struct {
 	TotalFrames    int
@@ -37,18 +51,18 @@ func VerifyFile(path string, targetPort uint16) (Report, error) {
 // VerifyBytes validates raw .pcap or .pcapng bytes.
 func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 	rep := Report{ByBlockType: make(map[TermProto.BlockType]int)}
-	if len(raw) < 24 {
+	if len(raw) < pcapGlobalHdrLen {
 		return rep, errors.New("capture file too short")
 	}
 	magic := binary.LittleEndian.Uint32(raw[0:4])
 	var frames [][]byte
 	var err error
 	switch magic {
-	case 0xa1b2c3d4, 0xa1b23c4d:
+	case pcapMagicLE, pcapMagicLENano:
 		frames, err = readPCAP(raw, binary.LittleEndian)
-	case 0xd4c3b2a1, 0x4d3cb2a1:
+	case pcapMagicBE, pcapMagicBENano:
 		frames, err = readPCAP(raw, binary.BigEndian)
-	case 0x0a0d0d0a:
+	case pcapngSHBMagic:
 		frames, err = readPCAPNG(raw)
 	default:
 		return rep, fmt.Errorf("unrecognized capture magic 0x%08x (want pcap or pcapng)", magic)
@@ -87,11 +101,11 @@ func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 }
 
 func readPCAP(raw []byte, bo binary.ByteOrder) ([][]byte, error) {
-	pos := 24 // skip 24-byte global header
+	pos := pcapGlobalHdrLen
 	var frames [][]byte
-	for pos+16 <= len(raw) {
+	for pos+pcapPacketHdrLen <= len(raw) {
 		inclLen := int(bo.Uint32(raw[pos+8 : pos+12]))
-		pos += 16
+		pos += pcapPacketHdrLen
 		if inclLen < 0 || pos+inclLen > len(raw) {
 			return frames, io.ErrUnexpectedEOF
 		}
@@ -110,8 +124,8 @@ func readPCAPNG(raw []byte) ([][]byte, error) {
 		if blockLen < 12 || pos+blockLen > len(raw) {
 			return frames, io.ErrUnexpectedEOF
 		}
-		// Enhanced Packet Block (0x00000006): 8B hdr + 4B iface + 8B ts + 4B caplen + 4B origlen = 28B
-		if blockType == 0x00000006 && blockLen >= 32 {
+		// Enhanced Packet Block: 8B hdr + 4B iface + 8B ts + 4B caplen + 4B origlen = 28B
+		if blockType == pcapngEPBType && blockLen >= 32 {
 			capLen := int(binary.LittleEndian.Uint32(raw[pos+20 : pos+24]))
 			if 28+capLen <= blockLen-4 {
 				frames = append(frames, raw[pos+28:pos+28+capLen])
@@ -125,16 +139,16 @@ func readPCAPNG(raw []byte) ([][]byte, error) {
 // extractUDPPayload parses Ethernet -> IPv4 -> UDP (and handles 802.1Q VLAN tags or raw IPv4).
 func extractUDPPayload(frame []byte, targetPort uint16) ([]byte, bool) {
 	var ip []byte
-	if len(frame) >= 14 && (binary.BigEndian.Uint16(frame[12:14]) == 0x0800) {
+	if len(frame) >= 14 && (binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4) {
 		ip = frame[14:]
-	} else if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == 0x8100 && binary.BigEndian.Uint16(frame[16:18]) == 0x0800 {
+	} else if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021 && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4 {
 		ip = frame[18:]
 	} else if len(frame) >= 20 && (frame[0]>>4) == 4 {
 		ip = frame
 	} else {
 		return nil, false
 	}
-	if len(ip) < 20 || (ip[0]>>4) != 4 || ip[9] != 17 { // protocol 17 = UDP
+	if len(ip) < 20 || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {
 		return nil, false
 	}
 	ihl := int(ip[0]&0x0F) * 4

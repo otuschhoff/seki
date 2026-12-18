@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,6 +20,8 @@ const (
 	StateRunning       State = "Running"
 	StateFinishedOK    State = "FinishedOK"
 	StateFinishedError State = "FinishedError"
+
+	maxRetainedOrders = 500
 )
 
 // Order is a persisted order record.
@@ -137,6 +140,14 @@ func (s *Store) List(client, stream string) []Order {
 	return out
 }
 
+// Delete removes a single order by ID and flushes to disk.
+func (s *Store) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.orders, id)
+	return s.flushLocked()
+}
+
 // Clear removes all orders for (client, stream), implementing DeleteOrderFile.
 func (s *Store) Clear(client, stream string) error {
 	s.mu.Lock()
@@ -153,6 +164,21 @@ func (s *Store) flushLocked() error {
 	list := make([]Order, 0, len(s.orders))
 	for _, o := range s.orders {
 		list = append(list, o)
+	}
+	if len(list) > maxRetainedOrders {
+		slices.SortFunc(list, func(a, b Order) int {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			if a.CreatedAt.Before(b.CreatedAt) {
+				return 1
+			}
+			return strings.Compare(b.ID, a.ID)
+		})
+		for _, drop := range list[maxRetainedOrders:] {
+			delete(s.orders, drop.ID)
+		}
+		list = list[:maxRetainedOrders]
 	}
 	raw, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {

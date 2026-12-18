@@ -7,10 +7,17 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otuschhoff/seki/internal/config"
+)
+
+const (
+	udpReadBufSize        = 2048
+	offlineShutdownPerDev = 3 * time.Second
 )
 
 // Engine manages the UDP :30464 socket and one actor goroutine per configured terminal.
@@ -25,8 +32,9 @@ type Engine struct {
 	byAddr map[string]*terminalActor // 2-byte TermProto address ("@@", "A@", "CA", ...)
 	actors []*terminalActor
 
-	wg     sync.WaitGroup
-	cancel context.CancelFunc
+	wg      sync.WaitGroup
+	cancel  context.CancelFunc
+	stopped atomic.Bool
 }
 
 // NewEngine creates a TermProto UDP Engine for all enabled terminals in cfg.
@@ -34,14 +42,12 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 	if logger == nil {
 		logger = slog.Default()
 	}
-	ackTO, err := cfg.AckTimeoutDuration()
-	if err != nil {
-		return nil, err
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
 	}
-	aliveTO, err := cfg.AliveTimeoutDuration()
-	if err != nil {
-		return nil, err
-	}
+	ackTO := cfg.Timings.AckTimeout.Std()
+	aliveTO := cfg.Timings.AliveTimeout.Std()
+
 	var srvIP [4]byte
 	if cfg.HostIP != "" {
 		addr, err := netip.ParseAddr(cfg.HostIP)
@@ -69,6 +75,7 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		}
 		actor := newTerminalActor(
 			tc,
+			ip,
 			srvIP,
 			uint32(cfg.Timings.ConfigPollTimeout),
 			ackTO,
@@ -87,6 +94,8 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 }
 
 // Start binds the UDP socket and launches the receiver + per-terminal actor goroutines.
+// The engine lifecycle is controlled explicitly by Stop() so graceful Offline-mode
+// commands can still be transmitted after a parent signal context cancels.
 func (e *Engine) Start(ctx context.Context) error {
 	udpAddr, err := net.ResolveUDPAddr("udp", e.cfg.UDPListen)
 	if err != nil {
@@ -98,7 +107,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	e.conn = conn
 
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.cancel = cancel
 
 	for _, actor := range e.actors {
@@ -128,16 +137,29 @@ func (e *Engine) LocalAddr() net.Addr {
 	return e.conn.LocalAddr()
 }
 
-// Stop gracefully switches terminals to Offline mode (if configured) and closes the socket.
+// Stop gracefully switches terminals to Offline mode in parallel (if configured) and closes the socket.
+// Calling Stop multiple times is safe and idempotent.
 func (e *Engine) Stop(ctx context.Context) error {
-	if e.cfg.ShutdownMode == "Offline" && !e.cfg.ReadOnly && e.conn != nil {
-		e.logger.Info("sending Offline operating mode to terminals before shutdown")
-		for _, a := range e.actors {
-			cmd := a.cfg.TermProtoAddress() + " >0" // TermProto switch to Offline operating mode
-			if _, _, err := a.SendRecord(ctx, cmd); err != nil {
-				e.logger.Warn("failed to switch terminal offline on shutdown", "terminal", a.cfg.Name, "err", err)
-			}
+	if !e.stopped.CompareAndSwap(false, true) {
+		return nil
+	}
+	if e.cfg.ShutdownMode == config.ShutdownModeOffline && !e.cfg.ReadOnly && e.conn != nil {
+		e.logger.Info("sending Offline operating mode to terminals before shutdown", "count", len(e.actors))
+		var offWG sync.WaitGroup
+		for _, actor := range e.actors {
+			a := actor
+			offWG.Add(1)
+			go func() {
+				defer offWG.Done()
+				devCtx, devCancel := context.WithTimeout(ctx, offlineShutdownPerDev)
+				defer devCancel()
+				cmd := a.cfg.TermProtoAddress() + OfflineModeCommand
+				if _, _, err := a.SendRecord(devCtx, cmd); err != nil {
+					e.logger.Warn("failed to switch terminal offline on shutdown", "terminal", a.cfg.Name, "err", err)
+				}
+			}()
 		}
+		offWG.Wait()
 	}
 	if e.cancel != nil {
 		e.cancel()
@@ -159,7 +181,12 @@ func (e *Engine) sendUDP(dst netip.AddrPort, data []byte) error {
 }
 
 func (e *Engine) receiveLoop(ctx context.Context) {
-	buf := make([]byte, 2048)
+	defer func() {
+		if r := recover(); r != nil {
+			e.logger.Error("panic recovered in UDP receiveLoop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	buf := make([]byte, udpReadBufSize)
 	for {
 		n, addrPort, err := e.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -199,7 +226,10 @@ func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record st
 
 // SendToGIDDID routes a record by numeric GID/DID.
 func (e *Engine) SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error) {
-	addr := string([]byte{byte(64 + gid), byte(64 + did)})
+	addr, err := FormatAddress(gid, did)
+	if err != nil {
+		return 0, "", err
+	}
 	return e.SendRecord(ctx, addr, record)
 }
 

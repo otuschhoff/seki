@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"strings"
@@ -13,6 +14,71 @@ import (
 
 	"github.com/otuschhoff/seki/internal/charset"
 )
+
+// TermProto protocol and serial-adapter configuration constants (56-byte ConfigData block).
+const (
+	TermProtoAddrBase = '@' // ASCII 64; 2-byte address is (64+GID, 64+DID)
+	MaxTermProtoID    = 63
+
+	DefaultUDPPort       = 30464
+	DefaultBPS           = 9600
+	DefaultPollTimeoutMS = 500
+	ShutdownModeOffline  = "Offline"
+
+	ModeDataBits7  = 8
+	ModeDataBits8  = 12
+	ModeParityNone = 0
+	ModeParityOdd  = 16
+	ModeParityEven = 48
+	ModeStopBits1  = 64
+	ModeStopBits2  = 192
+	Mode7E1        = ModeDataBits7 | ModeParityEven | ModeStopBits1 // 120
+
+	TypeRS232         = 0
+	TypeRS485FourWire = 1
+	TypeRS485TwoWire  = 3
+
+	FlagIgnoreURecord  = 2
+	FlagContentionMode = 4
+	FlagDisableStatus  = 8
+	FlagSubtermSupport = 16
+)
+
+// Duration is a time.Duration that marshals/unmarshals as a Go duration string (e.g. "3s").
+type Duration time.Duration
+
+// MarshalJSON encodes Duration as a quoted Go duration string.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
+}
+
+// UnmarshalJSON decodes a Go duration string (or integer nanoseconds) into Duration.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if s == "" {
+			*d = 0
+			return nil
+		}
+		parsed, err := time.ParseDuration(s)
+		if err != nil {
+			return fmt.Errorf("invalid duration %q: %w", s, err)
+		}
+		*d = Duration(parsed)
+		return nil
+	}
+	var ns int64
+	if err := json.Unmarshal(b, &ns); err != nil {
+		return fmt.Errorf("duration must be a string (e.g. \"5s\"): %w", err)
+	}
+	*d = Duration(ns)
+	return nil
+}
+
+// Std returns the underlying time.Duration.
+func (d Duration) Std() time.Duration {
+	return time.Duration(d)
+}
 
 // Config is the top-level configuration for seki.
 type Config struct {
@@ -40,16 +106,16 @@ type AppPushConfig struct {
 	Blacklist       []string `json:"blacklist"`
 	LineSeparator   string   `json:"line_separator"`
 	SpoolFile       string   `json:"spool_file"`
-	ReconnectDelay  string   `json:"reconnect_delay"`
-	ResponseTimeout string   `json:"response_timeout"`
+	ReconnectDelay  Duration `json:"reconnect_delay"`
+	ResponseTimeout Duration `json:"response_timeout"`
 }
 
 // TimingConfig controls TermProto UDP timers and retries.
 type TimingConfig struct {
-	AckTimeout        string `json:"ack_timeout"`
-	MaxRetries        int    `json:"max_retries"`
-	AliveTimeout      string `json:"alive_timeout"`
-	ConfigPollTimeout int    `json:"config_poll_timeout_ms"`
+	AckTimeout        Duration `json:"ack_timeout"`
+	MaxRetries        int      `json:"max_retries"`
+	AliveTimeout      Duration `json:"alive_timeout"`
+	ConfigPollTimeout int      `json:"config_poll_timeout_ms"`
 }
 
 // TerminalConfig describes one physical TermProto-compatible UDP terminal or controller.
@@ -63,7 +129,7 @@ type TerminalConfig struct {
 	DeviceRangeEnd   int              `json:"device_range_end"`
 	Model            string           `json:"model"`
 	BPS              int              `json:"bps"`
-	Mode             int              `json:"mode"`  // ConfigData mode bitmask (default 7E1 = 8|48|64 = 120)
+	Mode             int              `json:"mode"`  // ConfigData mode bitmask (default Mode7E1 = 120)
 	Type             int              `json:"type"`  // ConfigData interface type (0=RS232, 1=RS485-4W, 3=RS485-2W)
 	Flags            int              `json:"flags"` // ConfigData flags bitmask
 	Encoding         charset.Encoding `json:"encoding"`
@@ -73,7 +139,7 @@ type TerminalConfig struct {
 // TermProtoAddress returns the 2-byte TermProto ASCII terminal address prefix
 // (byte(64+GID), byte(64+DID)), e.g. "@@" for 0/0, "A@" for 1/0, "CA" for 3/1.
 func (t TerminalConfig) TermProtoAddress() string {
-	return string([]byte{byte(64 + t.GID), byte(64 + t.DID)})
+	return string([]byte{byte(TermProtoAddrBase + t.GID), byte(TermProtoAddrBase + t.DID)})
 }
 
 // TerminalID returns the 4-digit GID/DID identifier (e.g. "0000", "0100", "0301").
@@ -100,7 +166,7 @@ func Load(path string) (Config, error) {
 
 func (c *Config) applyDefaults() {
 	if c.UDPListen == "" {
-		c.UDPListen = ":30464"
+		c.UDPListen = fmt.Sprintf(":%d", DefaultUDPPort)
 	}
 	if c.HelperListen == "" {
 		c.HelperListen = "127.0.0.1:3001"
@@ -111,41 +177,41 @@ func (c *Config) applyDefaults() {
 	if c.AppPush.LineSeparator == "" {
 		c.AppPush.LineSeparator = "\r\n"
 	}
-	if c.AppPush.ReconnectDelay == "" {
-		c.AppPush.ReconnectDelay = "5s"
+	if c.AppPush.ReconnectDelay == 0 {
+		c.AppPush.ReconnectDelay = Duration(5 * time.Second)
 	}
-	if c.AppPush.ResponseTimeout == "" {
-		c.AppPush.ResponseTimeout = "10s"
+	if c.AppPush.ResponseTimeout == 0 {
+		c.AppPush.ResponseTimeout = Duration(10 * time.Second)
 	}
-	if c.Timings.AckTimeout == "" {
-		c.Timings.AckTimeout = "3s"
+	if c.Timings.AckTimeout == 0 {
+		c.Timings.AckTimeout = Duration(3 * time.Second)
 	}
-	if c.Timings.MaxRetries <= 0 {
+	if c.Timings.MaxRetries == 0 {
 		c.Timings.MaxRetries = 3
 	}
-	if c.Timings.AliveTimeout == "" {
-		c.Timings.AliveTimeout = "60s"
+	if c.Timings.AliveTimeout == 0 {
+		c.Timings.AliveTimeout = Duration(60 * time.Second)
 	}
-	if c.Timings.ConfigPollTimeout <= 0 {
-		c.Timings.ConfigPollTimeout = 500
+	if c.Timings.ConfigPollTimeout == 0 {
+		c.Timings.ConfigPollTimeout = DefaultPollTimeoutMS
 	}
 	for i := range c.Terminals {
 		if c.Terminals[i].Port == 0 {
-			c.Terminals[i].Port = 30464
+			c.Terminals[i].Port = DefaultUDPPort
 		}
 		if c.Terminals[i].Encoding == "" {
 			c.Terminals[i].Encoding = charset.ISO88591
 		}
 		if c.Terminals[i].BPS == 0 {
-			c.Terminals[i].BPS = 9600
+			c.Terminals[i].BPS = DefaultBPS
 		}
 		if c.Terminals[i].Mode == 0 {
-			c.Terminals[i].Mode = 120 // 7E1
+			c.Terminals[i].Mode = Mode7E1
 		}
 	}
 }
 
-// Validate checks required fields, IP addresses, durations, and terminal uniqueness.
+// Validate checks required fields, IP addresses, durations, numeric bounds, and terminal uniqueness.
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.ClientName) == "" {
 		return errors.New("client_name is required")
@@ -154,21 +220,28 @@ func (c Config) Validate() error {
 		return errors.New("stream_name is required")
 	}
 	if c.HostIP != "" {
-		if _, err := netip.ParseAddr(c.HostIP); err != nil {
-			return fmt.Errorf("invalid host_ip %q: %w", c.HostIP, err)
+		addr, err := netip.ParseAddr(c.HostIP)
+		if err != nil || !addr.Is4() {
+			return fmt.Errorf("invalid host_ip %q (must be IPv4)", c.HostIP)
 		}
 	}
-	if _, err := c.AckTimeoutDuration(); err != nil {
-		return fmt.Errorf("invalid timings.ack_timeout: %w", err)
+	if c.Timings.AckTimeout <= 0 {
+		return errors.New("timings.ack_timeout must be > 0")
 	}
-	if _, err := c.AliveTimeoutDuration(); err != nil {
-		return fmt.Errorf("invalid timings.alive_timeout: %w", err)
+	if c.Timings.AliveTimeout <= 0 {
+		return errors.New("timings.alive_timeout must be > 0")
 	}
-	if _, err := c.ReconnectDelayDuration(); err != nil {
-		return fmt.Errorf("invalid app_push.reconnect_delay: %w", err)
+	if c.Timings.MaxRetries < 0 {
+		return errors.New("timings.max_retries must be >= 0")
 	}
-	if _, err := c.ResponseTimeoutDuration(); err != nil {
-		return fmt.Errorf("invalid app_push.response_timeout: %w", err)
+	if c.Timings.ConfigPollTimeout < 0 || c.Timings.ConfigPollTimeout > math.MaxUint32 {
+		return errors.New("timings.config_poll_timeout_ms out of range")
+	}
+	if c.AppPush.ReconnectDelay <= 0 {
+		return errors.New("app_push.reconnect_delay must be > 0")
+	}
+	if c.AppPush.ResponseTimeout <= 0 {
+		return errors.New("app_push.response_timeout must be > 0")
 	}
 	if c.BackupTime != "" {
 		if _, err := time.Parse("15:04", c.BackupTime); err != nil {
@@ -184,8 +257,14 @@ func (c Config) Validate() error {
 		if _, err := netip.ParseAddr(t.IP); err != nil {
 			return fmt.Errorf("terminal[%d] (%s) invalid ip %q: %w", i, t.Name, t.IP, err)
 		}
-		if t.GID < 0 || t.GID > 63 || t.DID < 0 || t.DID > 63 {
-			return fmt.Errorf("terminal[%d] (%s) GID/DID out of TermProto range 0..63: %d/%d", i, t.Name, t.GID, t.DID)
+		if t.Port < 0 || t.Port > math.MaxUint16 {
+			return fmt.Errorf("terminal[%d] (%s) port %d out of range 0..65535", i, t.Name, t.Port)
+		}
+		if t.GID < 0 || t.GID > MaxTermProtoID || t.DID < 0 || t.DID > MaxTermProtoID {
+			return fmt.Errorf("terminal[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, t.Name, MaxTermProtoID, t.GID, t.DID)
+		}
+		if t.DeviceRangeStart < 0 || t.DeviceRangeEnd < 0 || t.BPS < 0 || t.Mode < 0 || t.Type < 0 || t.Flags < 0 {
+			return fmt.Errorf("terminal[%d] (%s) serial/config values must be >= 0", i, t.Name)
 		}
 		addr := t.TermProtoAddress()
 		if _, dup := seenAddr[addr]; dup {
@@ -198,24 +277,4 @@ func (c Config) Validate() error {
 		seenIP[t.IP] = struct{}{}
 	}
 	return nil
-}
-
-// AckTimeoutDuration parses timings.ack_timeout.
-func (c Config) AckTimeoutDuration() (time.Duration, error) {
-	return time.ParseDuration(c.Timings.AckTimeout)
-}
-
-// AliveTimeoutDuration parses timings.alive_timeout.
-func (c Config) AliveTimeoutDuration() (time.Duration, error) {
-	return time.ParseDuration(c.Timings.AliveTimeout)
-}
-
-// ReconnectDelayDuration parses app_push.reconnect_delay.
-func (c Config) ReconnectDelayDuration() (time.Duration, error) {
-	return time.ParseDuration(c.AppPush.ReconnectDelay)
-}
-
-// ResponseTimeoutDuration parses app_push.response_timeout.
-func (c Config) ResponseTimeoutDuration() (time.Duration, error) {
-	return time.ParseDuration(c.AppPush.ResponseTimeout)
 }

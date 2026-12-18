@@ -6,11 +6,13 @@ package apppush
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +22,17 @@ import (
 	"github.com/otuschhoff/seki/internal/config"
 )
 
+const (
+	pushChannelCapacity = 512
+	dialTimeout         = 5 * time.Second
+	ackPrefix           = "<ACK>"
+)
+
 // Client filters, spools, and pushes live TermProto booking records to LegacyBridge over TCP :3005.
 type Client struct {
 	cfg            config.AppPushConfig
 	spoolPath      string
+	spoolFile      *os.File
 	blacklist      map[string]struct{}
 	reconnectDelay time.Duration
 	respTimeout    time.Duration
@@ -40,18 +49,18 @@ type Client struct {
 	pushErrorTotal atomic.Uint64
 }
 
-// NewClient constructs an apppush.Client.
+// NewClient constructs an apppush.Client and opens the persistent spool file if configured.
 func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*Client, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	rd, err := time.ParseDuration(cfg.ReconnectDelay)
-	if err != nil {
-		rd = 5 * time.Second
+	rd := cfg.ReconnectDelay.Std()
+	if rd <= 0 {
+		return nil, errors.New("apppush: reconnect_delay must be > 0")
 	}
-	rt, err := time.ParseDuration(cfg.ResponseTimeout)
-	if err != nil {
-		rt = 10 * time.Second
+	rt := cfg.ResponseTimeout.Std()
+	if rt <= 0 {
+		return nil, errors.New("apppush: response_timeout must be > 0")
 	}
 	bl := make(map[string]struct{}, len(cfg.Blacklist))
 	for _, b := range cfg.Blacklist {
@@ -60,6 +69,7 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		}
 	}
 	spoolPath := ""
+	var spoolFile *os.File
 	if cfg.SpoolFile != "" {
 		if filepath.IsAbs(cfg.SpoolFile) {
 			spoolPath = cfg.SpoolFile
@@ -69,15 +79,21 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		if err := os.MkdirAll(filepath.Dir(spoolPath), 0o750); err != nil {
 			return nil, fmt.Errorf("create spool dir: %w", err)
 		}
+		var err error
+		spoolFile, err = os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+		if err != nil {
+			return nil, fmt.Errorf("open spool file %q: %w", spoolPath, err)
+		}
 	}
 	return &Client{
 		cfg:            cfg,
 		spoolPath:      spoolPath,
+		spoolFile:      spoolFile,
 		blacklist:      bl,
 		reconnectDelay: rd,
 		respTimeout:    rt,
 		logger:         logger.With("component", "apppush"),
-		ch:             make(chan TermProto.BookingEvent, 512),
+		ch:             make(chan TermProto.BookingEvent, pushChannelCapacity),
 	}, nil
 }
 
@@ -95,12 +111,18 @@ func (c *Client) Start(ctx context.Context) {
 	}()
 }
 
-// Stop stops the push loop and waits for exit.
+// Stop stops the push loop, waits for exit, and closes the persistent spool file.
 func (c *Client) Stop() {
 	if c.cancel != nil {
 		c.cancel()
 	}
 	c.wg.Wait()
+	c.spoolMu.Lock()
+	if c.spoolFile != nil {
+		_ = c.spoolFile.Close()
+		c.spoolFile = nil
+	}
+	c.spoolMu.Unlock()
 }
 
 // Metrics returns counters for Prometheus /metrics.
@@ -153,19 +175,22 @@ func (c *Client) appendSpool(ev TermProto.BookingEvent) error {
 	}
 	c.spoolMu.Lock()
 	defer c.spoolMu.Unlock()
-	f, err := os.OpenFile(c.spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
-	if err != nil {
-		return err
+	if c.spoolFile == nil {
+		return errors.New("spool file closed")
 	}
-	defer f.Close()
 	line := fmt.Sprintf("%s\t%s\n", ev.ReceivedAt.Format("2006-01-02 15:04:05"), ev.Record)
-	if _, err := f.WriteString(line); err != nil {
+	if _, err := c.spoolFile.WriteString(line); err != nil {
 		return err
 	}
-	return f.Sync()
+	return c.spoolFile.Sync()
 }
 
 func (c *Client) pushLoop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.logger.Error("panic recovered in apppush pushLoop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	var conn net.Conn
 	var reader *bufio.Reader
 	defer func() {
@@ -185,7 +210,7 @@ func (c *Client) pushLoop(ctx context.Context) {
 				}
 				if conn == nil {
 					var err error
-					conn, err = (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
+					conn, err = (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
 					if err != nil {
 						c.pushErrorTotal.Add(1)
 						c.logger.Warn("dial LegacyBridge failed, retrying", "target", c.cfg.TargetAddr, "err", err)
@@ -230,8 +255,8 @@ func (c *Client) sendOne(conn net.Conn, reader *bufio.Reader, record string) err
 		return fmt.Errorf("read ACK: %w", err)
 	}
 	reply = strings.TrimSpace(reply)
-	if !strings.HasPrefix(reply, "<ACK>") {
-		return fmt.Errorf("unexpected LegacyBridge reply %q (want <ACK>)", reply)
+	if !strings.HasPrefix(reply, ackPrefix) {
+		return fmt.Errorf("unexpected LegacyBridge reply %q (want %s)", reply, ackPrefix)
 	}
 	return nil
 }

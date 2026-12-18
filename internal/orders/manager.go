@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,8 @@ import (
 	"github.com/otuschhoff/seki/internal/TermProto"
 	"github.com/otuschhoff/seki/internal/config"
 )
+
+const orderQueueCapacity = 128
 
 // RecordSender abstracts TermProto.Engine for clean dependency injection and testing.
 type RecordSender interface {
@@ -59,7 +62,7 @@ func NewManager(cfg config.Config, store *Store, sender RecordSender, logger *sl
 		store:  store,
 		sender: sender,
 		logger: logger.With("component", "orders"),
-		queue:  make(chan string, 128),
+		queue:  make(chan string, orderQueueCapacity),
 	}
 }
 
@@ -107,12 +110,15 @@ func (m *Manager) Streams(client string) []string {
 	return []string{m.cfg.StreamName}
 }
 
-func (m *Manager) StartStream(_ context.Context, client, stream string) error {
+func (m *Manager) validStream(client, stream string) error {
 	if !strings.EqualFold(client, m.cfg.ClientName) || !strings.EqualFold(stream, m.cfg.StreamName) {
 		return fmt.Errorf("unknown client/stream %s/%s", client, stream)
 	}
-	// Stream is always active while the daemon runs.
 	return nil
+}
+
+func (m *Manager) StartStream(_ context.Context, client, stream string) error {
+	return m.validStream(client, stream)
 }
 
 func (m *Manager) SubmitOrder(_ context.Context, req OrderRequest) (Order, error) {
@@ -122,8 +128,13 @@ func (m *Manager) SubmitOrder(_ context.Context, req OrderRequest) (Order, error
 	if req.Stream == "" {
 		req.Stream = m.cfg.StreamName
 	}
-	if !strings.EqualFold(req.Client, m.cfg.ClientName) || !strings.EqualFold(req.Stream, m.cfg.StreamName) {
-		return Order{}, fmt.Errorf("unknown client/stream %s/%s", req.Client, req.Stream)
+	if err := m.validStream(req.Client, req.Stream); err != nil {
+		return Order{}, err
+	}
+	if req.File != "" {
+		if _, err := m.resolveStagingFile(req.File); err != nil {
+			return Order{}, err
+		}
 	}
 	now := time.Now().UTC()
 	n := m.seq.Add(1)
@@ -142,13 +153,14 @@ func (m *Manager) SubmitOrder(_ context.Context, req OrderRequest) (Order, error
 	if err := m.store.Put(o); err != nil {
 		return Order{}, fmt.Errorf("persist order: %w", err)
 	}
-	m.ordersTotal.Add(1)
 	select {
 	case m.queue <- id:
+		m.ordersTotal.Add(1)
+		return o, nil
 	default:
+		_ = m.store.Delete(id)
 		return Order{}, errors.New("order queue full")
 	}
-	return o, nil
 }
 
 func (m *Manager) ReadOrderStatus(client, stream, orderID string) (Order, bool) {
@@ -167,8 +179,8 @@ func (m *Manager) DeleteOrderFile(client, stream string) error {
 }
 
 func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid, did int, record string) error {
-	if !strings.EqualFold(client, m.cfg.ClientName) || !strings.EqualFold(stream, m.cfg.StreamName) {
-		return fmt.Errorf("unknown client/stream %s/%s", client, stream)
+	if err := m.validStream(client, stream); err != nil {
+		return err
 	}
 	_, _, err := m.sender.SendToGIDDID(ctx, gid, did, record)
 	return err
@@ -179,6 +191,11 @@ func (m *Manager) StreamHealth() []TermProto.TerminalHealth {
 }
 
 func (m *Manager) worker(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.logger.Error("panic recovered in order worker", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -196,7 +213,9 @@ func (m *Manager) executeOrder(ctx context.Context, id string) {
 	}
 	o.State = StateRunning
 	o.StartedAt = time.Now().UTC()
-	_ = m.store.Put(o)
+	if err := m.store.Put(o); err != nil {
+		m.logger.Error("failed persisting Running order state", "order_id", o.ID, "err", err)
+	}
 
 	err := m.runOrderFile(ctx, &o)
 	o.FinishedAt = time.Now().UTC()
@@ -209,21 +228,55 @@ func (m *Manager) executeOrder(ctx context.Context, id string) {
 		o.State = StateFinishedOK
 		m.logger.Info("order finished OK", "order_id", o.ID, "file", o.File, "records_sent", o.RecordsSent)
 	}
-	_ = m.store.Put(o)
+	if err := m.store.Put(o); err != nil {
+		m.logger.Error("failed persisting final order state", "order_id", o.ID, "state", o.State, "err", err)
+	}
+}
+
+// resolveStagingFile validates that filePath resides within cfg.StagingDir when configured,
+// preventing arbitrary host file reads via TCP :3001 WriteOrderDirect.
+func (m *Manager) resolveStagingFile(filePath string) (string, error) {
+	if strings.TrimSpace(filePath) == "" {
+		return "", errors.New("order has no file path")
+	}
+	cleanTarget := filepath.Clean(filePath)
+	if m.cfg.StagingDir == "" {
+		return cleanTarget, nil
+	}
+	rootAbs, err := filepath.Abs(m.cfg.StagingDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve staging_dir %q: %w", m.cfg.StagingDir, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
+	targetAbs := cleanTarget
+	if !filepath.IsAbs(targetAbs) {
+		targetAbs = filepath.Join(rootAbs, targetAbs)
+	}
+	if resolved, err := filepath.EvalSymlinks(targetAbs); err == nil {
+		targetAbs = resolved
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("order file %q escapes configured staging_dir %q", filePath, m.cfg.StagingDir)
+	}
+	return targetAbs, nil
 }
 
 func (m *Manager) runOrderFile(ctx context.Context, o *Order) error {
-	if o.File == "" {
-		return errors.New("order has no file path")
+	resolvedPath, err := m.resolveStagingFile(o.File)
+	if err != nil {
+		return err
 	}
-	split, err := SplitFile(o.File)
+	split, err := SplitFile(resolvedPath)
 	if err != nil {
 		return err
 	}
 
 	// Write audit copies in UTF-16 BE with BOM audit layout.
 	suffix := "parameterDown"
-	if strings.Contains(strings.ToLower(o.OrderType), "master") || strings.EqualFold(filepath.Base(o.File), "SEND.REC") {
+	if strings.Contains(strings.ToLower(o.OrderType), "master") || strings.EqualFold(filepath.Base(resolvedPath), "SEND.REC") {
 		suffix = "masterRecordDown"
 	}
 	auditDir := filepath.Join(m.cfg.DataDir, o.Client, suffix)
@@ -234,43 +287,71 @@ func (m *Manager) runOrderFile(ctx context.Context, o *Order) error {
 	// Filter to specific GID/DID if requested.
 	targetAddr := ""
 	if o.GID >= 0 && o.DID >= 0 {
-		targetAddr = string([]byte{byte(64 + o.GID), byte(64 + o.DID)})
+		addr, err := TermProto.FormatAddress(o.GID, o.DID)
+		if err != nil {
+			return err
+		}
+		targetAddr = addr
 	}
 
+	type termBatch struct {
+		addr  string
+		lines []string
+	}
+	batches := make([]termBatch, 0, len(split.ByAddress))
 	for addr, lines := range split.ByAddress {
 		if targetAddr != "" && addr != targetAddr {
 			continue
 		}
 		o.RecordsTotal += len(lines)
+		batches = append(batches, termBatch{addr: addr, lines: lines})
 	}
 
-	var errs []error
-	for addr, lines := range split.ByAddress {
-		if targetAddr != "" && addr != targetAddr {
-			continue
-		}
-		for _, rec := range lines {
-			status, _, err := m.sender.SendRecord(ctx, addr, rec)
-			if err != nil {
-				if errors.Is(err, TermProto.ErrUnknownTerminal) {
-					// Ignore records targeting disabled/retired terminals in SEND.REC.
-					m.logger.Debug("skipping record for unconfigured terminal", "addr", addr)
-					break
+	// Fan out per-terminal pushes concurrently; each terminal has an independent actor.
+	var (
+		wg    sync.WaitGroup
+		sent  atomic.Int64
+		errMu sync.Mutex
+		errs  []error
+	)
+	for _, b := range batches {
+		batch := b
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, rec := range batch.lines {
+				status, _, err := m.sender.SendRecord(ctx, batch.addr, rec)
+				if err != nil {
+					if errors.Is(err, TermProto.ErrUnknownTerminal) {
+						m.logger.Debug("skipping record for unconfigured terminal", "addr", batch.addr)
+						return
+					}
+					errMu.Lock()
+					errs = append(errs, fmt.Errorf("addr %q: %w", batch.addr, err))
+					errMu.Unlock()
+					return
 				}
-				errs = append(errs, fmt.Errorf("addr %q: %w", addr, err))
-				break
+				if status != 0 {
+					errMu.Lock()
+					errs = append(errs, fmt.Errorf("addr %q returned non-zero AckStatus=%d", batch.addr, status))
+					errMu.Unlock()
+					return
+				}
+				sent.Add(1)
 			}
-			if status != 0 {
-				errs = append(errs, fmt.Errorf("addr %q returned non-zero AckStatus=%d", addr, status))
-				break
-			}
-			o.RecordsSent++
-		}
+		}()
 	}
+	wg.Wait()
+	o.RecordsSent = int(sent.Load())
 	return errors.Join(errs...)
 }
 
 func (m *Manager) backupLoop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.logger.Error("panic recovered in backupLoop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	t, err := time.Parse("15:04", m.cfg.BackupTime)
 	if err != nil {
 		return
@@ -287,7 +368,8 @@ func (m *Manager) backupLoop(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-			m.logger.Info("nightly parameter backup triggered", "scheduled", m.cfg.BackupTime)
+			// TODO: trigger TermProto parameter upload once wire command is verified in live pcap.
+			m.logger.Info("nightly parameter backup hook triggered", "scheduled", m.cfg.BackupTime)
 			for _, h := range m.sender.Health() {
 				if h.Online {
 					m.logger.Info("nightly backup check", "terminal", h.Name, "tid", h.TerminalID, "online", h.Online)

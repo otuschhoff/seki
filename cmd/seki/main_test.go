@@ -61,7 +61,8 @@ func TestEndToEndFlow(t *testing.T) {
 		UDPListen:    "127.0.0.1:0",
 		HelperListen: "127.0.0.1:0",
 		DataDir:      tmpDir,
-		ShutdownMode: "",
+		StagingDir:   tmpDir,
+		ShutdownMode: config.ShutdownModeOffline,
 		AppPush: config.AppPushConfig{
 			Enabled:         true,
 			TargetAddr:      mock3005.Addr().String(),
@@ -69,13 +70,13 @@ func TestEndToEndFlow(t *testing.T) {
 			Blacklist:       []string{"X", "S", "Y", ">"},
 			LineSeparator:   "\r\n",
 			SpoolFile:       "stream01.booking",
-			ReconnectDelay:  "100ms",
-			ResponseTimeout: "2s",
+			ReconnectDelay:  config.Duration(100 * time.Millisecond),
+			ResponseTimeout: config.Duration(2 * time.Second),
 		},
 		Timings: config.TimingConfig{
-			AckTimeout:        "1s",
+			AckTimeout:        config.Duration(time.Second),
 			MaxRetries:        2,
-			AliveTimeout:      "30s",
+			AliveTimeout:      config.Duration(30 * time.Second),
 			ConfigPollTimeout: 500,
 		},
 		Terminals: []config.TerminalConfig{
@@ -88,7 +89,7 @@ func TestEndToEndFlow(t *testing.T) {
 				DeviceRangeStart: 0,
 				DeviceRangeEnd:   8,
 				BPS:              9600,
-				Mode:             120,
+				Mode:             config.Mode7E1,
 				Encoding:         charset.ISO88591,
 			},
 		},
@@ -185,6 +186,12 @@ func TestEndToEndFlow(t *testing.T) {
 		t.Fatalf("unexpected ReadClients answer: %s", ans)
 	}
 
+	// Verify path traversal outside StagingDir is rejected with NACK.
+	travAns := sendXML(`<HelperCommand Command="WriteOrderDirect" Client="EXAMPLE" Stream="STREAM01" Type="MasterRecordDownload" File="/etc/passwd"/>`)
+	if !strings.Contains(travAns, `Status="NACK"`) {
+		t.Fatalf("expected NACK for path traversal outside staging_dir, got: %s", travAns)
+	}
+
 	ans = sendXML(`<HelperCommand Command="WriteOrderDirect" Client="EXAMPLE" Stream="STREAM01" Type="MasterRecordDownload" File="` + sendRecPath + `"/>`)
 	if !strings.Contains(ans, `Status="ACK"`) {
 		t.Fatalf("WriteOrderDirect failed: %s", ans)
@@ -203,6 +210,14 @@ func TestEndToEndFlow(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	// Verify graceful Offline-mode shutdown works even AFTER parent ctx is canceled.
+	cancel()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer shutCancel()
+	if err := engine.Stop(shutCtx); err != nil {
+		t.Fatalf("engine.Stop: %v", err)
+	}
+
 	configured, recs, acked, livePulses := term.Snapshot()
 	if !configured {
 		t.Fatal("expected simulated terminal to receive ConfigData")
@@ -213,7 +228,7 @@ func TestEndToEndFlow(t *testing.T) {
 	if len(acked) < 2 {
 		t.Fatalf("expected >=2 DataEightAcks, got %d", len(acked))
 	}
-	if len(recs) != 2 || recs[0] != "@@ Y0000011300410FFFFFFFF00" || recs[1] != "@@ Y10000402" {
-		t.Fatalf("unexpected terminal DataEleven records: %#v", recs)
+	if len(recs) != 3 || recs[0] != "@@ Y0000011300410FFFFFFFF00" || recs[1] != "@@ Y10000402" || recs[2] != "@@ >0" {
+		t.Fatalf("unexpected terminal DataEleven records (expected 2 order records + Offline '@@ >0'): %#v", recs)
 	}
 }

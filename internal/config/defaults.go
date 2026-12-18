@@ -1,6 +1,10 @@
 package config
 
-import "github.com/otuschhoff/seki/internal/charset"
+import (
+	"time"
+
+	"github.com/otuschhoff/seki/internal/charset"
+)
 
 // DefaultConfig returns a ready-to-use configuration matching the
 // sample TermProto terminals.
@@ -15,7 +19,7 @@ func DefaultConfig() Config {
 		DataDir:      "./data",
 		StagingDir:   `C:\Terminaldaten`,
 		ReadOnly:     false,
-		ShutdownMode: "Offline",
+		ShutdownMode: ShutdownModeOffline,
 		BackupTime:   "04:00",
 		AppPush: AppPushConfig{
 			Enabled:         true,
@@ -24,21 +28,21 @@ func DefaultConfig() Config {
 			Blacklist:       []string{"X", "S", "s", "O", ">", "Y", "G", "i", "f"},
 			LineSeparator:   "\r\n",
 			SpoolFile:       "stream01.booking",
-			ReconnectDelay:  "5s",
-			ResponseTimeout: "10s",
+			ReconnectDelay:  Duration(5 * time.Second),
+			ResponseTimeout: Duration(10 * time.Second),
 		},
 		Timings: TimingConfig{
-			AckTimeout:        "3s",
+			AckTimeout:        Duration(3 * time.Second),
 			MaxRetries:        3,
-			AliveTimeout:      "60s",
-			ConfigPollTimeout: 500,
+			AliveTimeout:      Duration(60 * time.Second),
+			ConfigPollTimeout: DefaultPollTimeoutMS,
 		},
 		Terminals: []TerminalConfig{
-			{Name: "SiteA-AC-0000", IP: "192.0.2.101", Port: 30464, GID: 0, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 8, Model: "AccessCtrl-9290", BPS: 9600, Mode: 120, Type: 3, Flags: 16, Encoding: charset.ISO88591},
-			{Name: "SiteA-AC-0100", IP: "192.0.2.102", Port: 30464, GID: 1, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 16, Model: "AccessCtrl-AC3", BPS: 9600, Mode: 120, Type: 3, Flags: 16, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0301", IP: "198.51.100.11", Port: 30464, GID: 3, DID: 1, DeviceRangeStart: 1, DeviceRangeEnd: 1, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0302", IP: "198.51.100.12", Port: 30464, GID: 3, DID: 2, DeviceRangeStart: 2, DeviceRangeEnd: 2, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0303", IP: "198.51.100.13", Port: 30464, GID: 3, DID: 3, DeviceRangeStart: 3, DeviceRangeEnd: 3, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
+			{Name: "SiteA-AC-0000", IP: "192.0.2.101", Port: DefaultUDPPort, GID: 0, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 8, Model: "AccessCtrl-9290", BPS: DefaultBPS, Mode: Mode7E1, Type: TypeRS485TwoWire, Flags: FlagSubtermSupport, Encoding: charset.ISO88591},
+			{Name: "SiteA-AC-0100", IP: "192.0.2.102", Port: DefaultUDPPort, GID: 1, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 16, Model: "AccessCtrl-AC3", BPS: DefaultBPS, Mode: Mode7E1, Type: TypeRS485TwoWire, Flags: FlagSubtermSupport, Encoding: charset.ISO88591},
+			{Name: "SiteB-Term-0301", IP: "198.51.100.11", Port: DefaultUDPPort, GID: 3, DID: 1, DeviceRangeStart: 1, DeviceRangeEnd: 1, Model: "TermProto Terminal Type-B", BPS: DefaultBPS, Mode: Mode7E1, Type: TypeRS232, Flags: 0, Encoding: charset.ISO88591},
+			{Name: "SiteB-Term-0302", IP: "198.51.100.12", Port: DefaultUDPPort, GID: 3, DID: 2, DeviceRangeStart: 2, DeviceRangeEnd: 2, Model: "TermProto Terminal Type-B", BPS: DefaultBPS, Mode: Mode7E1, Type: TypeRS232, Flags: 0, Encoding: charset.ISO88591},
+			{Name: "SiteB-Term-0303", IP: "198.51.100.13", Port: DefaultUDPPort, GID: 3, DID: 3, DeviceRangeStart: 3, DeviceRangeEnd: 3, Model: "TermProto Terminal Type-B", BPS: DefaultBPS, Mode: Mode7E1, Type: TypeRS232, Flags: 0, Encoding: charset.ISO88591},
 		},
 	}
 }

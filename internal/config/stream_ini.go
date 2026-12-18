@@ -65,11 +65,23 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			cfg.AppPush.Blacklist = list
 		}
 		if ip := kv["IPAddress"]; ip != "" && kv["GID"] != "" {
-			gid, _ := strconv.Atoi(kv["GID"])
-			did, _ := strconv.Atoi(kv["DID"])
-			port, _ := strconv.Atoi(kv["Port"])
-			if port == 0 {
-				port = 30464
+			gid, err := strconv.Atoi(kv["GID"])
+			if err != nil {
+				return Config{}, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
+			}
+			did := 0
+			if kv["DID"] != "" {
+				did, err = strconv.Atoi(kv["DID"])
+				if err != nil {
+					return Config{}, fmt.Errorf("section [%s] invalid DID %q: %w", sec, kv["DID"], err)
+				}
+			}
+			port := DefaultUDPPort
+			if kv["Port"] != "" {
+				port, err = strconv.Atoi(kv["Port"])
+				if err != nil {
+					return Config{}, fmt.Errorf("section [%s] invalid Port %q: %w", sec, kv["Port"], err)
+				}
 			}
 			cfg.Terminals = append(cfg.Terminals, TerminalConfig{
 				Name:             sec,

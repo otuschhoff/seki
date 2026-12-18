@@ -6,9 +6,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net/netip"
 
 	"github.com/otuschhoff/seki/internal/charset"
+	"github.com/otuschhoff/seki/internal/config"
 )
 
 // BlockType identifies a TermProto UDP DataBlock packet type (bytes 2..3 big-endian).
@@ -38,6 +38,9 @@ const (
 	DataElevenHdr = 10
 	DataTwelveHdr = 6
 	MaxPacketLen  = 512
+
+	// OfflineModeCommand is appended to a 2-byte TermProto address to switch a terminal offline.
+	OfflineModeCommand = " >0"
 )
 
 var (
@@ -45,7 +48,29 @@ var (
 	ErrInvalidLength   = errors.New("TermProto: invalid packet length for block type")
 	ErrUnsupportedType = errors.New("TermProto: unsupported block type")
 	ErrPayloadTooLarge = errors.New("TermProto: payload exceeds 512-byte UDP block limit")
+	ErrInvalidAddress  = errors.New("TermProto: GID/DID out of range 0..63")
 )
+
+// FormatAddress encodes numeric GID/DID (0..63) into a 2-byte TermProto ASCII address.
+func FormatAddress(gid, did int) (string, error) {
+	if gid < 0 || gid > config.MaxTermProtoID || did < 0 || did > config.MaxTermProtoID {
+		return "", fmt.Errorf("%w: gid=%d did=%d", ErrInvalidAddress, gid, did)
+	}
+	return string([]byte{byte(config.TermProtoAddrBase + gid), byte(config.TermProtoAddrBase + did)}), nil
+}
+
+// ParseAddress decodes a 2-byte TermProto ASCII address into numeric GID/DID.
+func ParseAddress(addr string) (gid, did int, ok bool) {
+	if len(addr) < 2 {
+		return 0, 0, false
+	}
+	b0, b1 := addr[0], addr[1]
+	if b0 < config.TermProtoAddrBase || b0 > config.TermProtoAddrBase+config.MaxTermProtoID ||
+		b1 < config.TermProtoAddrBase || b1 > config.TermProtoAddrBase+config.MaxTermProtoID {
+		return 0, 0, false
+	}
+	return int(b0 - config.TermProtoAddrBase), int(b1 - config.TermProtoAddrBase), true
+}
 
 // NextSeq increments a TermProto 16-bit sequence number, wrapping 65535 -> 1
 // (wrapping 65535 -> 1 per the TermProto DataBlock wire specification).
@@ -98,23 +123,18 @@ type ConfigData struct {
 	Reserve4         uint32
 }
 
-// ServerIPAddr returns ServerIP as a netip.Addr.
-func (c ConfigData) ServerIPAddr() netip.Addr {
-	return netip.AddrFrom4(c.ServerIP)
-}
-
 // PayloadString decodes RawPayload using the given terminal character encoding.
 func (p Packet) PayloadString(enc charset.Encoding) string {
 	return charset.Decode(p.RawPayload, enc)
 }
 
 // GroupAndDeviceID extracts the TermProto GID and DID from the first two bytes of
-// RawPayload (bytes - 64), returning ok=false if RawPayload is shorter than 2 bytes.
+// RawPayload (bytes - 64), returning ok=false if RawPayload is invalid.
 func (p Packet) GroupAndDeviceID() (gid, did int, ok bool) {
 	if len(p.RawPayload) < 2 {
 		return 0, 0, false
 	}
-	return int(p.RawPayload[0]) - 64, int(p.RawPayload[1]) - 64, true
+	return ParseAddress(string(p.RawPayload[:2]))
 }
 
 // Decode parses a raw UDP datagram into a Packet.

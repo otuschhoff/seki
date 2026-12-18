@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otuschhoff/seki/internal/charset"
@@ -45,6 +47,7 @@ type TerminalHealth struct {
 type BookingSink func(ctx context.Context, ev BookingEvent) error
 
 type sendRequest struct {
+	ctx    context.Context
 	record string
 	respCh chan sendResult
 }
@@ -63,6 +66,7 @@ type inboundDatagram struct {
 // terminalActor owns all mutable state for a single physical terminal.
 type terminalActor struct {
 	cfg        config.TerminalConfig
+	peerIP     netip.Addr
 	serverIP   [4]byte
 	pollTO     uint32
 	ackTimeout time.Duration
@@ -83,14 +87,16 @@ type terminalActor struct {
 	lastRecvSeq uint16
 	lastSentSeq uint16
 	peerPort    uint16
-	packetsIn   uint64
-	packetsOut  uint64
-	retransmits uint64
-	bookings    uint64
+
+	packetsIn   atomic.Uint64
+	packetsOut  atomic.Uint64
+	retransmits atomic.Uint64
+	bookings    atomic.Uint64
 }
 
 func newTerminalActor(
 	cfg config.TerminalConfig,
+	peerIP netip.Addr,
 	serverIP [4]byte,
 	pollTO uint32,
 	ackTimeout time.Duration,
@@ -103,6 +109,7 @@ func newTerminalActor(
 ) *terminalActor {
 	return &terminalActor{
 		cfg:        cfg,
+		peerIP:     peerIP,
 		serverIP:   serverIP,
 		pollTO:     pollTO,
 		ackTimeout: ackTimeout,
@@ -120,36 +127,45 @@ func newTerminalActor(
 
 func (a *terminalActor) health(now time.Time) TerminalHealth {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	online := !a.lastSeen.IsZero() && now.Sub(a.lastSeen) <= a.aliveTO
+	configured := a.configured
+	lastSeen := a.lastSeen
+	lastRecvSeq := a.lastRecvSeq
+	lastSentSeq := a.lastSentSeq
+	a.mu.RUnlock()
+
+	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= a.aliveTO
 	return TerminalHealth{
 		Name:          a.cfg.Name,
 		TerminalID:    a.cfg.TerminalID(),
 		IP:            a.cfg.IP,
-		Configured:    a.configured,
+		Configured:    configured,
 		Online:        online,
-		LastSeen:      a.lastSeen,
-		LastRecvSeq:   a.lastRecvSeq,
-		LastSentSeq:   a.lastSentSeq,
-		PacketsIn:     a.packetsIn,
-		PacketsOut:    a.packetsOut,
-		Retransmits:   a.retransmits,
-		BookingsTotal: a.bookings,
+		LastSeen:      lastSeen,
+		LastRecvSeq:   lastRecvSeq,
+		LastSentSeq:   lastSentSeq,
+		PacketsIn:     a.packetsIn.Load(),
+		PacketsOut:    a.packetsOut.Load(),
+		Retransmits:   a.retransmits.Load(),
+		BookingsTotal: a.bookings.Load(),
 	}
 }
 
 func (a *terminalActor) peerAddr() netip.AddrPort {
-	addr := netip.MustParseAddr(a.cfg.IP)
 	a.mu.RLock()
 	port := a.peerPort
 	a.mu.RUnlock()
 	if port == 0 {
 		port = uint16(a.cfg.Port)
 	}
-	return netip.AddrPortFrom(addr, port)
+	return netip.AddrPortFrom(a.peerIP, port)
 }
 
 func (a *terminalActor) run(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.logger.Error("panic recovered in terminal actor", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -157,16 +173,20 @@ func (a *terminalActor) run(ctx context.Context) {
 		case d := <-a.inCh:
 			a.handleInbound(ctx, d)
 		case req := <-a.sendCh:
-			res := a.sendRecordWithRetry(ctx, req.record)
+			reqCtx := req.ctx
+			if reqCtx == nil {
+				reqCtx = ctx
+			}
+			res := a.sendRecordWithRetry(ctx, reqCtx, req.record)
 			req.respCh <- res
 		}
 	}
 }
 
 func (a *terminalActor) handleInbound(ctx context.Context, d inboundDatagram) {
+	a.packetsIn.Add(1)
 	a.mu.Lock()
 	a.lastSeen = time.Now().UTC()
-	a.packetsIn++
 	if d.from.Port() != 0 {
 		a.peerPort = d.from.Port()
 	}
@@ -178,7 +198,6 @@ func (a *terminalActor) handleInbound(ctx context.Context, d inboundDatagram) {
 	case BlockDataEight:
 		a.handleDataEight(ctx, d.from, d.pkt)
 	case BlockDataAck:
-		// Unexpected/late DataAck outside active sendRecordWithRetry; ignore safely.
 		a.logger.Debug("ignoring unsolicited DataAck", "seq", d.pkt.Seq, "status", d.pkt.AckStatus)
 	default:
 		a.logger.Debug("unhandled inbound block type", "type", d.pkt.Type, "seq", d.pkt.Seq)
@@ -210,16 +229,15 @@ func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 		a.logger.Error("send ConfigData failed", "err", err)
 		return
 	}
+	a.packetsOut.Add(1)
 	a.mu.Lock()
 	a.configured = true
-	a.packetsOut++
 	a.mu.Unlock()
 	a.logger.Info("sent ConfigData", "dst", dst.String())
 }
 
 func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort, pkt Packet) {
 	if !pkt.HasPayload {
-		// Pure Status heartbeat -> reply with LivePulse echoing Seq.
 		lp, err := Encode(Packet{Seq: pkt.Seq, Type: BlockLivePulse})
 		if err != nil {
 			a.logger.Error("encode LivePulse failed", "err", err)
@@ -229,14 +247,13 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 			a.logger.Error("send LivePulse failed", "err", err)
 			return
 		}
+		a.packetsOut.Add(1)
 		a.mu.Lock()
 		a.configured = true
-		a.packetsOut++
 		a.mu.Unlock()
 		return
 	}
 
-	// Booking / DataEight payload: check duplicate sequence before forwarding.
 	a.mu.RLock()
 	dup := pkt.Seq != 0 && pkt.Seq == a.lastRecvSeq
 	a.mu.RUnlock()
@@ -256,15 +273,14 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 			Record:     pkt.PayloadString(a.cfg.Encoding),
 		}
 		if a.onBook != nil {
-			// Persist/spool BEFORE ACK so crashes never drop a swipe.
 			if err := a.onBook(ctx, ev); err != nil {
 				a.logger.Error("booking sink failed; withholding DataEightAck for terminal retry", "seq", pkt.Seq, "err", err)
 				return
 			}
 		}
+		a.bookings.Add(1)
 		a.mu.Lock()
 		a.lastRecvSeq = pkt.Seq
-		a.bookings++
 		a.mu.Unlock()
 	}
 
@@ -277,13 +293,13 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 		a.logger.Error("send DataEightAck failed", "err", err)
 		return
 	}
+	a.packetsOut.Add(1)
 	a.mu.Lock()
 	a.configured = true
-	a.packetsOut++
 	a.mu.Unlock()
 }
 
-func (a *terminalActor) sendRecordWithRetry(ctx context.Context, record string) sendResult {
+func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, record string) sendResult {
 	if a.readOnly {
 		a.logger.Warn("read-only mode: suppressed outbound terminal record", "record", record)
 		return sendResult{ackStatus: 0, dialogAnswer: "DRY_RUN"}
@@ -310,22 +326,20 @@ func (a *terminalActor) sendRecordWithRetry(ctx context.Context, record string) 
 	}
 
 	dst := a.peerAddr()
+	timer := time.NewTimer(a.ackTimeout)
+	defer timer.Stop()
+
 	for attempt := 0; attempt <= a.maxRetries; attempt++ {
 		if attempt > 0 {
-			a.mu.Lock()
-			a.retransmits++
-			a.mu.Unlock()
+			a.retransmits.Add(1)
+			timer.Reset(a.ackTimeout)
 		}
 		if err := a.sendUDP(dst, raw); err != nil {
 			return sendResult{err: fmt.Errorf("udp send to %s: %w", dst, err)}
 		}
-		a.mu.Lock()
-		a.packetsOut++
-		a.mu.Unlock()
+		a.packetsOut.Add(1)
 
-		timer := time.NewTimer(a.ackTimeout)
-		ackRes, gotAck, err := a.waitForDataAck(ctx, timer, seq)
-		timer.Stop()
+		ackRes, gotAck, err := a.waitForDataAck(runCtx, reqCtx, timer, seq)
 		if err != nil {
 			return sendResult{err: err}
 		}
@@ -337,26 +351,27 @@ func (a *terminalActor) sendRecordWithRetry(ctx context.Context, record string) 
 	return sendResult{err: fmt.Errorf("terminal %s (%s) timed out waiting for DataAck seq=%d", a.cfg.Name, a.cfg.IP, seq)}
 }
 
-func (a *terminalActor) waitForDataAck(ctx context.Context, timer *time.Timer, expectedSeq uint16) (sendResult, bool, error) {
+func (a *terminalActor) waitForDataAck(runCtx, reqCtx context.Context, timer *time.Timer, expectedSeq uint16) (sendResult, bool, error) {
 	for {
 		select {
-		case <-ctx.Done():
-			return sendResult{}, false, ctx.Err()
+		case <-runCtx.Done():
+			return sendResult{}, false, runCtx.Err()
+		case <-reqCtx.Done():
+			return sendResult{}, false, reqCtx.Err()
 		case <-timer.C:
 			return sendResult{}, false, nil
 		case d := <-a.inCh:
 			if d.pkt.Type == BlockDataAck && d.pkt.Seq == expectedSeq {
+				a.packetsIn.Add(1)
 				a.mu.Lock()
 				a.lastSeen = time.Now().UTC()
-				a.packetsIn++
 				a.mu.Unlock()
 				return sendResult{
 					ackStatus:    d.pkt.AckStatus,
 					dialogAnswer: charset.Decode(d.pkt.DialogAnswer, a.cfg.Encoding),
 				}, true, nil
 			}
-			// Keep servicing LivePulse/DataEight/ConfigRequest while waiting for ACK.
-			a.handleInbound(ctx, d)
+			a.handleInbound(runCtx, d)
 		}
 	}
 }
@@ -364,6 +379,7 @@ func (a *terminalActor) waitForDataAck(ctx context.Context, timer *time.Timer, e
 // SendRecord synchronously delivers a TermProto record to this terminal.
 func (a *terminalActor) SendRecord(ctx context.Context, record string) (uint16, string, error) {
 	req := sendRequest{
+		ctx:    ctx,
 		record: record,
 		respCh: make(chan sendResult, 1),
 	}
@@ -378,24 +394,6 @@ func (a *terminalActor) SendRecord(ctx context.Context, record string) (uint16, 
 	case res := <-req.respCh:
 		return res.ackStatus, res.dialogAnswer, res.err
 	}
-}
-
-// SendReset sends a 4-byte BlockReset packet to the terminal.
-func (a *terminalActor) SendReset() error {
-	if a.readOnly {
-		return nil
-	}
-	raw, err := Encode(Packet{Seq: 0, Type: BlockReset})
-	if err != nil {
-		return err
-	}
-	if err := a.sendUDP(a.peerAddr(), raw); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.packetsOut++
-	a.mu.Unlock()
-	return nil
 }
 
 // ErrUnknownTerminal is returned when a record targets an unconfigured terminal.
