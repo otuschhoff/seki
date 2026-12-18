@@ -132,6 +132,21 @@ func DecodeUTF16BE(raw []byte) string {
 	if n == 0 {
 		return ""
 	}
+	// Fast path for pure 7-bit ASCII UTF-16BE (common for XML commands and <ACK>).
+	allASCII := true
+	for i := 0; i < n; i++ {
+		if raw[i*2] != 0x00 || raw[i*2+1] >= utf8.RuneSelf {
+			allASCII = false
+			break
+		}
+	}
+	if allASCII {
+		out := make([]byte, n)
+		for i := 0; i < n; i++ {
+			out[i] = raw[i*2+1]
+		}
+		return string(out)
+	}
 	u16 := make([]uint16, n)
 	for i := 0; i < n; i++ {
 		u16[i] = binary.BigEndian.Uint16(raw[i*2:])

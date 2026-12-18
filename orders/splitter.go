@@ -102,9 +102,9 @@ func SplitReader(r io.Reader) (SplitResult, error) {
 func decodeStagingBytes(raw []byte) string {
 	switch {
 	case bytes.HasPrefix(raw, bomUTF16LE):
-		return decodeUTF16(raw[len(bomUTF16LE):], binary.LittleEndian)
+		return decodeUTF16LE(raw[len(bomUTF16LE):])
 	case bytes.HasPrefix(raw, bomUTF16BE):
-		return decodeUTF16(raw[len(bomUTF16BE):], binary.BigEndian)
+		return charset.DecodeUTF16BE(raw)
 	case bytes.HasPrefix(raw, bomUTF8):
 		return string(raw[len(bomUTF8):])
 	default:
@@ -112,37 +112,25 @@ func decodeStagingBytes(raw []byte) string {
 	}
 }
 
-func decodeUTF16(b []byte, order binary.ByteOrder) string {
+func decodeUTF16LE(b []byte) string {
 	n := len(b) / 2
 	u16 := make([]uint16, n)
 	for i := 0; i < n; i++ {
-		u16[i] = order.Uint16(b[2*i : 2*i+2])
+		u16[i] = binary.LittleEndian.Uint16(b[2*i : 2*i+2])
 	}
 	return string(utf16.Decode(u16))
 }
 
 func encodeLinesUTF16BEWithBOM(lines []string) []byte {
-	estRunes := 0
+	estBytes := len(bomUTF16BE)
 	for _, l := range lines {
-		estRunes += len(l) + 2
+		estBytes += (len(l) + 2) * 2
 	}
-	out := make([]byte, len(bomUTF16BE), len(bomUTF16BE)+estRunes*2)
+	out := make([]byte, len(bomUTF16BE), estBytes)
 	copy(out, bomUTF16BE)
-	appendRune := func(r rune) {
-		if r <= 0xFFFF {
-			out = binary.BigEndian.AppendUint16(out, uint16(r))
-			return
-		}
-		r1, r2 := utf16.EncodeRune(r)
-		out = binary.BigEndian.AppendUint16(out, uint16(r1))
-		out = binary.BigEndian.AppendUint16(out, uint16(r2))
-	}
 	for _, l := range lines {
-		for _, r := range l {
-			appendRune(r)
-		}
-		appendRune('\r')
-		appendRune('\n')
+		out = charset.AppendUTF16BE(out, l)
+		out = charset.AppendUTF16BE(out, "\r\n")
 	}
 	return out
 }

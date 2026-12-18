@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"runtime/debug"
@@ -22,6 +23,7 @@ const (
 	envWatchdogUSec = "WATCHDOG_USEC"
 	envWatchdogPID  = "WATCHDOG_PID"
 	notifyWriteTO   = 2 * time.Second
+	maxWatchdogUSec = math.MaxInt64 / int64(time.Microsecond)
 )
 
 // Notify sends a raw sd_notify state payload (e.g. "READY=1") to NOTIFY_SOCKET.
@@ -52,7 +54,8 @@ func Notify(state string) (bool, error) {
 func Ready(status string) error {
 	payload := "READY=1"
 	if status != "" {
-		payload += "\nSTATUS=" + strings.ReplaceAll(status, "\n", " ")
+		clean := strings.NewReplacer("\r", " ", "\n", " ").Replace(status)
+		payload += "\nSTATUS=" + clean
 	}
 	_, err := Notify(payload)
 	return err
@@ -84,6 +87,9 @@ func WatchdogInterval() time.Duration {
 	usec, err := strconv.ParseInt(usecStr, 10, 64)
 	if err != nil || usec <= 0 {
 		return 0
+	}
+	if usec > maxWatchdogUSec {
+		usec = maxWatchdogUSec
 	}
 	half := time.Duration(usec) * time.Microsecond / 2
 	if half < time.Millisecond {

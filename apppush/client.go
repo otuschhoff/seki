@@ -32,6 +32,7 @@ const (
 	ackPrefix           = "<ACK>"
 	disconnectFrame     = "<-e"
 	maxACKBytes         = 1024
+	maxLeadingNULs      = 4
 	spoolTimestampFmt   = "2006-01-02 15:04:05"
 	offsetFlushBatch    = 32
 	panicRestartBackoff = time.Second
@@ -42,6 +43,8 @@ const (
 // source of truth, eliminating queue drift and supporting unbounded outage backlogs.
 type Client struct {
 	cfg            config.AppPushConfig
+	utf16be        bool
+	lineSep        string
 	spoolPath      string
 	offsetPath     string
 	spoolFile      *os.File
@@ -103,8 +106,14 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 			return nil, fmt.Errorf("open spool file %q: %w", spoolPath, err)
 		}
 	}
+	lineSep := cfg.LineSeparator
+	if lineSep == "" {
+		lineSep = "\r\n"
+	}
 	return &Client{
 		cfg:            cfg,
+		utf16be:        !strings.EqualFold(strings.TrimSpace(cfg.WireEncoding), config.WireEncodingASCII),
+		lineSep:        lineSep,
 		spoolPath:      spoolPath,
 		offsetPath:     offsetPath,
 		spoolFile:      spoolFile,
@@ -274,27 +283,15 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 	}
 }
 
-func (c *Client) useUTF16BE() bool {
-	return !strings.EqualFold(strings.TrimSpace(c.cfg.WireEncoding), config.WireEncodingASCII)
-}
-
-func (c *Client) lineSeparator() string {
-	if c.cfg.LineSeparator != "" {
-		return c.cfg.LineSeparator
-	}
-	return "\r\n"
-}
-
 func (c *Client) encodeFrame(payload string) []byte {
 	c.pushBuf = c.pushBuf[:0]
-	sep := c.lineSeparator()
-	if c.useUTF16BE() {
+	if c.utf16be {
 		c.pushBuf = charset.AppendUTF16BE(c.pushBuf, payload)
-		c.pushBuf = charset.AppendUTF16BE(c.pushBuf, sep)
+		c.pushBuf = charset.AppendUTF16BE(c.pushBuf, c.lineSep)
 		return c.pushBuf
 	}
 	c.pushBuf = append(c.pushBuf, payload...)
-	c.pushBuf = append(c.pushBuf, sep...)
+	c.pushBuf = append(c.pushBuf, c.lineSep...)
 	return c.pushBuf
 }
 
@@ -339,17 +336,23 @@ func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reade
 // LegacyBridge's 16-byte LegacyBridgeACK ("<ACK>\r\n\0" = 00 3C ... 00 0A 00 00) as well
 // as NUL-free "<ACK>\r\n" replies without leaving trailing NUL bytes in the stream.
 func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
-	if !c.useUTF16BE() {
+	if !c.utf16be {
 		return reader.ReadString('\n')
 	}
-	var raw []byte
+	var stackBuf [64]byte
+	raw := stackBuf[:0]
 	var pair [2]byte
+	leadingNULs := 0
 	for len(raw) < maxACKBytes {
 		if _, err := io.ReadFull(reader, pair[:]); err != nil {
 			return "", err
 		}
-		// Skip any leading UTF-16BE NUL code units (e.g. trailing 0x00 0x00 from prior ACK).
+		// Skip up to maxLeadingNULs UTF-16BE NUL code units (e.g. trailing 0x00 0x00 from prior ACK).
 		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
+			leadingNULs++
+			if leadingNULs > maxLeadingNULs {
+				return "", errors.New("UTF-16BE ACK exceeded max leading NUL padding")
+			}
 			continue
 		}
 		raw = append(raw, pair[0], pair[1])

@@ -3,6 +3,16 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.1] - 2026-12-18
+
+### Fixed
+- **Bounds & input safety (`apppush`, `internal/sdnotify`):** Capped leading UTF-16BE NUL padding in `apppush.readReplyLine` (`maxLeadingNULs = 4`), added `maxWatchdogUSec` overflow guard in `sdnotify.WatchdogInterval`, and stripped `\r` as well as `\n` in `sdnotify.Ready`.
+
+### Changed
+- **UTF-16BE deduplication & allocation trims (`charset`, `orders`, `apppush`, `helperxml`):**
+  - Reused `charset.DecodeUTF16BE` and `charset.AppendUTF16BE` in `orders/splitter.go` and added a pure 7-bit ASCII fast-path in `charset.DecodeUTF16BE`.
+  - Cached `utf16be`/`lineSep` once in `apppush.NewClient`, used a stack `[64]byte` buffer in `readReplyLine`, reused a per-connection `lineRaw` buffer in `helperxml.readHelperLine`, and removed string concatenation in `helperxml.Server.writeResponse`.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
