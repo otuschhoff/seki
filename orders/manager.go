@@ -34,6 +34,9 @@ const (
 	masterRecordFileName    = "SEND.REC"
 )
 
+// ErrManagerStopped is returned when SubmitOrder is called after Manager.Stop.
+var ErrManagerStopped = errors.New("orders: manager stopped")
+
 // RecordSender abstracts TermProto.Engine for clean dependency injection and testing.
 type RecordSender interface {
 	SendRecord(ctx context.Context, TermProtoAddr string, record string) (uint16, string, error)
@@ -145,6 +148,9 @@ func (m *Manager) StartStream(_ context.Context, client, stream string) error {
 }
 
 func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, error) {
+	if m.stopped.Load() {
+		return Order{}, ErrManagerStopped
+	}
 	if req.Client == "" {
 		req.Client = m.cfg.ClientName
 	}

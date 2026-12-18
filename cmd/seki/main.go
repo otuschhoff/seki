@@ -23,7 +23,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.2.1"
+var version = "0.2.2"
 
 const (
 	groupCore   = "core"
@@ -175,9 +175,12 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 
 			shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
 			defer cancel()
-			err = daemon.Stop(shutCtx)
+			if err := daemon.Stop(shutCtx); err != nil {
+				logger.Warn("seki stopped with errors", "err", err)
+				return err
+			}
 			logger.Info("seki stopped cleanly")
-			return err
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&cfgPath, "config", "c", "seki.json", "Path to JSON config file")
@@ -202,7 +205,7 @@ func newInitConfigCmd() *cobra.Command {
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
 			}
-			return os.WriteFile(outPath, raw, fsutil.FilePerm)
+			return fsutil.AtomicWriteFile(outPath, raw, fsutil.FilePerm)
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Write config to file (default stdout)")

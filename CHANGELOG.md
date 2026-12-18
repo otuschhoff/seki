@@ -3,6 +3,13 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.2] - 2026-12-18
+
+### Fixed
+- **Order manager stop guard (`orders`):** Exported `ErrManagerStopped` and rejected `SubmitOrder` calls after `Manager.Stop()` so stopped managers cannot persist orphaned `Pending` orders.
+- **CLI shutdown logging & atomic config write (`cmd/seki`):** Logged `"seki stopped with errors"` when `Daemon.Stop()` fails (instead of unconditionally logging `"stopped cleanly"`), updated log prefixes from `seki` to `seki`, and switched `init-config --out` to `fsutil.AtomicWriteFile`.
+- **Buffer capacity retention (`helperxml`):** Passed `*[]byte` to `readHelperLine` so grown UTF-16BE line buffers are reused across subsequent lines on the same connection.
+
 ## [0.2.1] - 2026-12-18
 
 ### Fixed

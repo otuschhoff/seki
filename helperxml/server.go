@@ -185,7 +185,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-		line, err := readHelperLine(reader, utf16be, maxFrameBytes, lineRaw)
+		line, err := readHelperLine(reader, utf16be, maxFrameBytes, &lineRaw)
 		if len(line) > 0 {
 			if buf.Len()+len(line) > maxFrameBytes {
 				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
@@ -227,11 +227,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf []byte) ([]byte, error) {
+func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) ([]byte, error) {
 	if !utf16be {
 		return reader.ReadBytes('\n')
 	}
-	raw := rawBuf[:0]
+	raw := (*rawBuf)[:0]
 	var pair [2]byte
 	for len(raw) < maxBytes*2 {
 		n, err := io.ReadFull(reader, pair[:])
@@ -242,12 +242,15 @@ func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf []b
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				err = io.EOF
 			}
+			*rawBuf = raw
 			return []byte(charset.DecodeUTF16BE(raw)), err
 		}
 		if pair[0] == 0x00 && pair[1] == '\n' {
+			*rawBuf = raw
 			return []byte(charset.DecodeUTF16BE(raw)), nil
 		}
 	}
+	*rawBuf = raw
 	return []byte(charset.DecodeUTF16BE(raw)), nil
 }
 
