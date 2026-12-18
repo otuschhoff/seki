@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.4] - 2026-12-18
+
+### Added
+- **Cobra CLI & centralized `log/slog` (`cmd/seki`):** Migrated CLI argument parsing to `github.com/spf13/cobra` (`v1.10.2`) with persistent `--log-level` (`debug`/`info`/`warn`/`error`) and `--log-format` (`json`/`text`) flags, shell completion, and grouped help sections placing `completion`, `help`, and `version` in a dedicated `Utility Commands:` section.
+- **Spool restart replay (`internal/apppush`):** Persisted byte-offset cursor (`<spool>.offset`) and replayed un-ACKed booking lines from disk on `Start()` so swipes are not stranded if `seki` restarts while `LegacyBridge` (`:3005`) is unreachable.
+- **Regression tests:** Added `cmd/seki/cli_test.go`, `TestServerRejectsOversizedSingleLineFrame`, and `TestReplayPendingSpoolOnRestart`.
+
+### Security
+- **Strict single-line frame cap (`internal/helperxml`):** Wrapped TCP connections in a per-frame `io.LimitedReader` (`64 KiB + 1`) so an attacker sending a single giant line without `\n` cannot bypass `maxFrameBytes`.
+- **HTTP server hardening (`internal/observability`):** Scoped endpoints to `GET /healthz` and `GET /metrics`, configured `ReadTimeout` (`5s`), `WriteTimeout` (`10s`), and `IdleTimeout` (`60s`), and added panic recovery.
+
+### Fixed
+- **Partial-startup cleanup (`cmd/seki`):** Registered `defer` unwind hooks after starting each daemon component so partial startup errors cleanly close already-started services, logged `Stop()` errors at `Warn` level, and removed global `slog.SetDefault` mutation from `PersistentPreRunE`.
+- **Zero-alloc spooling & cleanup:** Reused `spoolBuf []byte` with `time.AppendFormat` in `apppush.appendSpool`, switched `observability.handleMetrics` to `io.WriteString`, deduplicated NUL-terminator payload trimming (`copyTrimNUL`) in `internal/TermProto/datablock.go`, logged queue-full rollback errors in `internal/orders/manager.go`, and added panic recovery + structured `slog` attributes to `internal/sim/terminal.go`.
+
 ## [0.0.3] - 2026-12-18
 
 ### Security

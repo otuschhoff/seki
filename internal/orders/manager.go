@@ -158,7 +158,9 @@ func (m *Manager) SubmitOrder(_ context.Context, req OrderRequest) (Order, error
 		m.ordersTotal.Add(1)
 		return o, nil
 	default:
-		_ = m.store.Delete(id)
+		if delErr := m.store.Delete(id); delErr != nil {
+			m.logger.Error("failed rolling back unqueued order", "order_id", id, "err", delErr)
+		}
 		return Order{}, errors.New("order queue full")
 	}
 }

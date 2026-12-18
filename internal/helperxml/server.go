@@ -18,6 +18,7 @@ const (
 	maxFrameBytes      = 64 * 1024
 	maxConcurrentConns = 16
 	connReadTimeout    = 30 * time.Second
+	connReadBufSize    = 4096
 )
 
 // Server listens on TCP :3001 and serves Helper XML commands.
@@ -126,7 +127,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			s.logger.Error("panic recovered in helperxml handleConn", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
-	reader := bufio.NewReaderSize(conn, 4096)
+	// Wrap conn in a LimitedReader reset per frame so even a single line without '\n'
+	// can never allocate more than maxFrameBytes+1 bytes in memory.
+	lr := &io.LimitedReader{R: conn, N: maxFrameBytes + 1}
+	reader := bufio.NewReaderSize(lr, connReadBufSize)
 	var buf strings.Builder
 
 	for {
@@ -144,8 +148,15 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			buf.WriteString(line)
 		}
 		if err != nil {
-			if errors.Is(err, io.EOF) && buf.Len() > 0 {
-				s.processBuffer(ctx, conn, &buf)
+			if errors.Is(err, io.EOF) {
+				if lr.N == 0 {
+					s.logger.Warn("helperxml single-line frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
+					_, _ = conn.Write([]byte(`<HelperAnswer Status="NACK">frame too large</HelperAnswer>` + "\r\n"))
+					return
+				}
+				if buf.Len() > 0 {
+					s.processBuffer(ctx, conn, &buf)
+				}
 			}
 			return
 		}
@@ -153,6 +164,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		cur := buf.String()
 		if strings.Contains(cur, "</HelperCommand>") || (strings.Contains(cur, "<HelperCommand") && strings.Contains(cur, "/>")) {
 			s.processBuffer(ctx, conn, &buf)
+			lr.N = maxFrameBytes + 1
 		}
 	}
 }

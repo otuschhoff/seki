@@ -5,14 +5,16 @@ package sim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
+	"runtime/debug"
 	"sync"
 
 	"github.com/otuschhoff/seki/internal/TermProto"
 	"github.com/otuschhoff/seki/internal/charset"
 )
+
+const simUDPReadBufSize = 2048
 
 // Terminal simulates a TermProto-compatible UDP terminal.
 type Terminal struct {
@@ -131,7 +133,12 @@ func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []
 }
 
 func (t *Terminal) loop(ctx context.Context) {
-	buf := make([]byte, 2048)
+	defer func() {
+		if r := recover(); r != nil {
+			t.logger.Error("panic recovered in sim-terminal loop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	buf := make([]byte, simUDPReadBufSize)
 	for {
 		n, from, err := t.conn.ReadFromUDP(buf)
 		if err != nil {
@@ -168,7 +175,7 @@ func (t *Terminal) loop(ctx context.Context) {
 				_, _ = t.conn.WriteToUDP(ack, from)
 			}
 		default:
-			t.logger.Debug(fmt.Sprintf("sim-terminal got block type %d", pkt.Type))
+			t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)
 		}
 	}
 }

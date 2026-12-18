@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,20 +28,28 @@ const (
 	pushChannelCapacity = 512
 	dialTimeout         = 5 * time.Second
 	ackPrefix           = "<ACK>"
+	spoolTimestampFmt   = "2006-01-02 15:04:05"
 )
+
+type queuedBooking struct {
+	record    string
+	endOffset int64 // byte offset in spool file after this line (0 if no spool)
+}
 
 // Client filters, spools, and pushes live TermProto booking records to LegacyBridge over TCP :3005.
 type Client struct {
 	cfg            config.AppPushConfig
 	spoolPath      string
+	offsetPath     string
 	spoolFile      *os.File
+	spoolBuf       []byte
 	blacklist      map[string]struct{}
 	reconnectDelay time.Duration
 	respTimeout    time.Duration
 	logger         *slog.Logger
 
 	spoolMu sync.Mutex
-	ch      chan TermProto.BookingEvent
+	ch      chan queuedBooking
 	wg      sync.WaitGroup
 	cancel  context.CancelFunc
 
@@ -69,6 +79,7 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		}
 	}
 	spoolPath := ""
+	offsetPath := ""
 	var spoolFile *os.File
 	if cfg.SpoolFile != "" {
 		if filepath.IsAbs(cfg.SpoolFile) {
@@ -76,6 +87,7 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		} else {
 			spoolPath = filepath.Join(dataDir, cfg.SpoolFile)
 		}
+		offsetPath = spoolPath + ".offset"
 		if err := os.MkdirAll(filepath.Dir(spoolPath), 0o750); err != nil {
 			return nil, fmt.Errorf("create spool dir: %w", err)
 		}
@@ -88,20 +100,24 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 	return &Client{
 		cfg:            cfg,
 		spoolPath:      spoolPath,
+		offsetPath:     offsetPath,
 		spoolFile:      spoolFile,
+		spoolBuf:       make([]byte, 0, 256),
 		blacklist:      bl,
 		reconnectDelay: rd,
 		respTimeout:    rt,
 		logger:         logger.With("component", "apppush"),
-		ch:             make(chan TermProto.BookingEvent, pushChannelCapacity),
+		ch:             make(chan queuedBooking, pushChannelCapacity),
 	}, nil
 }
 
-// Start launches the background TCP push loop if Enabled is true.
+// Start launches the background TCP push loop if Enabled is true, replaying any
+// un-ACKed lines left in the spool file from before a restart.
 func (c *Client) Start(ctx context.Context) {
 	if !c.cfg.Enabled {
 		return
 	}
+	c.replayPendingSpool()
 	runCtx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
 	c.wg.Add(1)
@@ -152,15 +168,17 @@ func (c *Client) HandleBooking(ctx context.Context, ev TermProto.BookingEvent) e
 		c.filteredTotal.Add(1)
 		return nil
 	}
-	if err := c.appendSpool(ev); err != nil {
+	endOff, err := c.appendSpool(ev)
+	if err != nil {
 		return fmt.Errorf("spool booking: %w", err)
 	}
 	c.spooledTotal.Add(1)
 	if !c.cfg.Enabled {
 		return nil
 	}
+	item := queuedBooking{record: ev.Record, endOffset: endOff}
 	select {
-	case c.ch <- ev:
+	case c.ch <- item:
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
@@ -169,20 +187,85 @@ func (c *Client) HandleBooking(ctx context.Context, ev TermProto.BookingEvent) e
 	return nil
 }
 
-func (c *Client) appendSpool(ev TermProto.BookingEvent) error {
+func (c *Client) appendSpool(ev TermProto.BookingEvent) (int64, error) {
 	if c.spoolPath == "" {
-		return nil
+		return 0, nil
 	}
 	c.spoolMu.Lock()
 	defer c.spoolMu.Unlock()
 	if c.spoolFile == nil {
-		return errors.New("spool file closed")
+		return 0, errors.New("spool file closed")
 	}
-	line := fmt.Sprintf("%s\t%s\n", ev.ReceivedAt.Format("2006-01-02 15:04:05"), ev.Record)
-	if _, err := c.spoolFile.WriteString(line); err != nil {
-		return err
+	c.spoolBuf = c.spoolBuf[:0]
+	c.spoolBuf = ev.ReceivedAt.AppendFormat(c.spoolBuf, spoolTimestampFmt)
+	c.spoolBuf = append(c.spoolBuf, '\t')
+	c.spoolBuf = append(c.spoolBuf, ev.Record...)
+	c.spoolBuf = append(c.spoolBuf, '\n')
+	if _, err := c.spoolFile.Write(c.spoolBuf); err != nil {
+		return 0, err
 	}
-	return c.spoolFile.Sync()
+	if err := c.spoolFile.Sync(); err != nil {
+		return 0, err
+	}
+	off, err := c.spoolFile.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, nil
+	}
+	return off, nil
+}
+
+func (c *Client) replayPendingSpool() {
+	if c.spoolPath == "" {
+		return
+	}
+	var startOff int64
+	if raw, err := os.ReadFile(c.offsetPath); err == nil {
+		if v, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && v > 0 {
+			startOff = v
+		}
+	}
+	f, err := os.Open(c.spoolPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if startOff > 0 {
+		if _, err := f.Seek(startOff, io.SeekStart); err != nil {
+			return
+		}
+	}
+	r := bufio.NewReader(f)
+	pos := startOff
+	replayed := 0
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 {
+			pos += int64(len(line))
+			trimmed := strings.TrimRight(line, "\r\n")
+			if _, rec, ok := strings.Cut(trimmed, "\t"); ok && rec != "" {
+				select {
+				case c.ch <- queuedBooking{record: rec, endOffset: pos}:
+					replayed++
+				default:
+					c.logger.Warn("apppush replay capped by channel capacity", "replayed", replayed)
+					return
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if replayed > 0 {
+		c.logger.Info("replayed un-ACKed bookings from spool", "count", replayed)
+	}
+}
+
+func (c *Client) saveOffset(off int64) {
+	if c.offsetPath == "" || off <= 0 {
+		return
+	}
+	_ = os.WriteFile(c.offsetPath, []byte(strconv.FormatInt(off, 10)+"\n"), 0o640)
 }
 
 func (c *Client) pushLoop(ctx context.Context) {
@@ -203,7 +286,7 @@ func (c *Client) pushLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-c.ch:
+		case item := <-c.ch:
 			for {
 				if ctx.Err() != nil {
 					return
@@ -223,7 +306,7 @@ func (c *Client) pushLoop(ctx context.Context) {
 					c.logger.Info("connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 				}
 
-				if err := c.sendOne(conn, reader, ev.Record); err != nil {
+				if err := c.sendOne(conn, reader, item.record); err != nil {
 					c.pushErrorTotal.Add(1)
 					c.logger.Warn("push booking failed; reconnecting", "err", err)
 					_ = conn.Close()
@@ -235,6 +318,7 @@ func (c *Client) pushLoop(ctx context.Context) {
 					continue
 				}
 				c.pushedTotal.Add(1)
+				c.saveOffset(item.endOffset)
 				break
 			}
 		}

@@ -7,13 +7,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/otuschhoff/seki/internal/TermProto"
+)
+
+const (
+	httpReadHeaderTimeout = 5 * time.Second
+	httpReadTimeout       = 5 * time.Second
+	httpWriteTimeout      = 10 * time.Second
+	httpIdleTimeout       = 60 * time.Second
 )
 
 // HealthSource supplies per-terminal runtime health snapshots.
@@ -61,8 +70,8 @@ func (s *Server) Start() error {
 		return nil
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", s.handleHealth)
-	mux.HandleFunc("/metrics", s.handleMetrics)
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
@@ -70,9 +79,17 @@ func (s *Server) Start() error {
 	}
 	s.srv = &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout,
+		IdleTimeout:       httpIdleTimeout,
 	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.logger.Error("panic recovered in observability server", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.logger.Error("observability server error", "err", err)
 		}
@@ -95,11 +112,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		health = s.health.StreamHealth()
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	if err := json.NewEncoder(w).Encode(map[string]any{
 		"status":    "ok",
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 		"terminals": health,
-	})
+	}); err != nil {
+		s.logger.Debug("write /healthz response failed", "err", err)
+	}
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
@@ -132,5 +151,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(&b, "seki_bookings_push_errors_total %d\n", errs)
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte(b.String()))
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		s.logger.Debug("write /metrics response failed", "err", err)
+	}
 }

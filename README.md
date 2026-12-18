@@ -1,6 +1,6 @@
 # `seki`
 
-Pure-Go (`CGO_ENABLED=0`, zero external dependencies) service and library for managing door access-control and time-attendance terminals over a TermProto-compatible UDP DataBlock protocol (`UDP 30464`), with interoperability support for adjacent services such as TimeAccess (`TCP :3001` XML + `TCP :3005` booking push).
+Pure-Go (`CGO_ENABLED=0`) service and library for managing door access-control and time-attendance terminals over a TermProto-compatible UDP DataBlock protocol (`UDP 30464`), with interoperability adapters for adjacent services such as TimeAccess (`TCP :3001` XML + `TCP :3005` booking push).
 
 ## Architecture
 
@@ -22,12 +22,12 @@ make test
 make build
 
 # Generate & validate default STREAM01 config
-./bin/seki init-config -out seki.json
-./bin/seki validate-config -config seki.json
+./bin/seki init-config --out seki.json
+./bin/seki validate-config --config seki.json
 
 # Verify captured UDP 30464 traffic byte-for-byte
-./bin/seki verify-pcap -file capture.pcapng -port 30464
+./bin/seki verify-pcap --file capture.pcapng --port 30464
 
 # Run daemon in safe read-only mode (no outbound writes to door controllers)
-./bin/seki run -config seki.json -read-only-terminals
+./bin/seki run --config seki.json --read-only-terminals --log-level info --log-format json
 ```

@@ -189,12 +189,7 @@ func Decode(raw []byte) (Packet, error) {
 		copy(pkt.StatusHeader[:], raw[4:StatusLen])
 		if len(raw) > StatusLen {
 			pkt.HasPayload = true
-			// Trailing NUL byte at len(raw)-1 matches DataEight.getDataAsString() (len - 68 - 1).
-			end := len(raw) - 1
-			if raw[end] != 0x00 {
-				end = len(raw)
-			}
-			pkt.RawPayload = append([]byte(nil), raw[StatusLen:end]...)
+			pkt.RawPayload = copyTrimNUL(raw[StatusLen:])
 		}
 		return pkt, nil
 
@@ -204,12 +199,8 @@ func Decode(raw []byte) (Packet, error) {
 		}
 		pkt.LastRecvSeq = binary.BigEndian.Uint16(raw[4:6])
 		pkt.DeviceID = binary.BigEndian.Uint16(raw[8:10])
-		end := len(raw) - 1
-		if raw[end] != 0x00 {
-			end = len(raw)
-		}
 		pkt.HasPayload = true
-		pkt.RawPayload = append([]byte(nil), raw[DataElevenHdr:end]...)
+		pkt.RawPayload = copyTrimNUL(raw[DataElevenHdr:])
 		return pkt, nil
 
 	case BlockDataTwelve:
@@ -217,12 +208,8 @@ func Decode(raw []byte) (Packet, error) {
 			return Packet{}, fmt.Errorf("%w: DataTwelve expected >= %d bytes, got %d", ErrInvalidLength, DataTwelveHdr+1, len(raw))
 		}
 		pkt.DeviceID = binary.BigEndian.Uint16(raw[4:6])
-		end := len(raw) - 1
-		if raw[end] != 0x00 {
-			end = len(raw)
-		}
 		pkt.HasPayload = true
-		pkt.RawPayload = append([]byte(nil), raw[DataTwelveHdr:end]...)
+		pkt.RawPayload = copyTrimNUL(raw[DataTwelveHdr:])
 		return pkt, nil
 
 	case BlockDataAck:
@@ -238,6 +225,13 @@ func Decode(raw []byte) (Packet, error) {
 	default:
 		return pkt, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
 	}
+}
+
+func copyTrimNUL(b []byte) []byte {
+	if len(b) > 0 && b[len(b)-1] == 0x00 {
+		b = b[:len(b)-1]
+	}
+	return append([]byte(nil), b...)
 }
 
 // Encode serializes a Packet into its exact TermProto UDP wire bytes.
