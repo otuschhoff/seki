@@ -12,8 +12,8 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/otuschhoff/seki/apppush"
@@ -24,7 +24,17 @@ import (
 	"github.com/otuschhoff/seki/orders"
 )
 
-const defaultShutdownTimeout = 15 * time.Second
+const (
+	defaultShutdownTimeout = 15 * time.Second
+	defaultOrdersFile      = "orders.json"
+)
+
+var (
+	// ErrDaemonStarted is returned if Start is called more than once.
+	ErrDaemonStarted = errors.New("seki: daemon already started")
+	// ErrDaemonStopped is returned if Start is called after Stop or a failed Start rollback.
+	ErrDaemonStopped = errors.New("seki: daemon already stopped")
+)
 
 // Option configures a Daemon created with New.
 type Option func(*daemonOpts)
@@ -108,14 +118,13 @@ type Daemon struct {
 
 	pushClient *apppush.Client
 	engine     *TermProto.Engine
-	store      *orders.Store
 	manager    *orders.Manager
 	helperSrv  *helperxml.Server
 	obsSrv     *observability.Server
 
 	mu      sync.Mutex
 	started bool
-	stopped atomic.Bool
+	stopped bool
 }
 
 // New validates cfg and wires all seki components without binding network ports.
@@ -137,19 +146,35 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
+	helperEnabled := cfg.HelperListen != ""
+	if o.helperEnabled != nil {
+		helperEnabled = *o.helperEnabled
+	}
+	if helperEnabled && cfg.HelperListen == "" {
+		return nil, errors.New("seki: WithHelperServer(true) requires non-empty config.HelperListen")
+	}
+
+	obsEnabled := cfg.MetricsAddr != ""
+	if o.obsEnabled != nil {
+		obsEnabled = *o.obsEnabled
+	}
+	if obsEnabled && cfg.MetricsAddr == "" {
+		return nil, errors.New("seki: WithObservability(true) requires non-empty config.MetricsAddr")
+	}
+
 	pushClient, err := apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
 	if err != nil {
 		return nil, err
 	}
 
-	sink := composeBookingSinks(pushClient.HandleBooking, o.extraSinks)
+	sink := composeBookingSinks(o.logger, pushClient.HandleBooking, o.extraSinks)
 	engine, err := TermProto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
 		pushClient.Stop()
 		return nil, err
 	}
 
-	store, err := orders.NewStore(filepath.Join(cfg.DataDir, "orders.json"))
+	store, err := orders.NewStore(filepath.Join(cfg.DataDir, defaultOrdersFile))
 	if err != nil {
 		pushClient.Stop()
 		return nil, err
@@ -157,18 +182,9 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 
 	mgr := orders.NewManager(cfg, store, engine, o.logger)
 
-	helperEnabled := cfg.HelperListen != ""
-	if o.helperEnabled != nil {
-		helperEnabled = *o.helperEnabled
-	}
 	var helperSrv *helperxml.Server
 	if helperEnabled {
 		helperSrv = helperxml.NewServer(cfg.HelperListen, mgr, mgr, o.logger)
-	}
-
-	obsEnabled := cfg.MetricsAddr != ""
-	if o.obsEnabled != nil {
-		obsEnabled = *o.obsEnabled
 	}
 	obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushClient, o.logger)
 
@@ -180,28 +196,36 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		obsEnabled:      obsEnabled,
 		pushClient:      pushClient,
 		engine:          engine,
-		store:           store,
 		manager:         mgr,
 		helperSrv:       helperSrv,
 		obsSrv:          obsSrv,
 	}, nil
 }
 
-func composeBookingSinks(primary TermProto.BookingSink, extras []TermProto.BookingSink) TermProto.BookingSink {
+func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, extras []TermProto.BookingSink) TermProto.BookingSink {
 	if len(extras) == 0 {
 		return primary
 	}
 	return func(ctx context.Context, ev TermProto.BookingEvent) error {
-		if err := primary(ctx, ev); err != nil {
-			return err
-		}
+		// Run custom embedding sinks first so a failure/panic withholds DataEightAck
+		// without duplicating entries in the local spool / LegacyBridge push.
 		for _, fn := range extras {
-			if err := fn(ctx, ev); err != nil {
+			if err := callBookingSinkSafely(logger, fn, ctx, ev); err != nil {
 				return err
 			}
 		}
-		return nil
+		return primary(ctx, ev)
 	}
+}
+
+func callBookingSinkSafely(logger *slog.Logger, fn TermProto.BookingSink, ctx context.Context, ev TermProto.BookingEvent) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("panic recovered in custom BookingSink", "panic", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("custom booking sink panic: %v", r)
+		}
+	}()
+	return fn(ctx, ev)
 }
 
 // Start launches all configured listeners and background workers.
@@ -209,26 +233,30 @@ func composeBookingSinks(primary TermProto.BookingSink, extras []TermProto.Booki
 func (d *Daemon) Start(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.stopped {
+		return ErrDaemonStopped
+	}
 	if d.started {
-		return errors.New("seki: daemon already started")
+		return ErrDaemonStarted
 	}
 
 	d.pushClient.Start(ctx)
 	if err := d.engine.Start(ctx); err != nil {
 		d.pushClient.Stop()
+		d.stopped = true
 		return err
 	}
 	d.manager.Start(ctx)
 
 	if d.helperEnabled && d.helperSrv != nil {
 		if err := d.helperSrv.Start(ctx); err != nil {
-			d.rollbackStart()
+			d.rollbackStartLocked()
 			return err
 		}
 	}
 	if d.obsEnabled && d.obsSrv != nil {
 		if err := d.obsSrv.Start(ctx); err != nil {
-			d.rollbackStart()
+			d.rollbackStartLocked()
 			return err
 		}
 	}
@@ -236,7 +264,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) rollbackStart() {
+func (d *Daemon) rollbackStartLocked() {
+	d.stopped = true
 	shutCtx, cancel := context.WithTimeout(context.Background(), d.shutdownTimeout)
 	defer cancel()
 	if d.helperSrv != nil {
@@ -250,9 +279,20 @@ func (d *Daemon) rollbackStart() {
 // Stop gracefully shuts down all listeners and workers in reverse startup order.
 // Calling Stop multiple times is safe and idempotent.
 func (d *Daemon) Stop(ctx context.Context) error {
-	if !d.stopped.CompareAndSwap(false, true) {
+	d.mu.Lock()
+	if d.stopped {
+		d.mu.Unlock()
 		return nil
 	}
+	d.stopped = true
+	started := d.started
+	d.mu.Unlock()
+
+	if !started {
+		d.pushClient.Stop()
+		return nil
+	}
+
 	var errs []error
 	if d.obsEnabled && d.obsSrv != nil {
 		if err := d.obsSrv.Stop(ctx); err != nil {

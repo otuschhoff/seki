@@ -3,6 +3,7 @@ package seki_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -290,5 +291,82 @@ func TestDaemonEmbeddedComposition(t *testing.T) {
 	// Stop daemon before simulated terminal so Offline shutdown completes immediately.
 	if err := d.Stop(ctx); err != nil {
 		t.Fatalf("d.Stop: %v", err)
+	}
+}
+
+func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. Enabling Helper or Observability with empty listen addr must fail fast.
+	cfgNoHelper := testConfig(tmpDir, "")
+	cfgNoHelper.HelperListen = ""
+	if _, err := seki.New(cfgNoHelper, seki.WithHelperServer(true)); err == nil {
+		t.Fatal("expected error when WithHelperServer(true) and HelperListen is empty")
+	}
+	cfgNoObs := testConfig(tmpDir, "")
+	cfgNoObs.MetricsAddr = ""
+	if _, err := seki.New(cfgNoObs, seki.WithObservability(true)); err == nil {
+		t.Fatal("expected error when WithObservability(true) and MetricsAddr is empty")
+	}
+
+	// 2. Start() after Stop() must return ErrDaemonStopped.
+	d1, err := seki.New(testConfig(t.TempDir(), ""), seki.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("seki.New: %v", err)
+	}
+	if err := d1.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop before Start: %v", err)
+	}
+	if err := d1.Start(context.Background()); !errors.Is(err, seki.ErrDaemonStopped) {
+		t.Fatalf("Start after Stop err=%v, want ErrDaemonStopped", err)
+	}
+
+	// 3. Panicking custom BookingSink must be recovered, withhold DataEightAck,
+	// and NOT write a duplicate line to the spool file.
+	spoolDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	d2, err := seki.New(
+		testConfig(spoolDir, ""),
+		seki.WithLogger(logger),
+		seki.WithHelperServer(false),
+		seki.WithObservability(false),
+		seki.WithBookingSink(func(context.Context, TermProto.BookingEvent) error {
+			panic("host sink boom")
+		}),
+	)
+	if err != nil {
+		t.Fatalf("seki.New d2: %v", err)
+	}
+	if err := d2.Start(ctx); err != nil {
+		t.Fatalf("d2.Start: %v", err)
+	}
+	defer d2.Stop(context.Background())
+
+	term, err := sim.NewTerminal("127.0.0.1:0", d2.UDPAddr().String(), logger)
+	if err != nil {
+		t.Fatalf("sim.NewTerminal: %v", err)
+	}
+	term.Start(ctx)
+	defer term.Stop()
+
+	if _, err := term.SendBooking("@@ B000012320261218193000"); err != nil {
+		t.Fatalf("SendBooking: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	_, _, acked, _ := term.Snapshot()
+	if len(acked) != 0 {
+		t.Fatalf("expected DataEightAck withheld on panicking sink, got %d ACKs", len(acked))
+	}
+	rawSpool, err := os.ReadFile(filepath.Join(spoolDir, "stream01.booking"))
+	if err != nil {
+		t.Fatalf("read spool: %v", err)
+	}
+	if len(rawSpool) != 0 {
+		t.Fatalf("expected empty spool when custom sink panicked, got %q", string(rawSpool))
 	}
 }

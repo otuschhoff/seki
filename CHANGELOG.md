@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.1] - 2026-12-18
+
+### Fixed
+- **Daemon lifecycle & sink safety (`package seki`):**
+  - Synchronized `Daemon.Start()` and `Daemon.Stop()` state transitions under `d.mu`, marked `stopped` on startup rollback, and exported `ErrDaemonStarted` / `ErrDaemonStopped` sentinel errors.
+  - Invoked custom `WithBookingSink` callbacks before `apppush.Client.HandleBooking` with panic recovery (`callBookingSinkSafely`) so failing or panicking host sinks withhold `DataEightAck` without writing duplicate spool records.
+  - Added fail-fast validation when `WithHelperServer(true)` or `WithObservability(true)` is paired with an empty listen address.
+- **Cleanup & tests (`seki.go`, `seki_test.go`, `Makefile`):** Removed unused `Daemon.store` field, promoted `defaultOrdersFile`, updated `Makefile` fallback version, and added `TestDaemonLifecycleAndSinkSafety`.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
