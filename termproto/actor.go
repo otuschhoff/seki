@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
@@ -20,6 +21,8 @@ const (
 	actorInQueueCap   = 64
 	actorSendQueueCap = 32
 	actorAutoReplyCap = 16
+	svProgramOffset   = 16 // start offset of firmware program number in "<addr>0SV1YYMMDDHHMM<prog>..."
+	readOnlyPrefixLen = 4
 )
 
 // BookingEvent represents a live record received from a terminal via DataEight.
@@ -265,6 +268,23 @@ func (a *terminalActor) handleInbound(ctx context.Context, d inboundDatagram) {
 	}
 }
 
+func (a *terminalActor) sendReply(dst netip.AddrPort, pkt Packet, label string) bool {
+	raw, err := EncodeTo(a.txBuf[:], pkt)
+	if err != nil {
+		a.logger.Error("encode "+label+" failed", "err", err)
+		return false
+	}
+	if err := a.sendUDP(dst, raw); err != nil {
+		a.logger.Error("send "+label+" failed", "err", err)
+		return false
+	}
+	a.packetsOut.Add(1)
+	a.mu.Lock()
+	a.configured = true
+	a.mu.Unlock()
+	return true
+}
+
 func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 	pkt := Packet{
 		Seq:  0,
@@ -281,37 +301,14 @@ func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 			PollTimeout:      a.pollTO,
 		},
 	}
-	raw, err := EncodeTo(a.txBuf[:], pkt)
-	if err != nil {
-		a.logger.Error("encode ConfigData failed", "err", err)
-		return
+	if a.sendReply(dst, pkt, "ConfigData") {
+		a.logger.Info("sent ConfigData", "dst", dst.String())
 	}
-	if err := a.sendUDP(dst, raw); err != nil {
-		a.logger.Error("send ConfigData failed", "err", err)
-		return
-	}
-	a.packetsOut.Add(1)
-	a.mu.Lock()
-	a.configured = true
-	a.mu.Unlock()
-	a.logger.Info("sent ConfigData", "dst", dst.String())
 }
 
 func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort, pkt Packet) {
 	if !pkt.HasPayload {
-		lp, err := EncodeTo(a.txBuf[:], Packet{Seq: pkt.Seq, Type: BlockLivePulse})
-		if err != nil {
-			a.logger.Error("encode LivePulse failed", "err", err)
-			return
-		}
-		if err := a.sendUDP(dst, lp); err != nil {
-			a.logger.Error("send LivePulse failed", "err", err)
-			return
-		}
-		a.packetsOut.Add(1)
-		a.mu.Lock()
-		a.configured = true
-		a.mu.Unlock()
+		a.sendReply(dst, Packet{Seq: pkt.Seq, Type: BlockLivePulse}, "LivePulse")
 		return
 	}
 
@@ -327,9 +324,9 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 		rec := pkt.PayloadString(a.cfg.Encoding)
 
 		// Capture firmware program family from "<addr>0SV1YYMMDDHHMM<prog>..." status replies.
-		if len(rec) >= 20 && rec[3:5] == "SV" {
+		if len(rec) >= svProgramOffset+4 && rec[3:5] == "SV" {
 			a.mu.Lock()
-			a.observedProgram = strings.TrimSpace(rec[16:])
+			a.observedProgram = strings.TrimSpace(rec[svProgramOffset:])
 			a.mu.Unlock()
 		}
 
@@ -372,26 +369,20 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 		}
 	}
 
-	ack, err := EncodeTo(a.txBuf[:], Packet{Seq: pkt.Seq, Type: BlockDataEightAck})
-	if err != nil {
-		a.logger.Error("encode DataEightAck failed", "err", err)
-		return
-	}
-	if err := a.sendUDP(dst, ack); err != nil {
-		a.logger.Error("send DataEightAck failed", "err", err)
-		return
-	}
-	a.packetsOut.Add(1)
-	a.mu.Lock()
-	a.configured = true
-	a.mu.Unlock()
+	a.sendReply(dst, Packet{Seq: pkt.Seq, Type: BlockDataEightAck}, "DataEightAck")
 }
 
 func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, record string) sendResult {
 	if a.readOnly {
 		prefix := record
-		if runes := []rune(record); len(runes) > 4 {
-			prefix = string(runes[:4])
+		for i, count := 0, 0; i < len(record); {
+			if count == readOnlyPrefixLen {
+				prefix = record[:i]
+				break
+			}
+			_, sz := utf8.DecodeRuneInString(record[i:])
+			i += sz
+			count++
 		}
 		a.logger.Warn("read-only mode: suppressed outbound terminal record", "prefix", prefix, "len", len(record))
 		return sendResult{ackStatus: AckStatusOK, dialogAnswer: "DRY_RUN"}

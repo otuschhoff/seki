@@ -447,3 +447,21 @@ func TestSafeFloatToIntBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestDedupBadgeQueue(t *testing.T) {
+	t.Parallel()
+	in := []BadgeQueueItem{
+		{CompanyID: 1, EmployeeNo: 100},
+		{CompanyID: 1, EmployeeNo: 101},
+		{CompanyID: 1, EmployeeNo: 100},
+		{CompanyID: 2, EmployeeNo: 100},
+		{CompanyID: 1, EmployeeNo: 101},
+	}
+	got := dedupBadgeQueue(in)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 unique items, got %d: %+v", len(got), got)
+	}
+	if got[0] != (BadgeQueueItem{1, 100}) || got[1] != (BadgeQueueItem{1, 101}) || got[2] != (BadgeQueueItem{2, 100}) {
+		t.Fatalf("unexpected dedup order/values: %+v", got)
+	}
+}

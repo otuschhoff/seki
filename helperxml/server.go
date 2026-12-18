@@ -22,6 +22,7 @@ const (
 	maxConcurrentConns = 16
 	connReadTimeout    = 30 * time.Second
 	connReadBufSize    = 4096
+	rejectLogInterval  = 100
 )
 
 var (
@@ -35,11 +36,12 @@ type Server struct {
 	handler    *Handler
 	logger     *slog.Logger
 
-	ln      net.Listener
-	sem     chan struct{}
-	wg      sync.WaitGroup
-	cancel  context.CancelFunc
-	stopped atomic.Bool
+	ln            net.Listener
+	sem           chan struct{}
+	wg            sync.WaitGroup
+	cancel        context.CancelFunc
+	stopped       atomic.Bool
+	rejectedConns atomic.Uint64
 }
 
 // NewServer creates a Helper XML TCP server wired to streams and ord.
@@ -120,7 +122,10 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		select {
 		case s.sem <- struct{}{}:
 		default:
-			s.logger.Warn("max concurrent helperxml connections reached; rejecting", "remote", conn.RemoteAddr().String())
+			n := s.rejectedConns.Add(1)
+			if n == 1 || n%rejectLogInterval == 0 {
+				s.logger.Warn("max concurrent helperxml connections reached; rejecting", "remote", conn.RemoteAddr().String(), "rejected_total", n)
+			}
 			_ = conn.Close()
 			continue
 		}

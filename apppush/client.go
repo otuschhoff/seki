@@ -183,15 +183,16 @@ func (c *Client) Metrics() (spooled, pushed, filtered, pushErrors uint64) {
 // and the 1-byte TermProto record-type identifier at index 3 (record.substring(3, 4)).
 // Terminal clock-sync requests ("<addr>0U8") are also excluded.
 func (c *Client) IsBlacklisted(record string) bool {
-	if len(record) < 3 {
+	const recordTypeIdx = 3
+	if len(record) < recordTypeIdx {
 		return false
 	}
-	if len(record) >= 5 && strings.TrimSpace(record[3:]) == TermProto.TimeRequestSuffix {
+	if len(record) >= 5 && strings.TrimSpace(record[recordTypeIdx:]) == TermProto.TimeRequestSuffix {
 		return true
 	}
-	idx := 3
-	if len(record) == 3 {
-		idx = 2
+	idx := recordTypeIdx
+	if len(record) == recordTypeIdx {
+		idx = recordTypeIdx - 1
 	}
 	_, blocked := c.blacklist[record[idx:idx+1]]
 	return blocked

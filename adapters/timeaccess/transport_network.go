@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otuschhoff/seki/charset"
@@ -30,13 +32,17 @@ var LegacyBridgeNAK16 = []byte{
 }
 
 const (
-	netDialTimeout       = 5 * time.Second
-	netIOTimeout         = 15 * time.Second
-	bookingReadTimeout   = 5 * time.Minute
-	netOrderPollInterval = 250 * time.Millisecond
-	maxBookingConns      = 16
-	maxUTF16LineBytes    = 64 * 1024
-	maxLeadingNULs       = 4
+	netDialTimeout        = 5 * time.Second
+	netIOTimeout          = 15 * time.Second
+	bookingReadTimeout    = 5 * time.Minute
+	netOrderPollInterval  = 250 * time.Millisecond
+	maxBookingConns       = 16
+	maxUTF16LineBytes     = 64 * 1024
+	maxLeadingNULs        = 4
+	rejectLogInterval     = 100
+	handshakeMarker       = "<-c"
+	disconnectMarker      = "<-e"
+	statusKeepaliveMarker = "0S7"
 )
 
 // NetworkTransport talks to a standalone seki (or compatible external) instance
@@ -46,12 +52,20 @@ type NetworkTransport struct {
 	cfg    Config
 	logger *slog.Logger
 
-	mu     sync.Mutex
-	ln     net.Listener
-	sem    chan struct{}
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	onBook BookingHandler
+	mu            sync.Mutex
+	ln            net.Listener
+	sem           chan struct{}
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	onBook        BookingHandler
+	rejectedConns atomic.Uint64
+
+	helperMu      sync.Mutex
+	helperConn    net.Conn
+	helperReader  *bufio.Reader
+	helperAddr    string
+	cachedClient  string
+	cachedStreams []string
 }
 
 // NewNetworkTransport constructs a file+TCP Transport matching LegacyBridge's exact wire format.
@@ -108,7 +122,8 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 	return nil
 }
 
-// Stop closes the TCP :3005 booking listener and waits for active connections to exit.
+// Stop closes the TCP :3005 booking listener, pooled TCP :3001 Helper connection,
+// and waits for active connections to exit.
 func (t *NetworkTransport) Stop(_ context.Context) error {
 	t.mu.Lock()
 	cancel := t.cancel
@@ -122,8 +137,19 @@ func (t *NetworkTransport) Stop(_ context.Context) error {
 	if ln != nil {
 		_ = ln.Close()
 	}
+	t.closeHelperConn()
 	t.wg.Wait()
 	return nil
+}
+
+func (t *NetworkTransport) closeHelperConn() {
+	t.helperMu.Lock()
+	defer t.helperMu.Unlock()
+	if t.helperConn != nil {
+		_ = t.helperConn.Close()
+		t.helperConn = nil
+		t.helperReader = nil
+	}
 }
 
 func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
@@ -144,7 +170,10 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 		select {
 		case t.sem <- struct{}{}:
 		default:
-			t.logger.Warn("max concurrent booking connections reached; rejecting", "remote", conn.RemoteAddr().String())
+			n := t.rejectedConns.Add(1)
+			if n == 1 || n%rejectLogInterval == 0 {
+				t.logger.Warn("max concurrent booking connections reached; rejecting", "remote", conn.RemoteAddr().String(), "rejected_total", n)
+			}
 			_ = conn.Close()
 			continue
 		}
@@ -177,17 +206,25 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 		_ = conn.SetReadDeadline(time.Now().Add(bookingReadTimeout))
 		line, err := charset.ReadUTF16BELine(r, maxUTF16LineBytes, maxLeadingNULs, &lineBuf)
 		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				t.logger.Warn("booking connection read error", "remote", conn.RemoteAddr().String(), "err", err)
+			}
 			return
 		}
 		trimmed := strings.TrimRight(line, "\r\n\x00")
-		if trimmed == "" || strings.Contains(trimmed, "<-c") || strings.Contains(trimmed, "0S7") {
+		if trimmed == "" || strings.Contains(trimmed, handshakeMarker) || strings.Contains(trimmed, statusKeepaliveMarker) {
 			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-			_, _ = conn.Write(LegacyBridgeACK16)
+			if _, err := conn.Write(LegacyBridgeACK16); err != nil {
+				t.logger.Warn("booking handshake ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+				return
+			}
 			continue
 		}
-		if strings.Contains(trimmed, "<-e") {
+		if strings.Contains(trimmed, disconnectMarker) {
 			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-			_, _ = conn.Write(LegacyBridgeACK16)
+			if _, err := conn.Write(LegacyBridgeACK16); err != nil {
+				t.logger.Debug("booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+			}
 			return
 		}
 		// Persist booking BEFORE sending <ACK> so a transient SQL failure causes Seki
@@ -196,12 +233,15 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 			if err := t.onBook(ctx, trimmed); err != nil {
 				t.logger.Error("booking handler error; returning <NAK>", "prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
 				_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-				_, _ = conn.Write(LegacyBridgeNAK16)
+				if _, werr := conn.Write(LegacyBridgeNAK16); werr != nil {
+					t.logger.Warn("booking NAK write error", "remote", conn.RemoteAddr().String(), "err", werr)
+				}
 				return
 			}
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
 		if _, err := conn.Write(LegacyBridgeACK16); err != nil {
+			t.logger.Warn("booking ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 			return
 		}
 	}
@@ -240,7 +280,8 @@ func marshalHelperCmd(cmd helperCmdXML) (string, error) {
 }
 
 // ExecuteOrder stages p.Data atomically to StagingDir (when present), submits WriteOrderDirect
-// over UTF-16BE TCP :3001 using xml.Marshal, and polls ReadOrderStatus until FinishedOK/FinishedError.
+// over a reused UTF-16BE TCP :3001 Helper connection using xml.Marshal, and polls ReadOrderStatus
+// until FinishedOK/FinishedError. Automatically redials once if a pooled connection was closed.
 func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (string, error) {
 	filePath := ""
 	if len(p.Data) > 0 && p.FileName != "" {
@@ -250,14 +291,60 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 		}
 	}
 
+	t.helperMu.Lock()
+	defer t.helperMu.Unlock()
+
+	reused := t.helperConn != nil && t.helperAddr == t.cfg.HelperAddr
+	status, err := t.executeOrderLocked(ctx, p, filePath)
+	if err != nil && reused && ctx.Err() == nil {
+		// Pooled TCP :3001 connection may have been closed by peer idle timeout; redial once.
+		t.resetHelperConnLocked()
+		status, err = t.executeOrderLocked(ctx, p, filePath)
+	}
+	if err != nil {
+		t.resetHelperConnLocked()
+		return status, err
+	}
+	fehlerPath := filepath.Join(t.cfg.StagingDir, "Fehler.dat")
+	if err := AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+status+"\r\n"), filePerm); err != nil {
+		t.logger.Warn("failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
+	}
+	return status, nil
+}
+
+func (t *NetworkTransport) resetHelperConnLocked() {
+	if t.helperConn != nil {
+		_ = t.helperConn.Close()
+		t.helperConn = nil
+		t.helperReader = nil
+	}
+}
+
+func (t *NetworkTransport) ensureHelperConnLocked(ctx context.Context) (net.Conn, *bufio.Reader, error) {
+	if t.helperConn != nil && t.helperAddr == t.cfg.HelperAddr {
+		return t.helperConn, t.helperReader, nil
+	}
+	t.resetHelperConnLocked()
 	conn, err := (&net.Dialer{Timeout: netDialTimeout}).DialContext(ctx, "tcp", t.cfg.HelperAddr)
 	if err != nil {
-		return "", fmt.Errorf("dial Helper %q: %w", t.cfg.HelperAddr, err)
+		return nil, nil, fmt.Errorf("dial Helper %q: %w", t.cfg.HelperAddr, err)
 	}
-	defer conn.Close()
-	r := bufio.NewReader(conn)
+	t.helperConn = conn
+	t.helperReader = bufio.NewReader(conn)
+	t.helperAddr = t.cfg.HelperAddr
+	return t.helperConn, t.helperReader, nil
+}
+
+func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayload, filePath string) (string, error) {
+	conn, r, err := t.ensureHelperConnLocked(ctx)
+	if err != nil {
+		return "", err
+	}
 
 	clientName := t.cfg.ClientName
+	if clientName == "" {
+		clientName = t.cachedClient
+	}
 	if clientName == "" {
 		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadClients"})
 		if err != nil {
@@ -267,9 +354,13 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 			return "", errors.New("ReadClients returned no clients")
 		}
 		clientName = ans.Clients[0].ClientName
+		t.cachedClient = clientName
 	}
 
 	streams := t.cfg.Streams
+	if len(streams) == 0 {
+		streams = t.cachedStreams
+	}
 	if len(streams) == 0 {
 		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadStreams", Client: clientName})
 		if err != nil {
@@ -280,6 +371,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 				streams = append(streams, s.StreamName)
 			}
 		}
+		t.cachedStreams = streams
 	}
 	if len(streams) == 0 {
 		return "", errors.New("no non-BCFT streams available")
@@ -327,10 +419,6 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 			return status, err
 		}
 		lastStatus = status
-	}
-	fehlerPath := filepath.Join(t.cfg.StagingDir, "Fehler.dat")
-	if err := AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+lastStatus+"\r\n"), filePerm); err != nil {
-		t.logger.Warn("failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
 	}
 	return lastStatus, nil
 }

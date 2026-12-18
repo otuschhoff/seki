@@ -224,7 +224,10 @@ func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, erro
 	if err != nil {
 		return false, fmt.Errorf("poll FLAGS %d: %w", flnr, err)
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("poll FLAGS %d rows affected: %w", flnr, err)
+	}
 	return n > 0, nil
 }
 
@@ -233,7 +236,6 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		return nil
 	}
 	finr, penr := s.lookupEmployeeByBadge(ctx, b.CompanyID, b.BadgeID)
-	badgeNum, _ := strconv.ParseFloat(strings.TrimSpace(b.BadgeID), 64)
 
 	if b.Kind == BookingKindAccess {
 		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
@@ -255,9 +257,13 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		return nil
 	}
 
+	badgeNum, err := strconv.ParseFloat(strings.TrimSpace(b.BadgeID), 64)
+	if err != nil {
+		return fmt.Errorf("parse numeric badge ID for BUCHUNGSDATEI: %w", err)
+	}
 	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
 		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
-	_, err := s.db.ExecContext(ctx, q,
+	_, err = s.db.ExecContext(ctx, q,
 		sql.Named("finr", float64(finr)),
 		sql.Named("aus", badgeNum),
 		sql.Named("penr", float64(penr)),

@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.4] - 2026-12-18
+
+### Changed
+- **TCP `:3001` connection reuse & badge-queue deduplication (`adapters/timeaccess`):** Reused a mutex-guarded TCP `:3001` Helper connection (plus cached client/stream discovery) across `NetworkTransport.ExecuteOrder` calls with automatic single redial on peer idle close, and deduplicated repeated `(CompanyID, EmployeeNo)` entries in `Bridge.checkBadgeQueue`.
+- **TermProto & protocol cleanup (`TermProto`, `apppush`, `helperxml`, `adapters/timeaccess`):** Extracted `terminalActor.sendReply`, eliminated `[]rune` allocation in read-only prefix logging, named protocol constants (`svProgramOffset`, `recordTypeIdx`, `handshakeMarker`, `disconnectMarker`, `statusKeepaliveMarker`), and rate-limited max-connection rejection warnings in `helperxml.Server` and `NetworkTransport`.
+
+### Fixed
+- **Error handling & duplicate event fix (`adapters/timeaccess`, `orders`):** Removed a duplicate `WriteEvent` call at the end of `Bridge.SyncNow`, propagated `RowsAffected()` and numeric `ParseFloat` errors in `MSSQLStore`, logged non-EOF read and `<ACK>`/`<NAK>` write errors in `NetworkTransport.handleBookingConn`, and logged invalid `backup_time` in `orders.Manager.backupLoop`.
+
 ## [0.3.3] - 2026-12-18
 
 ### Added

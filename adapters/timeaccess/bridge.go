@@ -341,11 +341,10 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 			return fmt.Errorf("ParameterDownload ZUTRITT.%d: %w", idx, err)
 		}
 	}
+	b.syncsCompleted.Add(1)
 	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
 		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
 	}
-	b.syncsCompleted.Add(1)
-	_ = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices)))
 	return nil
 }
 
@@ -425,6 +424,7 @@ func (b *Bridge) checkBadgeQueue(ctx context.Context) {
 		b.logger.Warn("poll AUSWEISWARTESCHLANGE failed", "err", err)
 		return
 	}
+	items = dedupBadgeQueue(items)
 	if len(items) == 0 {
 		return
 	}
@@ -432,4 +432,20 @@ func (b *Bridge) checkBadgeQueue(ctx context.Context) {
 	if err := b.SyncNow(ctx, items); err != nil {
 		b.logger.Error("immediate badge push failed", "err", err)
 	}
+}
+
+func dedupBadgeQueue(items []BadgeQueueItem) []BadgeQueueItem {
+	if len(items) <= 1 {
+		return items
+	}
+	seen := make(map[BadgeQueueItem]struct{}, len(items))
+	out := make([]BadgeQueueItem, 0, len(items))
+	for _, it := range items {
+		if _, ok := seen[it]; ok {
+			continue
+		}
+		seen[it] = struct{}{}
+		out = append(out, it)
+	}
+	return out
 }

@@ -416,6 +416,7 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 func (m *Manager) backupLoop(ctx context.Context) {
 	t, err := time.Parse(config.BackupTimeLayout, m.cfg.BackupTime)
 	if err != nil {
+		m.logger.Error("invalid backup_time format; nightly backup scheduler disabled", "backup_time", m.cfg.BackupTime, "err", err)
 		return
 	}
 	for {
