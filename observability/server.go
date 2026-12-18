@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -65,21 +65,27 @@ func NewServer(addr string, health HealthSource, ord OrderMetrics, push PushMetr
 	}
 }
 
+// Handler returns an http.Handler serving GET /healthz and GET /metrics so
+// embedding applications can mount seki observability onto an existing HTTP router.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	return mux
+}
+
 // Start begins serving HTTP in a background goroutine using ctx as BaseContext.
 func (s *Server) Start(ctx context.Context) error {
 	if s.addr == "" {
 		return nil
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("GET /metrics", s.handleMetrics)
 
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		return fmt.Errorf("listen observability %q: %w", s.addr, err)
 	}
 	s.srv = &http.Server{
-		Handler:           mux,
+		Handler:           s.Handler(),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,

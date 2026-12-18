@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otuschhoff/seki/internal/config"
-	"github.com/otuschhoff/seki/internal/orders"
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/orders"
 )
 
 const (

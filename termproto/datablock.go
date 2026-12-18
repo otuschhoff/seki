@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/otuschhoff/seki/internal/charset"
-	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/config"
 )
 
 // BlockType identifies a TermProto UDP DataBlock packet type (bytes 2..3 big-endian).

@@ -141,6 +141,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			s.logger.Error("panic recovered in helperxml handleConn", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetReadDeadline(time.Now())
+	})
+	defer stopCancel()
 	// Wrap conn in a LimitedReader reset per frame so even a single line without '\n'
 	// can never allocate more than maxFrameBytes+1 bytes in memory.
 	lr := &io.LimitedReader{R: conn, N: maxFrameBytes + 1}

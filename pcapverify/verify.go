@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (

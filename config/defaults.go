@@ -3,7 +3,7 @@ package config
 import (
 	"time"
 
-	"github.com/otuschhoff/seki/internal/charset"
+	"github.com/otuschhoff/seki/charset"
 )
 
 // DefaultConfig returns a ready-to-use configuration matching the

@@ -3,6 +3,19 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.0] - 2026-12-18
+
+### Added
+- **Composable root library (`package seki`, `seki.go`):** Added `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithHelperServer`, `WithObservability`, `WithShutdownTimeout`), automatic startup rollback, idempotent ordered shutdown, direct Go API (`SubmitOrder`, `ReadOrderStatus`, `SendRecord`, `Health`, `HTTPHandler`, `UDPAddr`, `HelperAddr`), and zero external dependencies (stdlib only).
+- **Mountable observability handler (`observability`):** Added `observability.Server.Handler() http.Handler` so embedding applications can mount `GET /healthz` and `GET /metrics` onto an existing HTTP router.
+- **Embedded composition tests (`seki_test.go`):** Added `TestDaemonEndToEndFlow` and `TestDaemonEmbeddedComposition`.
+
+### Changed
+- **Library + thin CLI split:** Promoted reusable packages (`TermProto`, `orders`, `helperxml`, `apppush`, `observability`, `config`, `charset`, `pcapverify`, `sim`) out of `internal/` (keeping `internal/fsutil` private) and refactored `cmd/seki` into a thin Cobra CLI consuming `package seki`. Updated `README.md` with library embedding instructions.
+
+### Fixed
+- **Immediate TCP `:3001` idle-connection drain on shutdown (`helperxml`):** Added `context.AfterFunc` read-deadline cancellation in `Server.handleConn` so idle clients do not stall `Daemon.Stop()` for up to 30 seconds.
+
 ## [0.0.8] - 2026-12-18
 
 ### Fixed

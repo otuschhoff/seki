@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 func buildSyntheticPCAP(t *testing.T, udpPayloads [][]byte, port uint16) []byte {

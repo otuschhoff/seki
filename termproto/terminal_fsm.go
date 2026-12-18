@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/charset"
-	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/config"
 )
 
 // BookingEvent represents a live record received from a terminal via DataEight.

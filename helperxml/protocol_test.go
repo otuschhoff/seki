@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otuschhoff/seki/internal/orders"
+	"github.com/otuschhoff/seki/orders"
 )
 
 type stubBackend struct {

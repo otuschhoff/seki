@@ -10,8 +10,8 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
-	"github.com/otuschhoff/seki/internal/charset"
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/charset"
 )
 
 const (

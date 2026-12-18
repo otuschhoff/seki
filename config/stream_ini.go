@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otuschhoff/seki/internal/charset"
+	"github.com/otuschhoff/seki/charset"
 )
 
 func isSecretKey(key string) bool {

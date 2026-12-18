@@ -8,26 +8,21 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/otuschhoff/seki/internal/apppush"
-	"github.com/otuschhoff/seki/internal/TermProto"
-	"github.com/otuschhoff/seki/internal/config"
+	seki "github.com/otuschhoff/seki"
+	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/internal/fsutil"
-	"github.com/otuschhoff/seki/internal/helperxml"
-	"github.com/otuschhoff/seki/internal/observability"
-	"github.com/otuschhoff/seki/internal/orders"
-	"github.com/otuschhoff/seki/internal/pcapverify"
-	"github.com/otuschhoff/seki/internal/sim"
+	"github.com/otuschhoff/seki/pcapverify"
+	"github.com/otuschhoff/seki/sim"
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.8"
+var version = "0.1.0"
 
 const (
 	groupCore   = "core"
@@ -35,7 +30,6 @@ const (
 	groupTools  = "tools"
 	groupMeta   = "meta"
 
-	shutdownTimeout = 15 * time.Second
 	simStartupDelay = 150 * time.Millisecond
 )
 
@@ -147,71 +141,23 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			dOpts := []seki.Option{seki.WithLogger(logger)}
 			if readOnly {
-				cfg.ReadOnly = true
+				dOpts = append(dOpts, seki.WithReadOnly(true))
+			}
+			daemon, err := seki.New(cfg, dOpts...)
+			if err != nil {
+				return err
 			}
 
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			defer logger.Info("seki stopped cleanly")
 
-			pushClient, err := apppush.NewClient(cfg.AppPush, cfg.DataDir, logger)
-			if err != nil {
-				return err
-			}
-			defer pushClient.Stop()
-
-			engine, err := TermProto.NewEngine(cfg, pushClient.HandleBooking, logger)
-			if err != nil {
-				return err
-			}
-			store, err := orders.NewStore(filepath.Join(cfg.DataDir, "orders.json"))
-			if err != nil {
-				return err
-			}
-			mgr := orders.NewManager(cfg, store, engine, logger)
-			helperSrv := helperxml.NewServer(cfg.HelperListen, mgr, mgr, logger)
-			obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushClient, logger)
-
-			pushClient.Start(ctx)
-			if err := engine.Start(ctx); err != nil {
-				return err
-			}
-			defer func() {
-				shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-				defer cancel()
-				if err := engine.Stop(shutCtx); err != nil {
-					logger.Warn("TermProto engine stop error", "err", err)
-				}
-			}()
-
-			mgr.Start(ctx)
-			defer mgr.Stop()
-
-			if err := helperSrv.Start(ctx); err != nil {
-				return err
-			}
-			defer func() {
-				if err := helperSrv.Stop(); err != nil {
-					logger.Warn("helperxml server stop error", "err", err)
-				}
-			}()
-
-			if err := obsSrv.Start(ctx); err != nil {
-				return err
-			}
-			defer func() {
-				shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-				defer cancel()
-				if err := obsSrv.Stop(shutCtx); err != nil {
-					logger.Warn("observability server stop error", "err", err)
-				}
-			}()
-
-			logger.Info("seki started", "version", version, "client", cfg.ClientName, "stream", cfg.StreamName, "read_only", cfg.ReadOnly)
-			<-ctx.Done()
-			logger.Info("shutdown signal received; draining cleanly")
-			return nil
+			logger.Info("seki starting", "version", version, "client", cfg.ClientName, "stream", cfg.StreamName, "read_only", cfg.ReadOnly || readOnly)
+			err = daemon.Run(ctx)
+			logger.Info("seki stopped cleanly")
+			return err
 		},
 	}
 	cmd.Flags().StringVarP(&cfgPath, "config", "c", "seki.json", "Path to JSON config file")

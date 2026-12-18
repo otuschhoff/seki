@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
-	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 

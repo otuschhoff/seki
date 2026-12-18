@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type stubHealth struct{ items []TermProto.TerminalHealth }

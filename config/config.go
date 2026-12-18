@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/charset"
+	"github.com/otuschhoff/seki/charset"
 )
 
 // TermProto protocol and serial-adapter configuration constants (56-byte ConfigData block).

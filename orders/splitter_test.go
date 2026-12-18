@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
-	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
 )
 
 func TestSplitReader(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/TermProto"
-	"github.com/otuschhoff/seki/internal/config"
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
 )
 
 func TestBlacklistAndDurableSpool(t *testing.T) {
