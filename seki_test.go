@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	seki "github.com/otuschhoff/seki"
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
@@ -90,10 +90,29 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		sc := bufio.NewScanner(conn)
-		for sc.Scan() {
-			pushedCh <- sc.Text()
-			_, _ = conn.Write([]byte("<ACK>\r\n"))
+		r := bufio.NewReader(conn)
+		ack16 := []byte{
+			0x00, '<', 0x00, 'A', 0x00, 'C', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
+		}
+		for {
+			var raw []byte
+			var pair [2]byte
+			for {
+				if _, err := io.ReadFull(r, pair[:]); err != nil {
+					return
+				}
+				raw = append(raw, pair[0], pair[1])
+				if pair[0] == 0x00 && pair[1] == '\n' {
+					break
+				}
+			}
+			line := strings.TrimRight(charset.DecodeUTF16BE(raw), "\r\n")
+			if line == "<-e" {
+				_, _ = conn.Write(ack16)
+				return
+			}
+			pushedCh <- line
+			_, _ = conn.Write(ack16)
 		}
 	}()
 

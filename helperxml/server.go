@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/otuschhoff/seki/charset"
 )
 
 const (
@@ -146,9 +148,32 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	})
 	defer stopCancel()
 	// Wrap conn in a LimitedReader reset per frame so even a single line without '\n'
-	// can never allocate more than maxFrameBytes+1 bytes in memory.
-	lr := &io.LimitedReader{R: conn, N: maxFrameBytes + 1}
+	// can never allocate more than maxFrameBytes+1 bytes in memory (2× for UTF-16BE).
+	lr := &io.LimitedReader{R: conn, N: maxFrameBytes*2 + 2}
 	reader := bufio.NewReaderSize(lr, connReadBufSize)
+
+	// Auto-detect UTF-16BE per connection: LegacyBridge sends XML using .NET
+	// Encoding.BigEndianUnicode (starts with 0x00 '<' or UTF-16BE BOM 0xFE 0xFF).
+	_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
+	utf16be := false
+	if peek, err := reader.Peek(2); err == nil {
+		if (peek[0] == 0x00 && peek[1] == '<') || (peek[0] == 0xFE && peek[1] == 0xFF) {
+			utf16be = true
+			if peek[0] == 0xFE && peek[1] == 0xFF {
+				_, _ = reader.Discard(2)
+			}
+		}
+	}
+	frameLimit := int64(maxFrameBytes)
+	if utf16be {
+		frameLimit = maxFrameBytes * 2
+	}
+	rem := frameLimit + 1 - int64(reader.Buffered())
+	if rem < 0 {
+		rem = 0
+	}
+	lr.N = rem
+
 	var buf bytes.Buffer
 
 	for {
@@ -156,11 +181,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-		line, err := reader.ReadBytes('\n')
+		line, err := readHelperLine(reader, utf16be, maxFrameBytes)
 		if len(line) > 0 {
 			if buf.Len()+len(line) > maxFrameBytes {
 				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
+				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`, utf16be)
 				return
 			}
 			buf.Write(line)
@@ -169,11 +194,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			if errors.Is(err, io.EOF) {
 				if lr.N == 0 && buf.Len() >= maxFrameBytes {
 					s.logger.Warn("helperxml single-line frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-					_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`)
+					_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`, utf16be)
 					return
 				}
 				if raw := bytes.TrimSpace(buf.Bytes()); len(raw) > 0 {
-					_ = s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)))
+					_ = s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be)
 				}
 			}
 			return
@@ -184,18 +209,42 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			raw := bytes.TrimSpace(buf.Bytes())
 			buf.Reset()
 			if len(raw) > 0 {
-				if err := s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw))); err != nil {
+				if err := s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be); err != nil {
 					return
 				}
 			}
 			// Account for any bytes already prefetched by bufio.Reader for the next frame.
-			rem := maxFrameBytes + 1 - int64(reader.Buffered())
+			rem := frameLimit + 1 - int64(reader.Buffered())
 			if rem < 1 {
 				rem = 1
 			}
 			lr.N = rem
 		}
 	}
+}
+
+func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int) ([]byte, error) {
+	if !utf16be {
+		return reader.ReadBytes('\n')
+	}
+	var raw []byte
+	var pair [2]byte
+	for len(raw) < maxBytes*2 {
+		n, err := io.ReadFull(reader, pair[:])
+		if n > 0 {
+			raw = append(raw, pair[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				err = io.EOF
+			}
+			return []byte(charset.DecodeUTF16BE(raw)), err
+		}
+		if pair[0] == 0x00 && pair[1] == '\n' {
+			return []byte(charset.DecodeUTF16BE(raw)), nil
+		}
+	}
+	return []byte(charset.DecodeUTF16BE(raw)), nil
 }
 
 func isCompleteHelperFrame(cur []byte) bool {
@@ -213,8 +262,12 @@ func isCompleteHelperFrame(cur []byte) bool {
 	return end > 0 && cur[idx+end-1] == '/'
 }
 
-func (s *Server) writeResponse(conn net.Conn, resp string) error {
+func (s *Server) writeResponse(conn net.Conn, resp string, utf16be bool) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(connReadTimeout))
+	if utf16be {
+		_, err := conn.Write(charset.EncodeUTF16BE(resp + "\r\n"))
+		return err
+	}
 	buf := make([]byte, len(resp)+2)
 	copy(buf, resp)
 	buf[len(resp)] = '\r'

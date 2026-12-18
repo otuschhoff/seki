@@ -13,8 +13,28 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 )
+
+// LegacyBridgeACK is the exact 16-byte UTF-16BE "<ACK>\r\n\0" sent by TimeAccess LegacyBridge legacy-booking-client.
+var LegacyBridgeACK = []byte{
+	0x00, '<', 0x00, 'A', 0x00, 'C', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
+}
+
+func readUTF16BELine(r *bufio.Reader) (string, error) {
+	var raw []byte
+	var pair [2]byte
+	for {
+		if _, err := io.ReadFull(r, pair[:]); err != nil {
+			return "", err
+		}
+		raw = append(raw, pair[0], pair[1])
+		if pair[0] == 0x00 && pair[1] == '\n' {
+			return strings.TrimRight(charset.DecodeUTF16BE(raw), "\r\n"), nil
+		}
+	}
+}
 
 func TestBlacklistAndDurableSpool(t *testing.T) {
 	t.Parallel()
@@ -74,16 +94,26 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 	defer ln.Close()
 
 	gotCh := make(chan string, 4)
+	eofCh := make(chan struct{}, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		sc := bufio.NewScanner(conn)
-		for sc.Scan() {
-			gotCh <- sc.Text()
-			_, _ = conn.Write([]byte("<ACK>\r\n"))
+		r := bufio.NewReader(conn)
+		for {
+			line, err := readUTF16BELine(r)
+			if err != nil {
+				return
+			}
+			if line == disconnectFrame {
+				_, _ = conn.Write(LegacyBridgeACK)
+				eofCh <- struct{}{}
+				return
+			}
+			gotCh <- line
+			_, _ = conn.Write(LegacyBridgeACK)
 		}
 	}()
 
@@ -126,5 +156,72 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 			t.Fatal("expected .offset cursor file to be created")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Verify Stop() sends the graceful "<-e" disconnect frame in UTF-16BE.
+	c.Stop()
+	select {
+	case <-eofCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected graceful <-e disconnect frame on Stop()")
+	}
+}
+
+func TestASCIIWireEncodingMode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	gotCh := make(chan string, 2)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			if line == disconnectFrame {
+				return
+			}
+			gotCh <- line
+			_, _ = conn.Write([]byte("<ACK>\r\n"))
+		}
+	}()
+
+	c, err := NewClient(config.AppPushConfig{
+		Enabled:         true,
+		TargetAddr:      ln.Addr().String(),
+		RequireACK:      true,
+		WireEncoding:    config.WireEncodingASCII,
+		LineSeparator:   "\r\n",
+		ReconnectDelay:  config.Duration(50 * time.Millisecond),
+		ResponseTimeout: config.Duration(2 * time.Second),
+	}, dir, logger)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+
+	if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ B100001"}); err != nil {
+		t.Fatalf("HandleBooking: %v", err)
+	}
+	select {
+	case got := <-gotCh:
+		if got != "@@ B100001" {
+			t.Fatalf("got=%q, want %q", got, "@@ B100001")
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ASCII booking")
 	}
 }

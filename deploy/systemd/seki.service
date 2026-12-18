@@ -1,0 +1,56 @@
+[Unit]
+Description=seki — Seki Unified Terminal Server & Helper
+Documentation=https://github.com/otuschhoff/seki
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+WatchdogSec=30s
+
+User=seki
+Group=seki
+
+# /etc/seki for seki.json, /var/lib/seki for orders.json, spool & audit files
+ConfigurationDirectory=seki
+ConfigurationDirectoryMode=0750
+StateDirectory=seki
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/seki
+
+ExecStartPre=/usr/local/bin/seki validate-config --config /etc/seki/seki.json
+ExecStart=/usr/local/bin/seki run --config /etc/seki/seki.json --log-format json --log-level info
+
+Restart=on-failure
+RestartSec=5s
+
+# Exceeds seki DefaultShutdownTimeout (15s) so graceful Offline UDP commands complete
+TimeoutStopSec=25s
+KillSignal=SIGTERM
+
+# Logging to journald (structured JSON on stderr)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=seki
+
+# Hardening (all bound ports are >1024: UDP 30464, TCP 3001, TCP 9100)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+# If staging_dir is outside /var/lib/seki (e.g. /srv/terminaldaten), grant read access:
+# ReadOnlyPaths=/srv/terminaldaten
+
+[Install]
+WantedBy=multi-user.target

@@ -100,11 +100,20 @@ type Config struct {
 	Terminals    []TerminalConfig `json:"terminals"`
 }
 
+// Wire encoding constants for AppPushConfig.WireEncoding.
+const (
+	// WireEncodingUTF16BE matches TimeAccess LegacyBridge legacy-booking-client (Encoding.BigEndianUnicode).
+	WireEncodingUTF16BE = "utf16be"
+	// WireEncodingASCII sends plain UTF-8/ASCII lines (for debugging or non-TimeAccess receivers).
+	WireEncodingASCII = "ascii"
+)
+
 // AppPushConfig configures the outbound TCP :3005 booking push to LegacyBridge.
 type AppPushConfig struct {
 	Enabled         bool     `json:"enabled"`
 	TargetAddr      string   `json:"target_addr"`
 	RequireACK      bool     `json:"require_ack"`
+	WireEncoding    string   `json:"wire_encoding"` // "utf16be" (default, LegacyBridge) or "ascii"
 	Blacklist       []string `json:"blacklist"`
 	LineSeparator   string   `json:"line_separator"`
 	SpoolFile       string   `json:"spool_file"`
@@ -179,6 +188,9 @@ func (c *Config) applyDefaults() {
 	if c.AppPush.LineSeparator == "" {
 		c.AppPush.LineSeparator = "\r\n"
 	}
+	if c.AppPush.WireEncoding == "" {
+		c.AppPush.WireEncoding = WireEncodingUTF16BE
+	}
 	if c.AppPush.ReconnectDelay == 0 {
 		c.AppPush.ReconnectDelay = Duration(5 * time.Second)
 	}
@@ -242,6 +254,11 @@ func (c Config) Validate() error {
 		if _, _, err := net.SplitHostPort(c.AppPush.TargetAddr); err != nil {
 			return fmt.Errorf("invalid app_push.target_addr %q: %w", c.AppPush.TargetAddr, err)
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.AppPush.WireEncoding)) {
+	case "", WireEncodingUTF16BE, WireEncodingASCII:
+	default:
+		return fmt.Errorf("invalid app_push.wire_encoding %q (want %q or %q)", c.AppPush.WireEncoding, WireEncodingUTF16BE, WireEncodingASCII)
 	}
 	if c.Timings.AckTimeout <= 0 {
 		return errors.New("timings.ack_timeout must be > 0")

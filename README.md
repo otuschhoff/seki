@@ -55,3 +55,28 @@ make build
 # Run daemon in safe read-only mode (no outbound writes to door controllers)
 ./bin/seki run --config seki.json --read-only-terminals --log-level info --log-format json
 ```
+
+## Running as a `systemd` Service (Linux)
+
+`seki run` natively supports the `systemd` `Type=notify` readiness and watchdog protocol (`READY=1`, `WATCHDOG=1`, `STOPPING=1` via `NOTIFY_SOCKET`) with zero external dependencies, and handles `SIGTERM`/`SIGINT` with graceful `Offline`-mode terminal shutdown.
+
+```bash
+# 1. Create dedicated system user and directories
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin seki
+sudo install -m 0755 bin/seki /usr/local/bin/seki
+sudo install -d -o seki -g seki -m 0750 /etc/seki /var/lib/seki
+
+# 2. Generate and customize /etc/seki/seki.json (set data_dir="/var/lib/seki")
+sudo /usr/local/bin/seki init-config --out /etc/seki/seki.json
+sudo chown seki:seki /etc/seki/seki.json
+sudo chmod 0640 /etc/seki/seki.json
+
+# 3. Install and enable the hardened unit file
+sudo install -m 0644 deploy/systemd/seki.service /etc/systemd/system/seki.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now seki.service
+
+# 4. Inspect status and structured JSON logs
+sudo systemctl status seki.service
+sudo journalctl -u seki.service -f
+```

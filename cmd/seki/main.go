@@ -14,15 +14,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	seki "github.com/otuschhoff/seki"
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/internal/fsutil"
+	"github.com/otuschhoff/seki/internal/sdnotify"
 	"github.com/otuschhoff/seki/pcapverify"
 	"github.com/otuschhoff/seki/sim"
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.1.1"
+var version = "0.2.0"
 
 const (
 	groupCore   = "core"
@@ -155,7 +156,26 @@ func newRunCmd(opts *rootOpts) *cobra.Command {
 			defer stop()
 
 			logger.Info("seki starting", "version", version, "client", cfg.ClientName, "stream", cfg.StreamName, "read_only", cfg.ReadOnly || readOnly)
-			err = daemon.Run(ctx)
+			if err := daemon.Start(ctx); err != nil {
+				return err
+			}
+
+			if err := sdnotify.Ready(fmt.Sprintf("serving %s/%s", cfg.ClientName, cfg.StreamName)); err != nil {
+				logger.Warn("systemd READY=1 notification failed", "err", err)
+			}
+			stopWatchdog := sdnotify.StartWatchdog(ctx, logger)
+			defer stopWatchdog()
+
+			<-ctx.Done()
+			logger.Info("shutdown signal received; draining cleanly")
+			stopWatchdog()
+			if err := sdnotify.Stopping(); err != nil {
+				logger.Warn("systemd STOPPING=1 notification failed", "err", err)
+			}
+
+			shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+			defer cancel()
+			err = daemon.Stop(shutCtx)
 			logger.Info("seki stopped cleanly")
 			return err
 		},

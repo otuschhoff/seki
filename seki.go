@@ -25,7 +25,8 @@ import (
 )
 
 const (
-	defaultShutdownTimeout = 15 * time.Second
+	// DefaultShutdownTimeout is the default graceful shutdown deadline used by Daemon.Run.
+	DefaultShutdownTimeout = 15 * time.Second
 	defaultOrdersFile      = "orders.json"
 )
 
@@ -132,7 +133,7 @@ type Daemon struct {
 func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 	o := daemonOpts{
 		logger:          slog.Default(),
-		shutdownTimeout: defaultShutdownTimeout,
+		shutdownTimeout: DefaultShutdownTimeout,
 	}
 	for _, fn := range opts {
 		if fn != nil {

@@ -3,7 +3,9 @@
 package charset
 
 import (
+	"encoding/binary"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -99,4 +101,40 @@ func isASCIIString(s string) bool {
 		}
 	}
 	return true
+}
+
+// EncodeUTF16BE encodes a UTF-8 Go string into UTF-16 Big-Endian bytes without a BOM,
+// matching .NET's Encoding.BigEndianUnicode used by TimeAccess LegacyBridge on TCP :3001 and :3005.
+func EncodeUTF16BE(s string) []byte {
+	return AppendUTF16BE(make([]byte, 0, len(s)*2), s)
+}
+
+// AppendUTF16BE appends the UTF-16 Big-Endian encoding of s to dst and returns the extended slice.
+func AppendUTF16BE(dst []byte, s string) []byte {
+	for _, r := range s {
+		if r <= 0xFFFF && (r < 0xD800 || r > 0xDFFF) {
+			dst = append(dst, byte(r>>8), byte(r))
+			continue
+		}
+		r1, r2 := utf16.EncodeRune(r)
+		dst = append(dst, byte(r1>>8), byte(r1), byte(r2>>8), byte(r2))
+	}
+	return dst
+}
+
+// DecodeUTF16BE decodes UTF-16 Big-Endian bytes (stripping an optional 0xFE 0xFF BOM)
+// into a UTF-8 Go string. A trailing odd byte is ignored.
+func DecodeUTF16BE(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+		raw = raw[2:]
+	}
+	n := len(raw) / 2
+	if n == 0 {
+		return ""
+	}
+	u16 := make([]uint16, n)
+	for i := 0; i < n; i++ {
+		u16[i] = binary.BigEndian.Uint16(raw[i*2:])
+	}
+	return string(utf16.Decode(u16))
 }

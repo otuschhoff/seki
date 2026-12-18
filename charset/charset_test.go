@@ -25,3 +25,18 @@ func TestRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestUTF16BERoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"", "<ACK>\r\n", "@@ B100001\r\n", "SiteB Süd Straße ÄÖÜß"} {
+		enc := EncodeUTF16BE(in)
+		if got := DecodeUTF16BE(enc); got != in {
+			t.Fatalf("UTF-16BE round-trip mismatch: got %q, want %q (raw=%x)", got, in, enc)
+		}
+		// Verify optional UTF-16BE BOM (0xFE 0xFF) is stripped cleanly.
+		withBOM := append([]byte{0xFE, 0xFF}, enc...)
+		if got := DecodeUTF16BE(withBOM); got != in {
+			t.Fatalf("UTF-16BE BOM decode mismatch: got %q, want %q", got, in)
+		}
+	}
+}

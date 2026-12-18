@@ -25,6 +25,7 @@ func DefaultConfig() Config {
 			Enabled:         true,
 			TargetAddr:      "192.0.2.10:3005",
 			RequireACK:      true,
+			WireEncoding:    WireEncodingUTF16BE,
 			Blacklist:       []string{"X", "S", "s", "O", ">", "Y", "G", "i", "f"},
 			LineSeparator:   "\r\n",
 			SpoolFile:       "stream01.booking",

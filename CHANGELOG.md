@@ -3,6 +3,17 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.0] - 2026-12-18
+
+### Added
+- **Native `systemd` service support (`internal/sdnotify`, `cmd/seki`, `deploy/systemd/seki.service`):** Added pure-Go `sd_notify(3)` readiness (`READY=1`, `STATUS=...`), watchdog (`WATCHDOG=1` at `WATCHDOG_USEC/2`), and `STOPPING=1` notifications over `NOTIFY_SOCKET`, wired into `seki run`, along with a hardened `Type=notify` `seki.service` unit file and installation docs in `README.md`.
+- **LegacyBridge UTF-16BE TCP framing (`charset`, `helperxml`, `apppush`, `config`):** Added UTF-16BE wire encoding support (`AppPushConfig.WireEncoding`, `charset.AppendUTF16BE`/`EncodeUTF16BE`/`DecodeUTF16BE`), 16-byte `LegacyBridgeACK` handling, graceful `<-e` session-end frame on close, automatic UTF-16BE detection on TCP `:3001`, and strict 23-character `ORDER_YYYYMMDDHHMMSSmmm` order IDs.
+- **Complete package test coverage (`sim/terminal_test.go`, `orders/manager_test.go`, `helperxml/server_test.go`):** Added dedicated unit tests for `sim` and separated manager/server test suites so all 13 packages have unit tests.
+
+### Changed
+- **Module layout standardization:** Standardized root Go module layout, imports, and documentation.
+- **File structure & separation of concerns:** Split `orders/manager.go` into `manager.go` + `executor.go`, split `apppush/client.go` into `client.go` + `spool.go`, renamed `TermProto/terminal_fsm.go` → `TermProto/actor.go`, and exported `seki.DefaultShutdownTimeout`.
+
 ## [0.1.1] - 2026-12-18
 
 ### Fixed
