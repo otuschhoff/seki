@@ -107,7 +107,7 @@ func TestEndToEndFlow(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	mgr := orders.NewManager(cfg, store, engine, logger)
-	helperSrv := helperxml.NewServer(cfg.HelperListen, mgr, logger)
+	helperSrv := helperxml.NewServer(cfg.HelperListen, mgr, mgr, logger)
 
 	pushClient.Start(ctx)
 	defer pushClient.Stop()

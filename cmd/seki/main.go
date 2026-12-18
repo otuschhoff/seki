@@ -23,7 +23,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.0.1"
+var version = "0.0.2"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -119,7 +119,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	mgr := orders.NewManager(cfg, store, engine, logger)
-	helperSrv := helperxml.NewServer(cfg.HelperListen, mgr, logger)
+	helperSrv := helperxml.NewServer(cfg.HelperListen, mgr, mgr, logger)
 	obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushClient, logger)
 
 	pushClient.Start(ctx)

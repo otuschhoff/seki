@@ -1,0 +1,85 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDefaultConfigValidates(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("DefaultConfig invalid: %v", err)
+	}
+	if len(cfg.Terminals) != 5 {
+		t.Fatalf("len(Terminals)=%d, want 5", len(cfg.Terminals))
+	}
+	if got := cfg.Terminals[0].TermProtoAddress(); got != "@@" {
+		t.Fatalf("Terminals[0].TermProtoAddress()=%q, want @@", got)
+	}
+	if got := cfg.Terminals[2].TermProtoAddress(); got != "CA" {
+		t.Fatalf("Terminals[2].TermProtoAddress()=%q, want CA", got)
+	}
+}
+
+func TestValidateRejectsDuplicatesAndBadValues(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig()
+	cfg.Terminals[1].IP = cfg.Terminals[0].IP
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected duplicate IP validation error")
+	}
+
+	cfg2 := DefaultConfig()
+	cfg2.BackupTime = "25:99"
+	if err := cfg2.Validate(); err == nil {
+		t.Fatal("expected invalid backup time error")
+	}
+}
+
+func TestImportStreamINIStripsPasswords(t *testing.T) {
+	t.Parallel()
+	ini := `
+[GLOBAL]
+HostIPAddress=192.0.2.10
+Blacklist=X;S;Y;
+FTPPassword=supersecret
+
+[TERM_0000]
+IPAddress=192.0.2.101
+GID=0
+DID=0
+Port=30464
+Type=AccessCtrl-9290
+FTPUser=root
+FTPPassword=plaintext_secret
+TemporarilyDisabled=N
+
+[TERM_OLD]
+IPAddress=203.0.113.10
+GID=2
+DID=0
+TemporarilyDisabled=Y
+`
+	p := filepath.Join(t.TempDir(), "stream01.ini")
+	if err := os.WriteFile(p, []byte(ini), 0o600); err != nil {
+		t.Fatalf("write ini: %v", err)
+	}
+	cfg, err := ImportStreamINI(p, "EXAMPLE", "STREAM01")
+	if err != nil {
+		t.Fatalf("ImportStreamINI failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("imported config invalid: %v", err)
+	}
+	if len(cfg.Terminals) != 2 {
+		t.Fatalf("len(Terminals)=%d, want 2", len(cfg.Terminals))
+	}
+	if cfg.HostIP != "192.0.2.10" {
+		t.Fatalf("HostIP=%q, want 192.0.2.10", cfg.HostIP)
+	}
+	if len(cfg.AppPush.Blacklist) != 3 {
+		t.Fatalf("Blacklist=%v, want 3 entries", cfg.AppPush.Blacklist)
+	}
+}

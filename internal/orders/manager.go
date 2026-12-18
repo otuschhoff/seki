@@ -32,21 +32,8 @@ type OrderRequest struct {
 	DID       int // -1 means all terminals in file
 }
 
-// ControlPlane is the Go-native in-process interface between Helper (TCP :3001)
-// and Server (order queue + TermProto engine) via an in-process Go interface.
-type ControlPlane interface {
-	Clients() []string
-	Streams(client string) []string
-	StartStream(ctx context.Context, client, stream string) error
-	SubmitOrder(ctx context.Context, req OrderRequest) (Order, error)
-	ReadOrderStatus(client, stream, orderID string) (Order, bool)
-	ListOrders(client, stream string) []Order
-	DeleteOrderFile(client, stream string) error
-	SendDataRecord(ctx context.Context, client, stream string, gid, did int, record string) error
-	StreamHealth() []TermProto.TerminalHealth
-}
-
-// Manager implements ControlPlane, executing queued orders sequentially against RecordSender.
+// Manager executes queued orders sequentially against RecordSender and serves
+// stream/order control operations in-process via an in-process Go interface.
 type Manager struct {
 	cfg    config.Config
 	store  *Store

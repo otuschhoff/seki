@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.0.2] - 2026-12-18
+
+### Changed
+- **Consumer-side interfaces (`internal/orders`, `internal/helperxml`, `internal/observability`):**
+  - Removed the 9-method provider-side `orders.ControlPlane` interface (which exceeded `interfacebloat: max 5`).
+  - Introduced focused 4-method `helperxml.StreamController` and `helperxml.OrderController` interfaces and renamed `HelperCommand`/`HelperAnswer` to `helperxml.Command`/`helperxml.Answer`.
+  - Decoupled `observability.Server` from concrete `orders.Manager` and `apppush.Client` types using three 1-method interfaces (`HealthSource`, `OrderMetrics`, `PushMetrics`).
+- **Package separation of concerns:**
+  - Split `internal/helperxml` into `protocol.go` (XML codec, `Handler`, command dispatch) and `server.go` (TCP listener and framing).
+  - Split `internal/config` into `config.go` (schema, load, validation), `defaults.go` (`DefaultConfig`), and `stream_ini.go` (`ImportStreamINI`).
+
+### Added
+- **Unit tests:** Added dedicated tests for `internal/config` (`config_test.go`), `internal/helperxml` (`protocol_test.go`), `internal/apppush` (`client_test.go`), and `internal/observability` (`server_test.go`).
+- **Project tooling & documentation:** Added `Makefile` (`vet`, `test`, `fmt`, `lint`, `build-linux`, `build-windows`) and `README.md`.
+
 ## [0.0.1] - 2026-12-18
 
 ### Added

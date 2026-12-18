@@ -3,13 +3,11 @@
 package config
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -81,47 +79,6 @@ func (t TerminalConfig) TermProtoAddress() string {
 // TerminalID returns the 4-digit GID/DID identifier (e.g. "0000", "0100", "0301").
 func (t TerminalConfig) TerminalID() string {
 	return fmt.Sprintf("%02d%02d", t.GID, t.DID)
-}
-
-// DefaultConfig returns a ready-to-use configuration matching the
-// sample TermProto terminals.
-func DefaultConfig() Config {
-	return Config{
-		ClientName:   "EXAMPLE",
-		StreamName:   "STREAM01",
-		HostIP:       "192.0.2.10",
-		UDPListen:    ":30464",
-		HelperListen: "127.0.0.1:3001",
-		MetricsAddr:  "127.0.0.1:9100",
-		DataDir:      "./data",
-		StagingDir:   `C:\Terminaldaten`,
-		ReadOnly:     false,
-		ShutdownMode: "Offline",
-		BackupTime:   "04:00",
-		AppPush: AppPushConfig{
-			Enabled:         true,
-			TargetAddr:      "192.0.2.10:3005",
-			RequireACK:      true,
-			Blacklist:       []string{"X", "S", "s", "O", ">", "Y", "G", "i", "f"},
-			LineSeparator:   "\r\n",
-			SpoolFile:       "stream01.booking",
-			ReconnectDelay:  "5s",
-			ResponseTimeout: "10s",
-		},
-		Timings: TimingConfig{
-			AckTimeout:        "3s",
-			MaxRetries:        3,
-			AliveTimeout:      "60s",
-			ConfigPollTimeout: 500,
-		},
-		Terminals: []TerminalConfig{
-			{Name: "SiteA-AC-0000", IP: "192.0.2.101", Port: 30464, GID: 0, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 8, Model: "AccessCtrl-9290", BPS: 9600, Mode: 120, Type: 3, Flags: 16, Encoding: charset.ISO88591},
-			{Name: "SiteA-AC-0100", IP: "192.0.2.102", Port: 30464, GID: 1, DID: 0, DeviceRangeStart: 0, DeviceRangeEnd: 16, Model: "AccessCtrl-AC3", BPS: 9600, Mode: 120, Type: 3, Flags: 16, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0301", IP: "198.51.100.11", Port: 30464, GID: 3, DID: 1, DeviceRangeStart: 1, DeviceRangeEnd: 1, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0302", IP: "198.51.100.12", Port: 30464, GID: 3, DID: 2, DeviceRangeStart: 2, DeviceRangeEnd: 2, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
-			{Name: "SiteB-Term-0303", IP: "198.51.100.13", Port: 30464, GID: 3, DID: 3, DeviceRangeStart: 3, DeviceRangeEnd: 3, Model: "TermProto Terminal Type-B", BPS: 9600, Mode: 120, Type: 0, Flags: 0, Encoding: charset.ISO88591},
-		},
-	}
 }
 
 // Load reads and validates a JSON configuration file.
@@ -261,83 +218,4 @@ func (c Config) ReconnectDelayDuration() (time.Duration, error) {
 // ResponseTimeoutDuration parses app_push.response_timeout.
 func (c Config) ResponseTimeoutDuration() (time.Duration, error) {
 	return time.ParseDuration(c.AppPush.ResponseTimeout)
-}
-
-// ImportStreamINI parses a stream*.ini stream configuration file (ignoring any FTPPassword fields)
-// and produces a clean Config struct.
-func ImportStreamINI(path, clientName, streamName string) (Config, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("open ini %q: %w", path, err)
-	}
-	defer f.Close()
-
-	cfg := DefaultConfig()
-	cfg.ClientName = clientName
-	cfg.StreamName = streamName
-	cfg.Terminals = nil
-
-	sections := make(map[string]map[string]string)
-	curSec := ""
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			curSec = strings.TrimSpace(line[1 : len(line)-1])
-			if sections[curSec] == nil {
-				sections[curSec] = make(map[string]string)
-			}
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok && curSec != "" {
-			key := strings.TrimSpace(k)
-			if strings.Contains(strings.ToLower(key), "password") {
-				continue // never import plaintext FTP passwords
-			}
-			sections[curSec][key] = strings.TrimSpace(v)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return Config{}, fmt.Errorf("scan ini %q: %w", path, err)
-	}
-
-	for sec, kv := range sections {
-		if hip := kv["HostIPAddress"]; hip != "" {
-			cfg.HostIP = hip
-		}
-		if bl := kv["Blacklist"]; bl != "" {
-			var list []string
-			for _, tok := range strings.Split(bl, ";") {
-				if tok = strings.TrimSpace(tok); tok != "" {
-					list = append(list, tok)
-				}
-			}
-			cfg.AppPush.Blacklist = list
-		}
-		if ip := kv["IPAddress"]; ip != "" && kv["GID"] != "" {
-			gid, _ := strconv.Atoi(kv["GID"])
-			did, _ := strconv.Atoi(kv["DID"])
-			port, _ := strconv.Atoi(kv["Port"])
-			if port == 0 {
-				port = 30464
-			}
-			cfg.Terminals = append(cfg.Terminals, TerminalConfig{
-				Name:             sec,
-				IP:               ip,
-				Port:             port,
-				GID:              gid,
-				DID:              did,
-				DeviceRangeStart: did,
-				DeviceRangeEnd:   did,
-				Model:            kv["Type"],
-				Encoding:         charset.ISO88591,
-				Disabled:         strings.EqualFold(kv["TemporarilyDisabled"], "Y"),
-			})
-		}
-	}
-	cfg.applyDefaults()
-	return cfg, nil
 }

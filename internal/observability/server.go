@@ -13,29 +13,43 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otuschhoff/seki/internal/apppush"
-	"github.com/otuschhoff/seki/internal/orders"
+	"github.com/otuschhoff/seki/internal/TermProto"
 )
+
+// HealthSource supplies per-terminal runtime health snapshots.
+type HealthSource interface {
+	StreamHealth() []TermProto.TerminalHealth
+}
+
+// OrderMetrics supplies order queue counters.
+type OrderMetrics interface {
+	Metrics() (total, failed uint64)
+}
+
+// PushMetrics supplies live booking push counters.
+type PushMetrics interface {
+	Metrics() (spooled, pushed, filtered, pushErrors uint64)
+}
 
 // Server serves /metrics and /healthz on a dedicated management address.
 type Server struct {
 	addr   string
-	cp     orders.ControlPlane
-	mgr    *orders.Manager
-	push   *apppush.Client
+	health HealthSource
+	orders OrderMetrics
+	push   PushMetrics
 	logger *slog.Logger
 	srv    *http.Server
 }
 
-// NewServer creates an observability HTTP server.
-func NewServer(addr string, cp orders.ControlPlane, mgr *orders.Manager, push *apppush.Client, logger *slog.Logger) *Server {
+// NewServer creates an observability HTTP server backed by minimal metric interfaces.
+func NewServer(addr string, health HealthSource, ord OrderMetrics, push PushMetrics, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Server{
 		addr:   addr,
-		cp:     cp,
-		mgr:    mgr,
+		health: health,
+		orders: ord,
 		push:   push,
 		logger: logger.With("component", "observability"),
 	}
@@ -76,7 +90,10 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	health := s.cp.StreamHealth()
+	var health []TermProto.TerminalHealth
+	if s.health != nil {
+		health = s.health.StreamHealth()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":    "ok",
@@ -89,19 +106,21 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	var b strings.Builder
 	b.WriteString("# HELP seki_terminal_online 1 if terminal seen within alive_timeout\n")
 	b.WriteString("# TYPE seki_terminal_online gauge\n")
-	for _, h := range s.cp.StreamHealth() {
-		v := 0
-		if h.Online {
-			v = 1
+	if s.health != nil {
+		for _, h := range s.health.StreamHealth() {
+			v := 0
+			if h.Online {
+				v = 1
+			}
+			fmt.Fprintf(&b, "seki_terminal_online{terminal=%q,tid=%q,ip=%q} %d\n", h.Name, h.TerminalID, h.IP, v)
+			fmt.Fprintf(&b, "seki_terminal_packets_in_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsIn)
+			fmt.Fprintf(&b, "seki_terminal_packets_out_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsOut)
+			fmt.Fprintf(&b, "seki_terminal_retransmits_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.Retransmits)
+			fmt.Fprintf(&b, "seki_terminal_bookings_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.BookingsTotal)
 		}
-		fmt.Fprintf(&b, "seki_terminal_online{terminal=%q,tid=%q,ip=%q} %d\n", h.Name, h.TerminalID, h.IP, v)
-		fmt.Fprintf(&b, "seki_terminal_packets_in_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsIn)
-		fmt.Fprintf(&b, "seki_terminal_packets_out_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsOut)
-		fmt.Fprintf(&b, "seki_terminal_retransmits_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.Retransmits)
-		fmt.Fprintf(&b, "seki_terminal_bookings_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.BookingsTotal)
 	}
-	if s.mgr != nil {
-		tot, failed := s.mgr.Metrics()
+	if s.orders != nil {
+		tot, failed := s.orders.Metrics()
 		fmt.Fprintf(&b, "seki_orders_total %d\n", tot)
 		fmt.Fprintf(&b, "seki_orders_failed_total %d\n", failed)
 	}
