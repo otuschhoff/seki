@@ -3,6 +3,14 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.1] - 2026-12-18
+
+### Added
+- **Multi-module build & test coverage (`Makefile`, `adapters/timeaccess`):** Extended `make vet`, `make test`, `make build-linux`, and `make build-windows` to cover both `seki` and `adapters/timeaccess` (`TimeAccess-seki`), added `adapters/timeaccess/cmd/TimeAccess-seki/cli_test.go`, and added `deploy/systemd/TimeAccess-seki.service`.
+
+### Changed
+- **Adapter transport split & workspace hygiene (`adapters/timeaccess`, `.gitignore`):** Split `adapters/timeaccess/transport.go` into `transport.go`, `transport_inmem.go` (forwarding `Subcommand`), and `transport_network.go`, synced `TimeAccess-seki` default version with `seki`, and untracked/gitignored local `go.work` and `go.work.sum`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

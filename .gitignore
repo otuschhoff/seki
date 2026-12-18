@@ -1,6 +1,8 @@
 bin/
 data/
 captures/
+go.work
+go.work.sum
 *.pcap
 *.pcapng
 *.exe

@@ -1,0 +1,47 @@
+[Unit]
+Description=TimeAccess-seki — TimeAccess TimeAccess <-> TermProto terminal gateway Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+User=seki
+Group=seki
+
+ConfigurationDirectory=seki
+ConfigurationDirectoryMode=0750
+StateDirectory=seki
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/seki
+
+ExecStartPre=/usr/local/bin/TimeAccess-seki validate-config --config /etc/seki/TimeAccess-seki.json
+ExecStart=/usr/local/bin/TimeAccess-seki run --config /etc/seki/TimeAccess-seki.json --log-format json --log-level info
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=25s
+KillSignal=SIGTERM
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=TimeAccess-seki
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
