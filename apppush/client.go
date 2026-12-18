@@ -1,6 +1,8 @@
 // Package apppush implements the outbound TCP (:3005) live booking push client
-// to TimeAccess LegacyBridge, with blacklist filtering, crash-safe local spooling,
-// and <ACK> acknowledgement handling.
+// to TimeAccess LegacyBridge over the TCP :3005 booking stream protocol,
+// with index-3 TermProto blacklist filtering, crash-safe local spooling, UTF-16BE
+// framing, "<-c <Client> -s <Stream>>" connect handshake, 16-byte "<ACK>\r\n\0"
+// acknowledgement handling, and "<-e>" disconnect framing.
 package apppush
 
 import (
@@ -30,7 +32,7 @@ const (
 	dialTimeout         = 5 * time.Second
 	closeFrameTimeout   = 500 * time.Millisecond
 	ackPrefix           = "<ACK>"
-	disconnectFrame     = "<-e"
+	disconnectFrame     = "<-e>" // standard TCP :3005 session-end frame
 	maxACKBytes         = 1024
 	maxLeadingNULs      = 4
 	spoolTimestampFmt   = "2006-01-02 15:04:05"
@@ -45,6 +47,7 @@ type Client struct {
 	cfg            config.AppPushConfig
 	utf16be        bool
 	lineSep        string
+	connectFrame   string // "<-c <ClientName> -s <StreamName>>" when ClientName & StreamName are set
 	spoolPath      string
 	offsetPath     string
 	spoolFile      *os.File
@@ -110,10 +113,15 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 	if lineSep == "" {
 		lineSep = "\r\n"
 	}
+	connectFrame := ""
+	if cn, sn := strings.TrimSpace(cfg.ClientName), strings.TrimSpace(cfg.StreamName); cn != "" && sn != "" {
+		connectFrame = fmt.Sprintf("<-c %s -s %s>", cn, sn)
+	}
 	return &Client{
 		cfg:            cfg,
 		utf16be:        !strings.EqualFold(strings.TrimSpace(cfg.WireEncoding), config.WireEncodingASCII),
 		lineSep:        lineSep,
+		connectFrame:   connectFrame,
 		spoolPath:      spoolPath,
 		offsetPath:     offsetPath,
 		spoolFile:      spoolFile,
@@ -169,15 +177,22 @@ func (c *Client) Metrics() (spooled, pushed, filtered, pushErrors uint64) {
 	return c.spooledTotal.Load(), c.pushedTotal.Load(), c.filteredTotal.Load(), c.pushErrorTotal.Load()
 }
 
-// IsBlacklisted returns true if record's TermProto record-type character (index 3
-// after the 2-byte terminal address + space, or index 2 if no space) is blacklisted.
+// IsBlacklisted reports whether record should be excluded from the booking spool
+// and LegacyBridge TCP :3005 stream, per the TCP :3005 booking stream format:
+// inbound TermProto DataEight records always carry a 2-byte terminal address ([0..1]),
+// a 1-byte status/separator character ([2], e.g. '0' in "AN0A01..." / "@@0SV1..." or ' '),
+// and the 1-byte TermProto record-type identifier at index 3 (record.substring(3, 4)).
+// Terminal clock-sync requests ("<addr>0U8") are also excluded.
 func (c *Client) IsBlacklisted(record string) bool {
 	if len(record) < 3 {
 		return false
 	}
-	idx := 2
-	if record[2] == ' ' && len(record) >= 4 {
-		idx = 3
+	if len(record) >= 5 && strings.TrimSpace(record[3:]) == TermProto.TimeRequestSuffix {
+		return true
+	}
+	idx := 3
+	if len(record) == 3 {
+		idx = 2
 	}
 	_, blocked := c.blacklist[record[idx:idx+1]]
 	return blocked
@@ -264,6 +279,19 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 				continue
 			}
 			reader = bufio.NewReader(conn)
+			if c.connectFrame != "" {
+				if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
+					c.pushErrorTotal.Add(1)
+					c.logger.Warn("LegacyBridge connect handshake failed; reconnecting", "target", c.cfg.TargetAddr, "err", err)
+					_ = conn.Close()
+					conn = nil
+					reader = nil
+					if !sleepCtx(ctx, c.reconnectDelay) {
+						return nil, nil, false
+					}
+					continue
+				}
+			}
 			c.logger.Info("connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 		}
 
@@ -295,8 +323,8 @@ func (c *Client) encodeFrame(payload string) []byte {
 	return c.pushBuf
 }
 
-// closeConnGracefully sends LegacyBridge's "<-e" session-end frame before closing
-// the TCP socket so legacy-booking-client exits cleanly without logging a socket error.
+// closeConnGracefully sends the legacy protocol's "<-e>" session-end frame before closing
+// the TCP socket so LegacyBridge legacy-booking-client exits cleanly without logging a socket error.
 func (c *Client) closeConnGracefully(conn net.Conn) {
 	if conn == nil {
 		return

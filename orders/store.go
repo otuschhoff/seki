@@ -31,8 +31,10 @@ type Order struct {
 	ID           string    `json:"id"`
 	Client       string    `json:"client"`
 	Stream       string    `json:"stream"`
-	OrderType    string    `json:"order_type"` // MasterRecordDownload, ParameterDownload, ParameterBackup, etc.
+	OrderType    string    `json:"order_type"`           // MasterRecordDownload, ParameterDownload, DaylightSavingTime, etc.
+	Subcommand   string    `json:"subcommand,omitempty"` // e.g. "SystemSeconds", "T0", "T1", "T2"
 	File         string    `json:"file"`
+	Data         []byte    `json:"-"` // optional in-memory payload; never serialized to orders.json
 	GID          int       `json:"gid"`
 	DID          int       `json:"did"`
 	State        State     `json:"state"`
@@ -51,9 +53,9 @@ type Store struct {
 	orders map[string]Order
 }
 
-// NewStore opens or creates an order storefsutil.DirPermath.
+// NewStore opens or creates an atomic JSON order store at path.
 func NewStore(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), fsutil.DirPerm); err != nil {
 		return nil, fmt.Errorf("create store dir: %w", err)
 	}
 	s := &Store{

@@ -163,6 +163,12 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		return nil, errors.New("seki: WithObservability(true) requires non-empty config.MetricsAddr")
 	}
 
+	if cfg.AppPush.ClientName == "" {
+		cfg.AppPush.ClientName = cfg.ClientName
+	}
+	if cfg.AppPush.StreamName == "" {
+		cfg.AppPush.StreamName = cfg.StreamName
+	}
 	pushClient, err := apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
 	if err != nil {
 		return nil, err

@@ -22,10 +22,13 @@ const (
 	MaxTermProtoID     = 63
 	BackupTimeLayout = "15:04"
 
-	DefaultUDPPort       = 30464
-	DefaultBPS           = 9600
-	DefaultPollTimeoutMS = 500
-	ShutdownModeOffline  = "Offline"
+	DefaultUDPPort         = 30464
+	DefaultBPS             = 9600
+	DefaultPollTimeoutMS   = 500
+	DefaultTimezone        = "Europe/Berlin"
+	ShutdownModeOnline     = "Online"
+	ShutdownModeOffline    = "Offline"
+	ShutdownModeAutonomous = "Autonomous"
 
 	ModeDataBits7  = 8
 	ModeDataBits8  = 12
@@ -87,17 +90,29 @@ type Config struct {
 	ClientName   string           `json:"client_name"`
 	StreamName   string           `json:"stream_name"`
 	HostIP       string           `json:"host_ip"`
+	Timezone     string           `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
 	UDPListen    string           `json:"udp_listen"`
 	HelperListen string           `json:"helper_listen"`
 	MetricsAddr  string           `json:"metrics_addr"`
 	DataDir      string           `json:"data_dir"`
 	StagingDir   string           `json:"staging_dir"`
 	ReadOnly     bool             `json:"read_only_terminals"`
-	ShutdownMode string           `json:"shutdown_operating_mode"` // "Offline" or ""
-	BackupTime   string           `json:"nightly_backup_time"`     // "HH:MM" in local time, e.g. "04:00"
+	ShutdownMode string           `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
+	BackupTime   string           `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
 	AppPush      AppPushConfig    `json:"app_push"`
 	Timings      TimingConfig     `json:"timings"`
 	Terminals    []TerminalConfig `json:"terminals"`
+}
+
+// Location returns the configured *time.Location for terminal clock/DST commands,
+// falling back to time.Local when Timezone is empty or invalid.
+func (c Config) Location() *time.Location {
+	if tz := strings.TrimSpace(c.Timezone); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return time.Local
 }
 
 // Wire encoding constants for AppPushConfig.WireEncoding.
@@ -112,6 +127,8 @@ const (
 type AppPushConfig struct {
 	Enabled         bool     `json:"enabled"`
 	TargetAddr      string   `json:"target_addr"`
+	ClientName      string   `json:"client_name,omitempty"` // sent in "<-c <Client> -s <Stream>>" connect handshake when non-empty
+	StreamName      string   `json:"stream_name,omitempty"` // sent in "<-c <Client> -s <Stream>>" connect handshake when non-empty
 	RequireACK      bool     `json:"require_ack"`
 	WireEncoding    string   `json:"wire_encoding"` // "utf16be" (default, LegacyBridge) or "ascii"
 	Blacklist       []string `json:"blacklist"`
@@ -139,12 +156,30 @@ type TerminalConfig struct {
 	DeviceRangeStart int              `json:"device_range_start"`
 	DeviceRangeEnd   int              `json:"device_range_end"`
 	Model            string           `json:"model"`
+	ProgramNumber    string           `json:"program_number,omitempty"` // e.g. "660-00-X-001", "666-00-X-001", "751-00-X-001"
+	DSTExtended      *bool            `json:"dst_extended,omitempty"`   // nil = auto from ProgramNumber/Model ([660]=false, [666]/[751]=true)
 	BPS              int              `json:"bps"`
 	Mode             int              `json:"mode"`  // ConfigData mode bitmask (default Mode7E1 = 120)
 	Type             int              `json:"type"`  // ConfigData interface type (0=RS232, 1=RS485-4W, 3=RS485-2W)
 	Flags            int              `json:"flags"` // ConfigData flags bitmask
 	Encoding         charset.Encoding `json:"encoding"`
 	Disabled         bool             `json:"disabled"`
+}
+
+// IsDSTExtended reports whether this terminal expects the 23-byte extended DST
+// parameter record ("<addr> >3E01MMDD00HHMM±HHMM") rather than the 14-byte legacy
+// AccessCtrl-9290 record ("<addr> >3E01MMDD00"), matching terminals.ini DSTExtendedEnabled.
+func (t TerminalConfig) IsDSTExtended() bool {
+	if t.DSTExtended != nil {
+		return *t.DSTExtended
+	}
+	if strings.HasPrefix(strings.TrimSpace(t.ProgramNumber), "660") {
+		return false
+	}
+	if strings.Contains(strings.ToLower(t.Model), "AccessCtrl-9290") {
+		return false
+	}
+	return true
 }
 
 // TermProtoAddress returns the 2-byte TermProto ASCII terminal address prefix
@@ -259,6 +294,16 @@ func (c Config) Validate() error {
 	case "", WireEncodingUTF16BE, WireEncodingASCII:
 	default:
 		return fmt.Errorf("invalid app_push.wire_encoding %q (want %q or %q)", c.AppPush.WireEncoding, WireEncodingUTF16BE, WireEncodingASCII)
+	}
+	if tz := strings.TrimSpace(c.Timezone); tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("invalid timezone %q: %w", c.Timezone, err)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.ShutdownMode)) {
+	case "", "offline", "online", "autonomous":
+	default:
+		return fmt.Errorf("invalid shutdown_operating_mode %q (want Offline, Online, Autonomous, or empty)", c.ShutdownMode)
 	}
 	if c.Timings.AckTimeout <= 0 {
 		return errors.New("timings.ack_timeout must be > 0")

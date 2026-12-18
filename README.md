@@ -2,6 +2,8 @@
 
 Pure-Go (`CGO_ENABLED=0`) service and library for managing door access-control and time-attendance terminals over a TermProto-compatible UDP DataBlock protocol (`UDP 30464`), with interoperability adapters for adjacent services such as TimeAccess (`TCP :3001` XML + `TCP :3005` booking push).
 
+See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :30464` TermProto-compatible DataBlocks & commands, `TCP :3001` Helper XML, `TCP :3005` UTF-16BE booking push, and staging/audit file encodings).
+
 ## Architecture (Library + Thin CLI)
 
 - Runs Helper XML and terminal management in a single static process wired via small consumer-side Go interfaces.

@@ -3,6 +3,24 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- **Wire protocol specification (`PROTOCOL.md`):** Documented TermProto 2-byte addressing, all `UDP :30464` binary `DataBlock` layouts and ASCII commands, `TCP :3001` UTF-16BE Helper XML requests/responses, `TCP :3005` UTF-16BE handshake/booking/ACK framing, and staging/audit file encodings; expanded package and function doc comments across the library.
+- **Full Daylight Saving Time & operating-mode support (`TermProto/dst.go`, `orders`, `config`):**
+  - Implemented `TermProto.NextDSTTransition` and `TermProto.FormatDSTRecord` supporting both 14-char legacy (`[660]` `AccessCtrl-9290`) and 23-char extended (`[666]`/`[751]` `AccessCtrl-AC3`/`HR1`) `>3E01` DST records, executed as the 3-step `T8` → `>3E01...` → `>9` sequence.
+  - Added `Config.Timezone` (default `"Europe/Berlin"`), `TerminalConfig.ProgramNumber` / `DSTExtended`, `OperatingModeWrite` (`Online`/`T0`, `Offline`/`T1`, `Autonomous`/`T2`), and `OrderRequest.Data` for in-memory staging payloads.
+- **TimeAccess adapter module (`adapters/timeaccess`, `go.work`):** Added composable TimeAccess `TimeAccess` bridge supporting both embedded in-memory (`InMemoryTransport`) and standalone TCP/file (`NetworkTransport`) modes.
+
+### Fixed
+- **TermProto wire & staging protocol parity (`apppush`, `TermProto`, `orders`, `config`):**
+  - Fixed inbound `DataEight` blacklist filtering in `apppush.IsBlacklisted` to inspect index `3` (`record.substring(3, 4)`), properly filtering real hardware status frames (`@@0SV1...`, `@@0>9`, `@@0U8`) while forwarding bookings (`AN0A01...`, `CC0B11...`).
+  - Added `<-c <Client> -s <Stream>>` TCP `:3005` connect handshake (awaiting `<ACK>`) and corrected graceful disconnect frame to `<-e>`.
+  - Fixed graceful shutdown operating-mode command from `" >0"` to `" T1"` (`Offline`) and sent it across all configured RS-485 sub-terminals as well as master controllers.
+  - Added automatic `U8` → `U1YYMMDDHHMMSS` terminal clock-request handling inside `TermProto.terminalActor` (without forwarding `U8` as a booking) and dynamic `observedProgram` capture from `SV` status replies.
+  - Appended `<subAddr> Y9` master-record commits to RS-485 sub-terminals during stream-wide `MasterRecordDownload`, and continued sending remaining batch records (including trailing `>9` commits) after a mid-batch `0x0004` NACK while still marking the order `FinishedError`.
+  - Updated `config.ImportStreamINI` to preserve `ProgramNumber`, `SubterminalsRange`, and `DIN66003` while skipping `BaseTerminal` sub-terminal duplicate sections.
+
 ## [0.2.2] - 2026-12-18
 
 ### Fixed

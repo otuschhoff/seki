@@ -294,6 +294,9 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 		if cmd.Order.Command != "" {
 			req.OrderType = cmd.Order.Command
 		}
+		if cmd.Order.Subcommand != "" {
+			req.Subcommand = cmd.Order.Subcommand
+		}
 		if cmd.Order.File != "" {
 			req.File = cmd.Order.File
 		}
@@ -331,6 +334,10 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 		case "type", "ordertype", "order", "command":
 			if req.OrderType == "" {
 				req.OrderType = strings.TrimSpace(v)
+			}
+		case "subcommand":
+			if req.Subcommand == "" {
+				req.Subcommand = strings.TrimSpace(v)
 			}
 		case "gid":
 			if iv, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +67,7 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		byAddr: make(map[string]*terminalActor),
 	}
 
+	loc := cfg.Location()
 	for _, tc := range cfg.Terminals {
 		if tc.Disabled {
 			continue
@@ -74,10 +76,26 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		if err != nil {
 			return nil, fmt.Errorf("terminal %s invalid IP %q: %w", tc.Name, tc.IP, err)
 		}
+		addrSet := map[string]struct{}{tc.TermProtoAddress(): {}}
+		if tc.DeviceRangeEnd >= tc.DeviceRangeStart {
+			for did := tc.DeviceRangeStart; did <= tc.DeviceRangeEnd; did++ {
+				if subAddr, err := FormatAddress(tc.GID, did); err == nil {
+					addrSet[subAddr] = struct{}{}
+				}
+			}
+		}
+		ctrlAddrs := make([]string, 0, len(addrSet))
+		for a := range addrSet {
+			ctrlAddrs = append(ctrlAddrs, a)
+		}
+		sort.Strings(ctrlAddrs)
+
 		actor := newTerminalActor(
 			tc,
+			ctrlAddrs,
 			ip,
 			srvIP,
+			loc,
 			uint32(cfg.Timings.ConfigPollTimeout),
 			ackTO,
 			cfg.Timings.MaxRetries,
@@ -88,14 +106,9 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 			e.logger,
 		)
 		e.byIP[ip] = actor
-		e.byAddr[tc.TermProtoAddress()] = actor
-		if tc.DeviceRangeEnd >= tc.DeviceRangeStart {
-			for did := tc.DeviceRangeStart; did <= tc.DeviceRangeEnd; did++ {
-				if subAddr, err := FormatAddress(tc.GID, did); err == nil {
-					if _, exists := e.byAddr[subAddr]; !exists {
-						e.byAddr[subAddr] = actor
-					}
-				}
+		for _, subAddr := range ctrlAddrs {
+			if _, exists := e.byAddr[subAddr]; !exists {
+				e.byAddr[subAddr] = actor
 			}
 		}
 		e.actors = append(e.actors, actor)
@@ -147,14 +160,30 @@ func (e *Engine) LocalAddr() net.Addr {
 	return e.conn.LocalAddr()
 }
 
-// Stop gracefully switches terminals to Offline mode in parallel (if configured) and closes the socket.
+// OperatingModeCommand maps a Seki operating mode name ("Online"/"T0",
+// "Offline"/"T1", "Autonomous"/"T2") to its TermProto wire suffix.
+func OperatingModeCommand(mode string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "online", "t0":
+		return OnlineModeCommand, true
+	case "offline", "t1":
+		return OfflineModeCommand, true
+	case "autonomous", "t2":
+		return AutonomousModeCommand, true
+	default:
+		return "", false
+	}
+}
+
+// Stop gracefully switches all configured terminals (and sub-terminals) to the
+// configured ShutdownMode in parallel per physical controller, then closes the UDP socket.
 // Calling Stop multiple times is safe and idempotent.
 func (e *Engine) Stop(ctx context.Context) error {
 	if !e.stopped.CompareAndSwap(false, true) {
 		return nil
 	}
-	if e.cfg.ShutdownMode == config.ShutdownModeOffline && !e.cfg.ReadOnly && e.conn != nil {
-		e.logger.Info("sending Offline operating mode to terminals before shutdown", "count", len(e.actors))
+	if modeCmd, ok := OperatingModeCommand(e.cfg.ShutdownMode); ok && !e.cfg.ReadOnly && e.conn != nil {
+		e.logger.Info("sending shutdown operating mode to terminals", "mode", e.cfg.ShutdownMode, "cmd", strings.TrimSpace(modeCmd), "controllers", len(e.actors))
 		var offWG sync.WaitGroup
 		for _, actor := range e.actors {
 			a := actor
@@ -163,14 +192,20 @@ func (e *Engine) Stop(ctx context.Context) error {
 				defer offWG.Done()
 				defer func() {
 					if r := recover(); r != nil {
-						e.logger.Error("panic recovered during offline shutdown", "terminal", a.cfg.Name, "panic", r, "stack", string(debug.Stack()))
+						e.logger.Error("panic recovered during operating-mode shutdown", "terminal", a.cfg.Name, "panic", r, "stack", string(debug.Stack()))
 					}
 				}()
-				devCtx, devCancel := context.WithTimeout(ctx, offlineShutdownPerDev)
-				defer devCancel()
-				cmd := a.cfg.TermProtoAddress() + OfflineModeCommand
-				if _, _, err := a.SendRecord(devCtx, cmd); err != nil {
-					e.logger.Warn("failed to switch terminal offline on shutdown", "terminal", a.cfg.Name, "err", err)
+				for _, addr := range a.addrs {
+					if ctx.Err() != nil {
+						return
+					}
+					devCtx, devCancel := context.WithTimeout(ctx, offlineShutdownPerDev)
+					_, _, err := a.SendRecord(devCtx, addr+modeCmd)
+					devCancel()
+					if err != nil {
+						e.logger.Warn("failed to switch terminal operating mode on shutdown", "terminal", a.cfg.Name, "addr", addr, "err", err)
+						return
+					}
 				}
 			}()
 		}
@@ -232,6 +267,15 @@ func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 	default:
 		e.logger.Warn("terminal inbound queue full, dropping packet", "terminal", actor.cfg.Name, "seq", pkt.Seq)
 	}
+}
+
+// IsDSTExtended reports whether TermProtoAddr expects the 23-byte extended DST
+// parameter record ("<addr> >3E01MMDD00HHMM±HHMM") rather than the 14-byte legacy format.
+func (e *Engine) IsDSTExtended(TermProtoAddr string) bool {
+	if actor, ok := e.byAddr[TermProtoAddr]; ok {
+		return actor.isDSTExtended()
+	}
+	return true
 }
 
 // ControllerKey returns the physical controller IP owning TermProtoAddr, allowing

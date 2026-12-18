@@ -15,6 +15,9 @@ import (
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
+// appendSpool durably appends "<YYYY-MM-DD HH:MM:SS>\t<record>\n" to spoolFile
+// and fsyncs before returning, ensuring crash-safe at-least-once delivery prior
+// to sending DataEightAck back to the physical terminal.
 func (c *Client) appendSpool(ev TermProto.BookingEvent) error {
 	if c.spoolPath == "" {
 		return nil
@@ -35,6 +38,7 @@ func (c *Client) appendSpool(ev TermProto.BookingEvent) error {
 	return c.spoolFile.Sync()
 }
 
+// loadOffset reads the last ACKed byte offset from <spool>.offset, returning 0 if missing or invalid.
 func (c *Client) loadOffset() int64 {
 	raw, err := os.ReadFile(c.offsetPath)
 	if err != nil {
@@ -47,6 +51,7 @@ func (c *Client) loadOffset() int64 {
 	return v
 }
 
+// saveOffset atomically persists the current byte offset cursor to <spool>.offset.
 func (c *Client) saveOffset(off int64) {
 	if c.offsetPath == "" || off < 0 {
 		return

@@ -1,0 +1,136 @@
+package TimeAccess
+
+import (
+	"context"
+	"sync"
+)
+
+// BadgeQueueItem represents one row in dbo.AUSWEISWARTESCHLANGE.
+type BadgeQueueItem struct {
+	CompanyID  int
+	EmployeeNo int
+}
+
+// Store abstracts all SQL Server operations against TimeAccess so the
+// bridge can run against live SQL Server (MSSQLStore) or in-memory (MemoryStore) for tests.
+type Store interface {
+	LoadActiveTerminals(ctx context.Context) ([]Terminal, error)
+	LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error)
+	LoadAccessRules(ctx context.Context) ([]AccessRule, error)
+	PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error)
+	PollAndClearFlag(ctx context.Context, flnr int) (bool, error)
+	InsertBooking(ctx context.Context, b ParsedBooking) error
+	WriteEvent(ctx context.Context, level int, msg string) error
+	Close() error
+}
+
+// MemoryStore is a thread-safe in-memory Store implementation for unit/integration tests.
+type MemoryStore struct {
+	mu          sync.Mutex
+	Terminals   []Terminal
+	Employees   []Employee
+	AccessRules []AccessRule
+	BadgeQueue  []BadgeQueueItem
+	Flags       map[int]bool
+	Bookings    []ParsedBooking
+	Events      []string
+	InsertErr   error // optional injected error to test fallback spooling
+}
+
+// NewMemoryStore initializes an empty MemoryStore.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		Flags: make(map[int]bool),
+	}
+}
+
+func (m *MemoryStore) LoadActiveTerminals(_ context.Context) ([]Terminal, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Terminal, 0, len(m.Terminals))
+	for _, t := range m.Terminals {
+		if t.Active {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) LoadActiveEmployees(_ context.Context, filter []BadgeQueueItem) ([]Employee, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(filter) == 0 {
+		out := make([]Employee, len(m.Employees))
+		copy(out, m.Employees)
+		return out, nil
+	}
+	want := make(map[BadgeQueueItem]struct{}, len(filter))
+	for _, f := range filter {
+		want[f] = struct{}{}
+	}
+	var out []Employee
+	for _, e := range m.Employees {
+		if _, ok := want[BadgeQueueItem{CompanyID: e.CompanyID, EmployeeNo: e.EmployeeNo}]; ok {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) LoadAccessRules(_ context.Context) ([]AccessRule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]AccessRule, len(m.AccessRules))
+	copy(out, m.AccessRules)
+	return out, nil
+}
+
+func (m *MemoryStore) PopBadgeQueue(_ context.Context) ([]BadgeQueueItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.BadgeQueue) == 0 {
+		return nil, nil
+	}
+	out := make([]BadgeQueueItem, len(m.BadgeQueue))
+	copy(out, m.BadgeQueue)
+	m.BadgeQueue = nil
+	return out, nil
+}
+
+func (m *MemoryStore) PollAndClearFlag(_ context.Context, flnr int) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.Flags[flnr] {
+		return false, nil
+	}
+	m.Flags[flnr] = false
+	return true, nil
+}
+
+func (m *MemoryStore) InsertBooking(_ context.Context, b ParsedBooking) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.InsertErr != nil {
+		return m.InsertErr
+	}
+	m.Bookings = append(m.Bookings, b)
+	return nil
+}
+
+func (m *MemoryStore) WriteEvent(_ context.Context, _ int, msg string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Events = append(m.Events, msg)
+	return nil
+}
+
+func (m *MemoryStore) Close() error { return nil }
+
+// RecordedBookings returns a snapshot of all inserted bookings.
+func (m *MemoryStore) RecordedBookings() []ParsedBooking {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ParsedBooking, len(m.Bookings))
+	copy(out, m.Bookings)
+	return out
+}

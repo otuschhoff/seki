@@ -54,15 +54,29 @@ func TestBlacklistAndDurableSpool(t *testing.T) {
 	defer c.Stop()
 
 	ctx := context.Background()
-	if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ X00000"}); err != nil {
-		t.Fatalf("HandleBooking blacklisted: %v", err)
+	// Real hardware non-booking DataEight frames carry '0' at index 2 and record type at index 3.
+	for _, nonBooking := range []string{
+		"@@ X00000",
+		"@@0SV12612181720660-00-X-001",
+		"@@0>9",
+		"@@0U8",
+	} {
+		if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: nonBooking}); err != nil {
+			t.Fatalf("HandleBooking(%q): %v", nonBooking, err)
+		}
 	}
-	if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ B0000113"}); err != nil {
-		t.Fatalf("HandleBooking valid: %v", err)
+	// Real hardware door/time bookings ("AN0A01...", "CC0B11...") carry 'A'/'B' at index 3.
+	for _, booking := range []string{
+		"AN0A01261218083000200100113",
+		"CC0B11261218083100200100113",
+	} {
+		if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: booking}); err != nil {
+			t.Fatalf("HandleBooking(%q): %v", booking, err)
+		}
 	}
 
 	spooled, pushed, filtered, errs := c.Metrics()
-	if spooled != 1 || pushed != 0 || filtered != 1 || errs != 0 {
+	if spooled != 2 || pushed != 0 || filtered != 4 || errs != 0 {
 		t.Fatalf("unexpected metrics: spooled=%d pushed=%d filtered=%d errs=%d", spooled, pushed, filtered, errs)
 	}
 
@@ -70,7 +84,7 @@ func TestBlacklistAndDurableSpool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read spool: %v", err)
 	}
-	if !strings.Contains(string(raw), "@@ B0000113") || strings.Contains(string(raw), "@@ X00000") {
+	if !strings.Contains(string(raw), "AN0A01") || !strings.Contains(string(raw), "CC0B11") || strings.Contains(string(raw), "0SV1") {
 		t.Fatalf("unexpected spool contents: %q", string(raw))
 	}
 }
@@ -120,6 +134,8 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 	c, err := NewClient(config.AppPushConfig{
 		Enabled:         true,
 		TargetAddr:      ln.Addr().String(),
+		ClientName:      "EXAMPLE",
+		StreamName:      "STREAM01",
 		RequireACK:      true,
 		LineSeparator:   "\r\n",
 		SpoolFile:       "replay.booking",
@@ -135,14 +151,14 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 	c.Start(ctx)
 	defer c.Stop()
 
-	for _, want := range []string{"@@ B0000111", "@@ B0000222"} {
+	for _, want := range []string{"<-c EXAMPLE -s STREAM01>", "@@ B0000111", "@@ B0000222"} {
 		select {
 		case got := <-gotCh:
 			if got != want {
 				t.Fatalf("replayed=%q, want %q", got, want)
 			}
 		case <-ctx.Done():
-			t.Fatalf("timed out waiting for replayed booking %q", want)
+			t.Fatalf("timed out waiting for frame %q", want)
 		}
 	}
 

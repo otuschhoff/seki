@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ func (m *Manager) executeOrder(ctx context.Context, id string) {
 	m.store.PutMemoryOnly(o)
 
 	err := m.safeRunOrder(ctx, &o)
+	o.Data = nil // release in-memory payload after execution
 	o.FinishedAt = time.Now().UTC()
 	if err != nil {
 		o.State = StateFinishedError
@@ -116,8 +118,9 @@ func (m *Manager) splitStagingFile(filePath string) (SplitResult, string, error)
 }
 
 type termBatch struct {
-	addr  string
-	lines []string
+	addr    string
+	lines   []string
+	dstTime time.Time // non-zero for DaylightSavingTime orders (T8 -> >3E01... -> >9)
 }
 
 func (m *Manager) targetAddresses(o *Order) ([]string, string, error) {
@@ -137,22 +140,64 @@ func (m *Manager) targetAddresses(o *Order) ([]string, string, error) {
 	return allAddrs, "", nil
 }
 
+// runOrder dispatches an Order according to its Seki Command/OrderType, matching
+// standard TermProto order-execution semantics.
 func (m *Manager) runOrder(ctx context.Context, o *Order) error {
 	switch strings.ToLower(strings.TrimSpace(o.OrderType)) {
 	case orderTypeDateTimeWrite:
+		now := time.Now().In(m.loc)
 		return m.runBroadcastCommand(ctx, o, func(addr string) string {
-			return addr + TermProtoDateTimePrefix + time.Now().Format(TermProtoDateTimeLayout)
+			return addr + TermProto.DateTimeWritePrefix + now.Format(TermProto.DateTimeWriteLayout)
 		})
 	case orderTypeDaylightSavingTime:
-		return m.runBroadcastCommand(ctx, o, func(addr string) string {
-			return addr + TermProtoDSTCmd
-		})
+		return m.runDaylightSavingTime(ctx, o)
+	case orderTypeOperatingModeWrite:
+		modeArg := o.Subcommand
+		if modeArg == "" {
+			modeArg = config.ShutdownModeOnline
+		}
+		return m.runOperatingMode(ctx, o, modeArg)
+	case orderTypeOperatingModeOnlineWrite:
+		return m.runOperatingMode(ctx, o, config.ShutdownModeOnline)
+	case orderTypeOperatingModeOfflineWrite:
+		return m.runOperatingMode(ctx, o, config.ShutdownModeOffline)
+	case orderTypeOperatingModeAutonomousWrite:
+		return m.runOperatingMode(ctx, o, config.ShutdownModeAutonomous)
 	case orderTypeShutdownStream:
 		m.logger.Info("acknowledged ShutdownStream order", "order_id", o.ID)
 		return nil
 	default:
 		return m.runOrderFile(ctx, o)
 	}
+}
+
+func (m *Manager) runOperatingMode(ctx context.Context, o *Order, mode string) error {
+	cmdSuffix, ok := TermProto.OperatingModeCommand(mode)
+	if !ok {
+		return fmt.Errorf("unsupported operating mode %q", mode)
+	}
+	return m.runBroadcastCommand(ctx, o, func(addr string) string {
+		return addr + cmdSuffix
+	})
+}
+
+// runDaylightSavingTime executes the legacy protocol's 3-step DST synchronization per terminal
+// (verified against live UDP packet captures):
+//  1. "<addr> T8" — read terminal program number ("<addr>0SV1...")
+//  2. "<addr> >3E01..." — write 14-char legacy ([660]) or 23-char extended ([666]/[751]) next-DST record
+//  3. "<addr> >9" — commit parameter update
+func (m *Manager) runDaylightSavingTime(ctx context.Context, o *Order) error {
+	addrs, _, err := m.targetAddresses(o)
+	if err != nil {
+		return err
+	}
+	now := time.Now().In(m.loc)
+	batches := make([]termBatch, 0, len(addrs))
+	for _, addr := range addrs {
+		batches = append(batches, termBatch{addr: addr, dstTime: now})
+		o.RecordsTotal += 3
+	}
+	return m.dispatchBatches(ctx, o, batches)
 }
 
 func (m *Manager) runBroadcastCommand(ctx context.Context, o *Order, build func(addr string) string) error {
@@ -181,14 +226,24 @@ func (m *Manager) runOrderFile(ctx context.Context, o *Order) error {
 		return nil
 	}
 
-	split, baseName, err := m.splitStagingFile(o.File)
+	var (
+		split    SplitResult
+		baseName string
+	)
+	if len(o.Data) > 0 {
+		split, err = SplitReader(bytes.NewReader(o.Data))
+		baseName = filepath.Base(o.File)
+	} else {
+		split, baseName, err = m.splitStagingFile(o.File)
+	}
 	if err != nil {
 		return err
 	}
 
 	// Write audit copies in UTF-16 BE with BOM audit layout.
+	isMaster := strings.Contains(strings.ToLower(o.OrderType), "master") || strings.EqualFold(baseName, masterRecordFileName)
 	suffix := auditSuffixParameter
-	if strings.Contains(strings.ToLower(o.OrderType), "master") || strings.EqualFold(baseName, masterRecordFileName) {
+	if isMaster {
 		suffix = auditSuffixMasterRecord
 	}
 	auditDir := filepath.Join(m.cfg.DataDir, o.Client, suffix)
@@ -210,7 +265,7 @@ func (m *Manager) runOrderFile(ctx context.Context, o *Order) error {
 		for _, addr := range addrs {
 			recs := make([]string, 0, len(templateLines)+1)
 			if split.HasResetHeader {
-				recs = append(recs, addr+TermProtoResetRecordCmd)
+				recs = append(recs, addr+TermProto.BufferResetCmd)
 			}
 			for _, l := range templateLines {
 				if len(l) >= 2 {
@@ -229,11 +284,36 @@ func (m *Manager) runOrderFile(ctx context.Context, o *Order) error {
 			recs := lines
 			if isTransparent && split.HasResetHeader {
 				recs = make([]string, 0, len(lines)+1)
-				recs = append(recs, addr+TermProtoResetRecordCmd)
+				recs = append(recs, addr+TermProto.BufferResetCmd)
 				recs = append(recs, lines...)
 			}
 			o.RecordsTotal += len(recs)
 			batches = append(batches, termBatch{addr: addr, lines: recs})
+		}
+		// During stream-wide MasterRecordDownload (SEND.REC), stream-wide sync also sends
+		// "<subAddr> Y9" commits to RS-485 sub-terminals whose master controller (DID=0)
+		// received master records (observed at +78.63s..+97.74s in live capture).
+		if isMaster && targetAddr == "" {
+			for _, subAddr := range addrs {
+				if _, explicit := split.ByAddress[subAddr]; explicit {
+					continue
+				}
+				gid, did, ok := TermProto.ParseAddress(subAddr)
+				if !ok || did == 0 {
+					continue
+				}
+				masterAddr, err := TermProto.FormatAddress(gid, 0)
+				if err != nil {
+					continue
+				}
+				if masterLines := split.ByAddress[masterAddr]; len(masterLines) > 0 {
+					o.RecordsTotal++
+					batches = append(batches, termBatch{
+						addr:  subAddr,
+						lines: []string{subAddr + TermProto.MasterCommitCmd},
+					})
+				}
+			}
 		}
 	}
 
@@ -260,6 +340,12 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 		errMu sync.Mutex
 		errs  []error
 	)
+	recordErr := func(e error) {
+		errMu.Lock()
+		errs = append(errs, e)
+		errMu.Unlock()
+	}
+
 	for ctrlKey, ctrlBatches := range byController {
 		key := ctrlKey
 		group := ctrlBatches
@@ -269,31 +355,47 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 			defer func() {
 				if r := recover(); r != nil {
 					m.logger.Error("panic recovered in order controller worker", "controller", key, "panic", r, "stack", string(debug.Stack()))
-					errMu.Lock()
-					errs = append(errs, fmt.Errorf("controller %q panic: %v", key, r))
-					errMu.Unlock()
+					recordErr(fmt.Errorf("controller %q panic: %v", key, r))
 				}
 			}()
+			sendLine := func(addr, rec string) (transportAbort bool) {
+				status, _, err := m.sender.SendRecord(ctx, addr, rec)
+				if err != nil {
+					if errors.Is(err, TermProto.ErrUnknownTerminal) {
+						m.logger.Debug("skipping record for unconfigured terminal", "addr", addr)
+						return true
+					}
+					recordErr(fmt.Errorf("addr %q: %w", addr, err))
+					return true
+				}
+				if !TermProto.IsAckOK(status) {
+					// Record the terminal NACK (e.g. 0x0004 on unsupported >3lk parameter)
+					// so the order finishes FinishedError, while continuing remaining records
+					// in the batch so trailing ">9" / "Y9" commit records are still delivered
+					// (verified against captured controller traffic seq=15967..15968).
+					recordErr(fmt.Errorf("addr %q returned non-OK AckStatus=0x%04x", addr, status))
+					return false
+				}
+				sent.Add(1)
+				return false
+			}
+
 			for _, batch := range group {
+				if !batch.dstTime.IsZero() {
+					if sendLine(batch.addr, batch.addr+TermProto.ProgramNumberReadCmd) {
+						continue
+					}
+					dstRec := TermProto.FormatDSTRecord(batch.addr, batch.dstTime, m.loc, m.sender.IsDSTExtended(batch.addr))
+					if sendLine(batch.addr, dstRec) {
+						continue
+					}
+					_ = sendLine(batch.addr, batch.addr+TermProto.ParameterCommitCmd)
+					continue
+				}
 				for _, rec := range batch.lines {
-					status, _, err := m.sender.SendRecord(ctx, batch.addr, rec)
-					if err != nil {
-						if errors.Is(err, TermProto.ErrUnknownTerminal) {
-							m.logger.Debug("skipping record for unconfigured terminal", "addr", batch.addr)
-							break
-						}
-						errMu.Lock()
-						errs = append(errs, fmt.Errorf("addr %q: %w", batch.addr, err))
-						errMu.Unlock()
+					if sendLine(batch.addr, rec) {
 						break
 					}
-					if !TermProto.IsAckOK(status) {
-						errMu.Lock()
-						errs = append(errs, fmt.Errorf("addr %q returned non-OK AckStatus=0x%04x", batch.addr, status))
-						errMu.Unlock()
-						break
-					}
-					sent.Add(1)
 				}
 			}
 		}()
@@ -309,8 +411,8 @@ func (m *Manager) backupLoop(ctx context.Context) {
 		return
 	}
 	for {
-		now := time.Now()
-		next := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, now.Location())
+		now := time.Now().In(m.loc)
+		next := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, m.loc)
 		if !next.After(now) {
 			next = next.Add(24 * time.Hour)
 		}

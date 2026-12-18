@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,11 +64,14 @@ type inboundDatagram struct {
 	pkt  Packet
 }
 
-// terminalActor owns all mutable state for a single physical terminal.
+// terminalActor owns all mutable state for a single physical terminal controller
+// (and any RS-485 sub-terminals multiplexed behind its IP).
 type terminalActor struct {
 	cfg        config.TerminalConfig
+	addrs      []string // sorted 2-byte TermProto addresses owned by this controller
 	peerIP     netip.Addr
 	serverIP   [4]byte
+	loc        *time.Location
 	pollTO     uint32
 	ackTimeout time.Duration
 	maxRetries int
@@ -78,18 +82,20 @@ type terminalActor struct {
 	onBook  BookingSink
 	logger  *slog.Logger
 
-	inCh   chan inboundDatagram
-	sendCh chan sendRequest
-	doneCh chan struct{}
-	txBuf  [MaxPacketLen]byte // owned by actor goroutine for inbound replies (LivePulse/DataEightAck/ConfigData)
-	cmdBuf [MaxPacketLen]byte // owned by actor goroutine for outbound DataEleven retries (never aliases txBuf)
+	inCh        chan inboundDatagram
+	sendCh      chan sendRequest
+	autoReplyCh chan string // internal queue for asynchronous protocol replies (e.g. U8 -> U1)
+	doneCh      chan struct{}
+	txBuf       [MaxPacketLen]byte // owned by actor goroutine for inbound replies (LivePulse/DataEightAck/ConfigData)
+	cmdBuf      [MaxPacketLen]byte // owned by actor goroutine for outbound DataEleven retries (never aliases txBuf)
 
-	mu          sync.RWMutex
-	configured  bool
-	lastSeen    time.Time
-	lastRecvSeq uint16
-	lastSentSeq uint16
-	peerPort    uint16
+	mu              sync.RWMutex
+	configured      bool
+	lastSeen        time.Time
+	lastRecvSeq     uint16
+	lastSentSeq     uint16
+	peerPort        uint16
+	observedProgram string // firmware program number extracted from inbound "<addr>0SV1..." records
 
 	packetsIn   atomic.Uint64
 	packetsOut  atomic.Uint64
@@ -99,8 +105,10 @@ type terminalActor struct {
 
 func newTerminalActor(
 	cfg config.TerminalConfig,
+	addrs []string,
 	peerIP netip.Addr,
 	serverIP [4]byte,
+	loc *time.Location,
 	pollTO uint32,
 	ackTimeout time.Duration,
 	maxRetries int,
@@ -110,23 +118,45 @@ func newTerminalActor(
 	onBook BookingSink,
 	logger *slog.Logger,
 ) *terminalActor {
-	return &terminalActor{
-		cfg:        cfg,
-		peerIP:     peerIP,
-		serverIP:   serverIP,
-		pollTO:     pollTO,
-		ackTimeout: ackTimeout,
-		maxRetries: maxRetries,
-		aliveTO:    aliveTO,
-		readOnly:   readOnly,
-		sendUDP:    sendUDP,
-		onBook:     onBook,
-		logger:     logger.With("terminal", cfg.Name, "ip", cfg.IP, "tid", cfg.TerminalID()),
-		inCh:       make(chan inboundDatagram, 64),
-		sendCh:     make(chan sendRequest, 32),
-		doneCh:     make(chan struct{}),
-		peerPort:   uint16(cfg.Port),
+	if loc == nil {
+		loc = time.Local
 	}
+	return &terminalActor{
+		cfg:         cfg,
+		addrs:       addrs,
+		peerIP:      peerIP,
+		serverIP:    serverIP,
+		loc:         loc,
+		pollTO:      pollTO,
+		ackTimeout:  ackTimeout,
+		maxRetries:  maxRetries,
+		aliveTO:     aliveTO,
+		readOnly:    readOnly,
+		sendUDP:     sendUDP,
+		onBook:      onBook,
+		logger:      logger.With("terminal", cfg.Name, "ip", cfg.IP, "tid", cfg.TerminalID()),
+		inCh:        make(chan inboundDatagram, 64),
+		sendCh:      make(chan sendRequest, 32),
+		autoReplyCh: make(chan string, 16),
+		doneCh:      make(chan struct{}),
+		peerPort:    uint16(cfg.Port),
+	}
+}
+
+// isDSTExtended reports whether this terminal uses extended 23-byte DST records,
+// honoring explicit config first, then dynamically observed SV program numbers,
+// then TerminalConfig.IsDSTExtended().
+func (a *terminalActor) isDSTExtended() bool {
+	if a.cfg.DSTExtended != nil {
+		return *a.cfg.DSTExtended
+	}
+	a.mu.RLock()
+	prog := a.observedProgram
+	a.mu.RUnlock()
+	if prog != "" {
+		return !strings.HasPrefix(prog, "660")
+	}
+	return a.cfg.IsDSTExtended()
 }
 
 func (a *terminalActor) health(now time.Time) TerminalHealth {
@@ -178,6 +208,13 @@ func (a *terminalActor) run(ctx context.Context) {
 				reqCtx = ctx
 			}
 			req.respCh <- a.safeSendRecord(ctx, reqCtx, req.record)
+		case autoRec := <-a.autoReplyCh:
+			replyCtx, cancel := context.WithTimeout(ctx, a.ackTimeout*time.Duration(a.maxRetries+1))
+			res := a.safeSendRecord(ctx, replyCtx, autoRec)
+			cancel()
+			if res.err != nil {
+				a.logger.Warn("failed sending automatic protocol reply", "err", res.err)
+			}
 		}
 	}
 }
@@ -281,25 +318,52 @@ func (a *terminalActor) handleDataEight(ctx context.Context, dst netip.AddrPort,
 		if !ok {
 			gid, did = a.cfg.GID, a.cfg.DID
 		}
-		ev := BookingEvent{
-			ReceivedAt: time.Now().UTC(),
-			TerminalIP: a.cfg.IP,
-			TerminalID: a.cfg.TerminalID(),
-			GID:        gid,
-			DID:        did,
-			Seq:        pkt.Seq,
-			Record:     pkt.PayloadString(a.cfg.Encoding),
+		rec := pkt.PayloadString(a.cfg.Encoding)
+
+		// Capture firmware program family from "<addr>0SV1YYMMDDHHMM<prog>..." status replies.
+		if len(rec) >= 20 && rec[3:5] == "SV" {
+			a.mu.Lock()
+			a.observedProgram = strings.TrimSpace(rec[16:])
+			a.mu.Unlock()
 		}
-		if a.onBook != nil {
-			if err := a.onBook(ctx, ev); err != nil {
-				a.logger.Error("booking sink failed; withholding DataEightAck for terminal retry", "seq", pkt.Seq, "err", err)
-				return
+
+		// Handle terminal U8 time-sync request internally (matching TerminalStream.requestProcessing):
+		// acknowledge DataEight immediately and enqueue "<addr> U1YYMMDDHHMMSS" without forwarding U8 as a booking.
+		if len(rec) >= 5 && strings.TrimSpace(rec[3:]) == TimeRequestSuffix {
+			reqAddr := a.cfg.TermProtoAddress()
+			if ok {
+				reqAddr = rec[:2]
 			}
+			reply := reqAddr + DateTimeWritePrefix + time.Now().In(a.loc).Format(DateTimeWriteLayout)
+			select {
+			case a.autoReplyCh <- reply:
+			default:
+				a.logger.Warn("autoReplyCh full; dropping U8 time response", "addr", reqAddr)
+			}
+			a.mu.Lock()
+			a.lastRecvSeq = pkt.Seq
+			a.mu.Unlock()
+		} else {
+			ev := BookingEvent{
+				ReceivedAt: time.Now().UTC(),
+				TerminalIP: a.cfg.IP,
+				TerminalID: a.cfg.TerminalID(),
+				GID:        gid,
+				DID:        did,
+				Seq:        pkt.Seq,
+				Record:     rec,
+			}
+			if a.onBook != nil {
+				if err := a.onBook(ctx, ev); err != nil {
+					a.logger.Error("booking sink failed; withholding DataEightAck for terminal retry", "seq", pkt.Seq, "err", err)
+					return
+				}
+			}
+			a.bookings.Add(1)
+			a.mu.Lock()
+			a.lastRecvSeq = pkt.Seq
+			a.mu.Unlock()
 		}
-		a.bookings.Add(1)
-		a.mu.Lock()
-		a.lastRecvSeq = pkt.Seq
-		a.mu.Unlock()
 	}
 
 	ack, err := EncodeTo(a.txBuf[:], Packet{Seq: pkt.Seq, Type: BlockDataEightAck})

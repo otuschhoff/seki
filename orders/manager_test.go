@@ -16,10 +16,12 @@ import (
 )
 
 type fakeSender struct {
-	mu     sync.Mutex
-	addrs  []string
-	status uint16
-	sent   []string
+	mu          sync.Mutex
+	addrs       []string
+	dstExtended map[string]bool
+	status      uint16
+	nackMatch   string
+	sent        []string
 }
 
 func (f *fakeSender) Addresses() []string { return f.addrs }
@@ -29,6 +31,14 @@ func (f *fakeSender) ControllerKey(addr string) string {
 	}
 	return addr
 }
+func (f *fakeSender) IsDSTExtended(addr string) bool {
+	if f.dstExtended != nil {
+		if v, ok := f.dstExtended[addr]; ok {
+			return v
+		}
+	}
+	return true
+}
 func (f *fakeSender) Health() []TermProto.TerminalHealth {
 	return nil
 }
@@ -36,6 +46,9 @@ func (f *fakeSender) SendRecord(_ context.Context, _ string, record string) (uin
 	f.mu.Lock()
 	f.sent = append(f.sent, record)
 	st := f.status
+	if f.nackMatch != "" && strings.Contains(record, f.nackMatch) {
+		st = TermProto.AckStatusNACK
+	}
 	f.mu.Unlock()
 	return st, "", nil
 }
@@ -93,7 +106,11 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 		t.Fatalf("DateTimeWrite got %+v", got)
 	}
 
-	// 2. DaylightSavingTime (fileless) -> <addr> T8 for @@ and @A.
+	// 2. DaylightSavingTime (fileless) -> 3 records per terminal (T8, >3E01..., >9) = 6 records.
+	sender.mu.Lock()
+	sender.sent = nil
+	sender.dstExtended = map[string]bool{"@@": false, "@A": true}
+	sender.mu.Unlock()
 	o2, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "DaylightSavingTime", GID: -1, DID: -1})
 	if err != nil {
 		t.Fatalf("SubmitOrder DaylightSavingTime: %v", err)
@@ -101,8 +118,15 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 	if len(o2.ID) != 23 || !strings.HasPrefix(o2.ID, "ORDER_") {
 		t.Fatalf("order ID %q must be strictly 23 chars for LegacyBridge compatibility (got len=%d)", o2.ID, len(o2.ID))
 	}
-	if got := waitOrderDone(t, mgr, o2.ID); got.State != StateFinishedOK || got.RecordsSent != 2 {
-		t.Fatalf("DaylightSavingTime got %+v", got)
+	if got := waitOrderDone(t, mgr, o2.ID); got.State != StateFinishedOK || got.RecordsSent != 6 {
+		t.Fatalf("DaylightSavingTime got %+v (want 6 records)", got)
+	}
+	sender.mu.Lock()
+	dstSent := append([]string(nil), sender.sent...)
+	sender.mu.Unlock()
+	if len(dstSent) != 6 || dstSent[0] != "@@ T8" || !strings.HasPrefix(dstSent[1], "@@ >3E01") || len(dstSent[1]) != 14 || dstSent[2] != "@@ >9" ||
+		dstSent[3] != "@A T8" || !strings.HasPrefix(dstSent[4], "@A >3E01") || len(dstSent[4]) != 23 || dstSent[5] != "@A >9" {
+		t.Fatalf("unexpected DST wire sequence: %#v", dstSent)
 	}
 
 	// 3. TransparentDataDownload with UTF-16 LE PARA.rec -> -00 and >9 broadcast to @@ and @A.
@@ -132,19 +156,50 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 		t.Fatalf("unconfigured ParameterDownload got %+v", got)
 	}
 
-	// 5. Real hardware NACK (0x0004) -> FinishedError.
+	// 5. ParameterDownload NACK (0x0004) on mid-file >3lk record MUST still send trailing "@@ >9"
+	// commit while marking the order FinishedError (matching capture.pcapng seq=15967..15968).
 	sender.mu.Lock()
-	sender.status = TermProto.AckStatusNACK
+	sender.sent = nil
+	sender.status = TermProto.AckStatusOK
+	sender.nackMatch = ">3lk4"
 	sender.mu.Unlock()
-	o5, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "DaylightSavingTime", GID: 0, DID: 0})
+	zutritt0 := encodeUTF16LEWithBOM("000-00\r\n@@ >3p0100002359\r\n@@ >3lk404000000000000Nebentuer\r\n@@ >9\r\n")
+	o5, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "ParameterDownload", File: "ZUTRITT.0", Data: zutritt0, GID: 0, DID: 0})
 	if err != nil {
-		t.Fatalf("SubmitOrder NACK test: %v", err)
+		t.Fatalf("SubmitOrder ParameterDownload NACK test: %v", err)
 	}
-	if got := waitOrderDone(t, mgr, o5.ID); got.State != StateFinishedError {
-		t.Fatalf("expected FinishedError on AckStatusNACK (0x0004), got %+v", got)
+	got5 := waitOrderDone(t, mgr, o5.ID)
+	if got5.State != StateFinishedError || got5.RecordsSent != 2 {
+		t.Fatalf("expected FinishedError with 2/3 ACKed records (including trailing >9), got %+v", got5)
+	}
+	sender.mu.Lock()
+	pSent := append([]string(nil), sender.sent...)
+	sender.nackMatch = ""
+	sender.mu.Unlock()
+	if len(pSent) != 3 || pSent[2] != "@@ >9" {
+		t.Fatalf("expected trailing '@@ >9' commit after mid-batch NACK, got %#v", pSent)
 	}
 
-	// 6. Symlink inside StagingDir pointing outside must be blocked by os.OpenRoot.
+	// 6. Stream-wide MasterRecordDownload appends "<subAddr> Y9" for sub-terminals (@A).
+	sender.mu.Lock()
+	sender.sent = nil
+	sender.mu.Unlock()
+	sendRec := []byte("@@ Y0000011300410FFF\r\n@@ Y9\r\n")
+	oMaster, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "MasterRecordDownload", File: "SEND.REC", Data: sendRec, GID: -1, DID: -1})
+	if err != nil {
+		t.Fatalf("SubmitOrder MasterRecordDownload: %v", err)
+	}
+	if got := waitOrderDone(t, mgr, oMaster.ID); got.State != StateFinishedOK || got.RecordsSent != 3 {
+		t.Fatalf("MasterRecordDownload got %+v (want 3 records including @A Y9)", got)
+	}
+	sender.mu.Lock()
+	mSent := append([]string(nil), sender.sent...)
+	sender.mu.Unlock()
+	if len(mSent) != 3 || mSent[0] != "@@ Y0000011300410FFF" || mSent[1] != "@@ Y9" || mSent[2] != "@A Y9" {
+		t.Fatalf("unexpected MasterRecordDownload wire sequence: %#v", mSent)
+	}
+
+	// 7. Symlink inside StagingDir pointing outside must be blocked by os.OpenRoot.
 	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(outsideFile, []byte("@@ >9\r\n"), 0o600); err != nil {
 		t.Fatalf("write outsideFile: %v", err)

@@ -1,0 +1,272 @@
+package TimeAccess
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "github.com/microsoft/go-mssqldb"
+)
+
+const (
+	sqlMaxOpenConns    = 8
+	sqlMaxIdleConns    = 4
+	sqlConnMaxLifetime = 15 * time.Minute
+	sqlPingTimeout     = 10 * time.Second
+)
+
+// MSSQLStore implements Store against live SQL Server TimeAccess.
+type MSSQLStore struct {
+	db *sql.DB
+}
+
+// OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
+func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("TimeAccess: sql_dsn is required")
+	}
+	db, err := sql.Open("sqlserver", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlserver: %w", err)
+	}
+	db.SetMaxOpenConns(sqlMaxOpenConns)
+	db.SetMaxIdleConns(sqlMaxIdleConns)
+	db.SetConnMaxLifetime(sqlConnMaxLifetime)
+
+	pingCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlserver: %w", err)
+	}
+	return &MSSQLStore{db: db}, nil
+}
+
+func (s *MSSQLStore) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
+	const q = `SELECT TEINDEX, COALESCE(TEBEZ,''), COALESCE(TELINIE,''), COALESCE(TENR,''),
+		COALESCE(TEART,''), TEAKTIV, COALESCE(TEZUTRITT,0), COALESCE(TECOM,'')
+		FROM dbo.TERMINALS WHERE TEAKTIV <> 0 ORDER BY TEINDEX`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("query TERMINALS: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Terminal
+	for rows.Next() {
+		var t Terminal
+		var aktiv, zutritt int
+		if err := rows.Scan(&t.Index, &t.Name, &t.Line, &t.Number, &t.Type, &aktiv, &zutritt, &t.Com); err != nil {
+			return nil, fmt.Errorf("scan TERMINALS: %w", err)
+		}
+		t.Active = aktiv != 0
+		t.AccessEnabled = zutritt != 0
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *MSSQLStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
+	// Latest valid-from record per employee matching LegacyBridge's active-employee-query.
+	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), P1.PEAUSW), ''),
+		COALESCE(CONVERT(varchar(16), P1.PEFOLGE), ''),
+		COALESCE(P1.PENAME, ''), COALESCE(CONVERT(varchar(16), P1.PEZUTGR), ''),
+		COALESCE(CONVERT(varchar(16), P1.PEPIN), '')
+		FROM dbo.PERSONAL P1
+		WHERE P1.PEGUELTIG_AB = (
+			SELECT MAX(P2.PEGUELTIG_AB) FROM dbo.PERSONAL P2
+			WHERE P2.PEFINR = P1.PEFINR AND P2.PENR = P1.PENR AND P2.PEGUELTIG_AB <= GETDATE()
+		)`
+	var args []any
+	if len(filter) > 0 {
+		clauses := make([]string, 0, len(filter))
+		for i, item := range filter {
+			p1 := fmt.Sprintf("f%d", i)
+			p2 := fmt.Sprintf("p%d", i)
+			clauses = append(clauses, fmt.Sprintf("(P1.PEFINR = @%s AND P1.PENR = @%s)", p1, p2))
+			args = append(args, sql.Named(p1, item.CompanyID), sql.Named(p2, item.EmployeeNo))
+		}
+		q += " AND (" + strings.Join(clauses, " OR ") + ")"
+	}
+	q += " ORDER BY P1.PEFINR, P1.PENR"
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query PERSONAL: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Employee
+	for rows.Next() {
+		var e Employee
+		var penr float64
+		if err := rows.Scan(&e.CompanyID, &penr, &e.BadgeID, &e.SequenceNo, &e.DisplayName, &e.AccessGroup, &e.PIN); err != nil {
+			return nil, fmt.Errorf("scan PERSONAL: %w", err)
+		}
+		e.EmployeeNo = int(penr)
+		e.Active = strings.TrimSpace(e.BadgeID) != "" && strings.TrimSpace(e.BadgeID) != "0"
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
+	const q = `SELECT Z.ZULNR, COALESCE(CONVERT(varchar(16), G.ZGBEZGR), ''), Z.ZUTERMINAL,
+		COALESCE(Z.ZUVON, '00:00'), COALESCE(Z.ZUBIS, '23:59'),
+		CONCAT(COALESCE(Z.ZU1,0), COALESCE(Z.ZU2,0), COALESCE(Z.ZU3,0), COALESCE(Z.ZU4,0),
+		       COALESCE(Z.ZU5,0), COALESCE(Z.ZU6,0), COALESCE(Z.ZU7,0))
+		FROM dbo.ZUTRITT Z
+		INNER JOIN dbo.ZUTRITTSGRUPPEN G ON Z.ZULNR = G.ZGLNR
+		WHERE Z.ZUGUELTIG = (
+			SELECT MAX(Z2.ZUGUELTIG) FROM dbo.ZUTRITT Z2
+			WHERE Z2.ZUGUELTIG <= GETDATE() AND Z2.ZULNR = Z.ZULNR
+		)
+		ORDER BY Z.ZULNR, Z.ZUTERMINAL, Z.ZUVON`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("query ZUTRITT: %w", err)
+	}
+	defer rows.Close()
+
+	var out []AccessRule
+	for rows.Next() {
+		var r AccessRule
+		if err := rows.Scan(&r.GroupID, &r.GroupCode, &r.TerminalIdx, &r.FromHHMM, &r.ToHHMM, &r.DayMask); err != nil {
+			return nil, fmt.Errorf("scan ZUTRITT: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin badge queue tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT AWFINR, AWPENR FROM dbo.AUSWEISWARTESCHLANGE`)
+	if err != nil {
+		return nil, fmt.Errorf("query AUSWEISWARTESCHLANGE: %w", err)
+	}
+	var out []BadgeQueueItem
+	for rows.Next() {
+		var finr int
+		var penr float64
+		if err := rows.Scan(&finr, &penr); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan AUSWEISWARTESCHLANGE: %w", err)
+		}
+		out = append(out, BadgeQueueItem{CompanyID: finr, EmployeeNo: int(penr)})
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE`); err != nil {
+		return nil, fmt.Errorf("clear AUSWEISWARTESCHLANGE: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit badge queue tx: %w", err)
+	}
+	return out, nil
+}
+
+func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE dbo.FLAGS SET FLW = 'FALSE' WHERE FLNR = @flnr AND UPPER(FLW) = 'TRUE'`,
+		sql.Named("flnr", flnr),
+	)
+	if err != nil {
+		return false, fmt.Errorf("poll FLAGS %d: %w", flnr, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
+	if b.Kind == BookingKindStatus {
+		return nil
+	}
+	finr, penr := s.lookupEmployeeByBadge(ctx, b.CompanyID, b.BadgeID)
+	badgeNum, _ := strconv.ParseFloat(strings.TrimSpace(b.BadgeID), 64)
+
+	if b.Kind == BookingKindAccess {
+		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
+			VALUES (@finr, @penr, @zeit, @ti, @zdb, 0)`
+		zdb := 1
+		if b.Code == "a0" {
+			zdb = 0
+		}
+		_, err := s.db.ExecContext(ctx, q,
+			sql.Named("finr", finr),
+			sql.Named("penr", penr),
+			sql.Named("zeit", b.Timestamp),
+			sql.Named("ti", b.TerminalIdx),
+			sql.Named("zdb", zdb),
+		)
+		if err != nil {
+			return fmt.Errorf("insert ZUTRITTSDATEN: %w", err)
+		}
+		return nil
+	}
+
+	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
+		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
+	_, err := s.db.ExecContext(ctx, q,
+		sql.Named("finr", float64(finr)),
+		sql.Named("aus", badgeNum),
+		sql.Named("penr", float64(penr)),
+		sql.Named("datum", b.Timestamp),
+		sql.Named("kz", b.Code),
+		sql.Named("term", b.TerminalIdx),
+		sql.Named("text", b.Raw),
+	)
+	if err != nil {
+		return fmt.Errorf("insert BUCHUNGSDATEI: %w", err)
+	}
+	return nil
+}
+
+func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badgeID string) (int, int) {
+	badge := strings.TrimLeft(strings.TrimSpace(badgeID), "0")
+	if badge == "" {
+		return 0, 0
+	}
+	var finr int
+	var penr float64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT TOP 1 PEFINR, PENR FROM dbo.PERSONAL
+		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), PEAUSW))) IN (@b1, @b2)
+		 ORDER BY PEGUELTIG_AB DESC`,
+		sql.Named("b1", strings.TrimSpace(badgeID)),
+		sql.Named("b2", badge),
+	).Scan(&finr, &penr)
+	if err != nil {
+		if c, convErr := strconv.Atoi(strings.TrimSpace(companyID)); convErr == nil {
+			return c, 0
+		}
+		return 0, 0
+	}
+	return finr, int(penr)
+}
+
+func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) error {
+	const q = `INSERT INTO dbo.EREIGNIS (Ebene, Datum, Benutzer, Nachricht) VALUES (@lvl, GETDATE(), 'Online', @msg)`
+	_, err := s.db.ExecContext(ctx, q, sql.Named("lvl", level), sql.Named("msg", msg))
+	return err
+}

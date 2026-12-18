@@ -17,17 +17,15 @@ import (
 const (
 	orderQueueCapacity = 128
 
-	// TermProto-compatible wire commands.
-	TermProtoResetRecordCmd = " -00"
-	TermProtoDSTCmd         = " T8"
-	TermProtoDateTimePrefix = " U1"
-	TermProtoDateTimeLayout = "060102150405" // YYMMDDHHMMSS
-
 	// Normalized Seki order types (compared case-insensitively).
-	orderTypeDateTimeWrite      = "datetimewrite"
-	orderTypeDaylightSavingTime = "daylightsavingtime"
-	orderTypeShutdownStream     = "shutdownstream"
-	orderTypeTransparentData    = "transparentdatadownload"
+	orderTypeDateTimeWrite                = "datetimewrite"
+	orderTypeDaylightSavingTime           = "daylightsavingtime"
+	orderTypeShutdownStream               = "shutdownstream"
+	orderTypeTransparentData              = "transparentdatadownload"
+	orderTypeOperatingModeWrite           = "operatingmodewrite"
+	orderTypeOperatingModeOnlineWrite     = "operatingmodeonlinewrite"
+	orderTypeOperatingModeOfflineWrite    = "operatingmodeofflinewrite"
+	orderTypeOperatingModeAutonomousWrite = "operatingmodeautonomouswrite"
 
 	auditSuffixMasterRecord = "masterRecordDown"
 	auditSuffixParameter    = "parameterDown"
@@ -43,23 +41,30 @@ type RecordSender interface {
 	SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error)
 	Addresses() []string
 	ControllerKey(TermProtoAddr string) string
+	IsDSTExtended(TermProtoAddr string) bool
 	Health() []TermProto.TerminalHealth
 }
 
-// OrderRequest is submitted by helperxml.Server (in-process order submission).
+// OrderRequest is submitted by helperxml.Server (in-process order submission)
+// or directly in-process by an embedding adapter.
+// When Data is non-empty, the order executes directly from memory without reading File from disk
+// (File may still be set as a descriptive label such as "SEND.REC" or "ZUTRITT.0").
 type OrderRequest struct {
-	Client    string
-	Stream    string
-	OrderType string
-	File      string
-	GID       int // -1 means all terminals in file
-	DID       int // -1 means all terminals in file
+	Client     string
+	Stream     string
+	OrderType  string
+	Subcommand string
+	File       string
+	Data       []byte // optional in-memory staging payload (takes precedence over File)
+	GID        int    // -1 means all terminals in file
+	DID        int    // -1 means all terminals in file
 }
 
 // Manager executes queued orders sequentially against RecordSender and serves
 // stream/order control operations in-process via an in-process Go interface.
 type Manager struct {
 	cfg    config.Config
+	loc    *time.Location
 	store  *Store
 	sender RecordSender
 	logger *slog.Logger
@@ -81,6 +86,7 @@ func NewManager(cfg config.Config, store *Store, sender RecordSender, logger *sl
 	}
 	return &Manager{
 		cfg:    cfg,
+		loc:    cfg.Location(),
 		store:  store,
 		sender: sender,
 		logger: logger.With("component", "orders"),
@@ -125,10 +131,12 @@ func (m *Manager) Metrics() (total, failed uint64) {
 	return m.ordersTotal.Load(), m.ordersFailed.Load()
 }
 
+// Clients returns the configured Seki client name (implementing ReadClients).
 func (m *Manager) Clients() []string {
 	return []string{m.cfg.ClientName}
 }
 
+// Streams returns the configured stream name when client matches (implementing ReadStreams).
 func (m *Manager) Streams(client string) []string {
 	if client != "" && !strings.EqualFold(client, m.cfg.ClientName) {
 		return nil
@@ -143,10 +151,13 @@ func (m *Manager) validStream(client, stream string) error {
 	return nil
 }
 
+// StartStream validates that (client, stream) matches the active stream (implementing StartStream).
 func (m *Manager) StartStream(_ context.Context, client, stream string) error {
 	return m.validStream(client, stream)
 }
 
+// SubmitOrder validates, persists, and enqueues req for sequential execution, returning
+// an Order with a strictly 23-character "ORDER_YYYYMMDDHHMMSSmmm" section identifier.
 func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, error) {
 	if m.stopped.Load() {
 		return Order{}, ErrManagerStopped
@@ -160,23 +171,33 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 	if err := m.validStream(req.Client, req.Stream); err != nil {
 		return Order{}, err
 	}
-	if req.File != "" {
+	if len(req.Data) > maxStagingFileSz {
+		return Order{}, fmt.Errorf("order data exceeds %d byte limit", maxStagingFileSz)
+	}
+	if len(req.Data) == 0 && req.File != "" {
 		if _, err := m.stagingRelPath(req.File); err != nil {
 			return Order{}, err
 		}
 	}
+	var dataCopy []byte
+	if len(req.Data) > 0 {
+		dataCopy = make([]byte, len(req.Data))
+		copy(dataCopy, req.Data)
+	}
 	now := time.Now().UTC()
 	id := m.nextOrderID(now)
 	o := Order{
-		ID:        id,
-		Client:    m.cfg.ClientName,
-		Stream:    m.cfg.StreamName,
-		OrderType: req.OrderType,
-		File:      req.File,
-		GID:       req.GID,
-		DID:       req.DID,
-		State:     StatePending,
-		CreatedAt: now,
+		ID:         id,
+		Client:     m.cfg.ClientName,
+		Stream:     m.cfg.StreamName,
+		OrderType:  req.OrderType,
+		Subcommand: req.Subcommand,
+		File:       req.File,
+		Data:       dataCopy,
+		GID:        req.GID,
+		DID:        req.DID,
+		State:      StatePending,
+		CreatedAt:  now,
 	}
 	if err := m.store.Put(o); err != nil {
 		return Order{}, fmt.Errorf("persist order: %w", err)
@@ -215,6 +236,8 @@ func (m *Manager) nextOrderID(now time.Time) string {
 	}
 }
 
+// ReadOrderStatus returns the Order matching orderID, or the most recent Order
+// for (client, stream) when orderID is empty.
 func (m *Manager) ReadOrderStatus(client, stream, orderID string) (Order, bool) {
 	if orderID != "" {
 		return m.store.Get(orderID)
@@ -222,14 +245,17 @@ func (m *Manager) ReadOrderStatus(client, stream, orderID string) (Order, bool) 
 	return m.store.Latest(client, stream)
 }
 
+// ListOrders returns all retained Orders for (client, stream), newest first.
 func (m *Manager) ListOrders(client, stream string) []Order {
 	return m.store.List(client, stream)
 }
 
+// DeleteOrderFile clears all retained Orders for (client, stream).
 func (m *Manager) DeleteOrderFile(client, stream string) error {
 	return m.store.Clear(client, stream)
 }
 
+// SendDataRecord synchronously transmits record to the terminal at (gid, did).
 func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid, did int, record string) error {
 	if err := m.validStream(client, stream); err != nil {
 		return err
@@ -238,6 +264,7 @@ func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid
 	return err
 }
 
+// StreamHealth returns runtime health snapshots for all configured terminals.
 func (m *Manager) StreamHealth() []TermProto.TerminalHealth {
 	return m.sender.Health()
 }

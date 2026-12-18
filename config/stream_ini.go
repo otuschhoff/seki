@@ -34,6 +34,8 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 	cfg := DefaultConfig()
 	cfg.ClientName = clientName
 	cfg.StreamName = streamName
+	cfg.AppPush.ClientName = clientName
+	cfg.AppPush.StreamName = streamName
 	cfg.Terminals = nil
 
 	sections := make(map[string]map[string]string)
@@ -84,6 +86,9 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			cfg.AppPush.Blacklist = list
 		}
 		if ip := kv["IPAddress"]; ip != "" && kv["GID"] != "" {
+			if kv["BaseTerminal"] != "" {
+				continue // RS-485 sub-terminals share their master controller's IP and DeviceRangeEnd
+			}
 			gid, err := strconv.Atoi(kv["GID"])
 			if err != nil {
 				return Config{}, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
@@ -102,6 +107,16 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 					return Config{}, fmt.Errorf("section [%s] invalid Port %q: %w", sec, kv["Port"], err)
 				}
 			}
+			rangeEnd := did
+			if strings.EqualFold(kv["SubterminalSupportEnabled"], "Y") && kv["SubterminalsRange"] != "" {
+				if r, err := strconv.Atoi(kv["SubterminalsRange"]); err == nil && r > rangeEnd {
+					rangeEnd = r
+				}
+			}
+			enc := charset.ISO88591
+			if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
+				enc = charset.DIN66003
+			}
 			cfg.Terminals = append(cfg.Terminals, TerminalConfig{
 				Name:             sec,
 				IP:               ip,
@@ -109,9 +124,10 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 				GID:              gid,
 				DID:              did,
 				DeviceRangeStart: did,
-				DeviceRangeEnd:   did,
+				DeviceRangeEnd:   rangeEnd,
 				Model:            kv["Type"],
-				Encoding:         charset.ISO88591,
+				ProgramNumber:    kv["ProgramNumber"],
+				Encoding:         enc,
 				Disabled:         strings.EqualFold(kv["TemporarilyDisabled"], "Y"),
 			})
 		}

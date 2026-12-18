@@ -1,5 +1,14 @@
 // Package TermProto implements the TermProto-compatible UDP DataBlock wire
 // protocol (port 30464) and per-terminal actor state machine.
+//
+// Wire framing summary (all multi-byte integers are big-endian):
+//   - Bytes [0..1]: Sequence number (uint16, wraps 65535 -> 1; 0 for ConfigRequest/ConfigData)
+//   - Bytes [2..3]: BlockType (uint16):
+//     0x0000 LivePulse (4B, S->T), 0x0001 ConfigRequest (4B/6B, T->S),
+//     0x0002 ConfigData (56B, S->T), 0x0003 Reset (4B, S->T),
+//     0x0008 Status (68B, T->S) / DataEight (>68B + NUL, T->S),
+//     0x0009 DataEightAck (4B, S->T), 0x0011 DataEleven (10B hdr + payload + NUL, S->T),
+//     0x0012 DataTwelve (6B hdr + payload + NUL, S->T), 0x0013 DataAck (>=6B, T->S).
 package TermProto
 
 import (
@@ -41,8 +50,19 @@ const (
 	DataAckHdr          = 6
 	MaxPacketLen        = 512
 
-	// OfflineModeCommand is appended to a 2-byte TermProto address to switch a terminal offline.
-	OfflineModeCommand = " >0"
+	// TermProto operating-mode commands ("T0" = Online, "T1" = Offline, "T2" = Autonomous).
+	OnlineModeCommand     = " T0"
+	OfflineModeCommand    = " T1"
+	AutonomousModeCommand = " T2"
+
+	// TermProto clock synchronization and commit commands.
+	TimeRequestSuffix    = "U8"  // T->S in DataEight ("<addr>0U8") requesting current host time
+	DateTimeWritePrefix  = " U1" // S->T in DataEleven ("<addr> U1YYMMDDHHMMSS")
+	DateTimeWriteLayout  = "060102150405"
+	ProgramNumberReadCmd = " T8" // S->T in DataEleven ("<addr> T8") -> terminal replies "<addr>0SV1..."
+	ParameterCommitCmd   = " >9" // S->T in DataEleven ("<addr> >9")
+	MasterCommitCmd      = " Y9" // S->T in DataEleven ("<addr> Y9")
+	BufferResetCmd       = " -00"
 
 	// DataAck status codes (bytes 4..5 of BlockDataAck 0x0013).
 	// Verified against live terminal packet captures (1,130x 0x0003 ACK, 1x 0x0004 NACK).

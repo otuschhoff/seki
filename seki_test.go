@@ -57,7 +57,7 @@ func testConfig(tmpDir, pushTarget string) config.Config {
 				GID:              0,
 				DID:              0,
 				DeviceRangeStart: 0,
-				DeviceRangeEnd:   8,
+				DeviceRangeEnd:   1, // @@ (master) + @A (sub-terminal)
 				BPS:              9600,
 				Mode:             config.Mode7E1,
 				Encoding:         charset.ISO88591,
@@ -106,8 +106,8 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 					break
 				}
 			}
-			line := strings.TrimRight(charset.DecodeUTF16BE(raw), "\r\n")
-			if line == "<-e" {
+			line := strings.TrimRight(charset.DecodeUTF16BE(raw), "\r\n\x00")
+			if line == "<-e>" {
 				_, _ = conn.Write(ack16)
 				return
 			}
@@ -138,25 +138,31 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 	if err := term.SendStatus(); err != nil {
 		t.Fatalf("SendStatus: %v", err)
 	}
-	if _, err := term.SendBooking("@@ X00000000"); err != nil {
-		t.Fatalf("SendBooking blacklisted: %v", err)
+	// Real hardware status ("0" at index 2, "S" at index 3) and U8 clock request must NOT reach :3005.
+	if _, err := term.SendBooking("@@0SV12612181720660-00-X-001"); err != nil {
+		t.Fatalf("SendBooking SV status: %v", err)
 	}
-	wantSwipe := "@@ B000011320261218083000"
+	if _, err := term.SendBooking("@@0U8"); err != nil {
+		t.Fatalf("SendBooking U8 clock request: %v", err)
+	}
+	wantSwipe := "@@0B11261218083000200100113"
 	if _, err := term.SendBooking(wantSwipe); err != nil {
 		t.Fatalf("SendBooking swipe: %v", err)
 	}
 
-	select {
-	case got := <-pushedCh:
-		if got != wantSwipe {
-			t.Fatalf("pushed booking=%q, want %q", got, wantSwipe)
+	for _, want := range []string{"<-c EXAMPLE -s STREAM01>", wantSwipe} {
+		select {
+		case got := <-pushedCh:
+			if got != want {
+				t.Fatalf("pushed frame=%q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for :3005 frame %q", want)
 		}
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for booking push to mock :3005")
 	}
 
 	sendRecPath := filepath.Join(tmpDir, "SEND.REC")
-	sendRecContent := "000-00\r\n@@ Y0000011300410FFFFFFFF00\r\n@@ Y10000402\r\n"
+	sendRecContent := "000-00\r\n@@ Y0000011300410FFFFFFFF00\r\n@@ Y10000402\r\n@@ Y9\r\n"
 	if err := os.WriteFile(sendRecPath, []byte(sendRecContent), 0o640); err != nil {
 		t.Fatalf("write SEND.REC: %v", err)
 	}
@@ -222,10 +228,21 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 	if livePulses < 1 {
 		t.Fatalf("expected >=1 LivePulse, got %d", livePulses)
 	}
-	if len(acked) < 2 {
-		t.Fatalf("expected >=2 DataEightAcks, got %d", len(acked))
+	if len(acked) < 3 {
+		t.Fatalf("expected >=3 DataEightAcks, got %d", len(acked))
 	}
-	if len(recs) != 3 || recs[0] != "@@ Y0000011300410FFFFFFFF00" || recs[1] != "@@ Y10000402" || recs[2] != "@@ >0" {
+	// Expected DataEleven commands received by simulated terminal:
+	// 1) "@@ U1..." auto-reply to "@@0U8"
+	// 2..5) MasterRecordDownload: "@@ Y0...", "@@ Y1...", "@@ Y9", "@A Y9"
+	// 6..7) Graceful Offline shutdown: "@@ T1", "@A T1"
+	if len(recs) != 7 ||
+		!strings.HasPrefix(recs[0], "@@ U1") ||
+		recs[1] != "@@ Y0000011300410FFFFFFFF00" ||
+		recs[2] != "@@ Y10000402" ||
+		recs[3] != "@@ Y9" ||
+		recs[4] != "@A Y9" ||
+		recs[5] != "@@ T1" ||
+		recs[6] != "@A T1" {
 		t.Fatalf("unexpected terminal DataEleven records: %#v", recs)
 	}
 }
