@@ -1,0 +1,174 @@
+// Package sim provides a lightweight UDP TermProto terminal simulator for offline
+// end-to-end verification of seki without touching physical door hardware.
+package sim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+
+	"github.com/otuschhoff/seki/internal/TermProto"
+	"github.com/otuschhoff/seki/internal/charset"
+)
+
+// Terminal simulates a TermProto-compatible UDP terminal.
+type Terminal struct {
+	serverAddr *net.UDPAddr
+	conn       *net.UDPConn
+	enc        charset.Encoding
+	logger     *slog.Logger
+
+	mu           sync.Mutex
+	seq          uint16
+	configured   bool
+	receivedRecs []string
+	ackedSwipes  []uint16
+	livePulses   int
+	wg           sync.WaitGroup
+	cancel       context.CancelFunc
+}
+
+// NewTerminal creates a simulated terminal bound to listenAddr (e.g. "127.0.0.1:0")
+// talking to serverAddr.
+func NewTerminal(listenAddr, serverAddr string, logger *slog.Logger) (*Terminal, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	laddr, err := net.ResolveUDPAddr("udp", listenAddr)
+	if err != nil {
+		return nil, err
+	}
+	saddr, err := net.ResolveUDPAddr("udp", serverAddr)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		return nil, err
+	}
+	return &Terminal{
+		serverAddr: saddr,
+		conn:       conn,
+		enc:        charset.ISO88591,
+		logger:     logger.With("component", "sim-terminal"),
+	}, nil
+}
+
+// Start runs the simulator receive loop.
+func (t *Terminal) Start(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	t.cancel = cancel
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.loop(runCtx)
+	}()
+}
+
+// Stop closes the simulated terminal socket.
+func (t *Terminal) Stop() error {
+	if t.cancel != nil {
+		t.cancel()
+	}
+	err := t.conn.Close()
+	t.wg.Wait()
+	return err
+}
+
+// SendConfigRequest sends a BlockConfigRequest to seki.
+func (t *Terminal) SendConfigRequest(version uint16) error {
+	raw, err := TermProto.Encode(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigRequest, ConfigVersion: version})
+	if err != nil {
+		return err
+	}
+	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
+	return err
+}
+
+// SendStatus sends a 68-byte Status heartbeat (expects LivePulse).
+func (t *Terminal) SendStatus() error {
+	t.mu.Lock()
+	t.seq = TermProto.NextSeq(t.seq)
+	seq := t.seq
+	t.mu.Unlock()
+	raw, err := TermProto.Encode(TermProto.Packet{Seq: seq, Type: TermProto.BlockDataEight, HasPayload: false})
+	if err != nil {
+		return err
+	}
+	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
+	return err
+}
+
+// SendBooking sends a DataEight booking record (expects DataEightAck).
+func (t *Terminal) SendBooking(record string) (uint16, error) {
+	t.mu.Lock()
+	t.seq = TermProto.NextSeq(t.seq)
+	seq := t.seq
+	t.mu.Unlock()
+	raw, err := TermProto.Encode(TermProto.Packet{
+		Seq:        seq,
+		Type:       TermProto.BlockDataEight,
+		HasPayload: true,
+		RawPayload: charset.Encode(record, t.enc),
+	})
+	if err != nil {
+		return 0, err
+	}
+	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
+	return seq, err
+}
+
+// Snapshot returns a copy of all records received via DataEleven/DataTwelve and ACK stats.
+func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []uint16, livePulses int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	recs := append([]string(nil), t.receivedRecs...)
+	acks := append([]uint16(nil), t.ackedSwipes...)
+	return t.configured, recs, acks, t.livePulses
+}
+
+func (t *Terminal) loop(ctx context.Context) {
+	buf := make([]byte, 2048)
+	for {
+		n, from, err := t.conn.ReadFromUDP(buf)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		pkt, err := TermProto.Decode(buf[:n])
+		if err != nil {
+			t.logger.Warn("sim-terminal decode error", "err", err)
+			continue
+		}
+		switch pkt.Type {
+		case TermProto.BlockConfigData:
+			t.mu.Lock()
+			t.configured = true
+			t.mu.Unlock()
+		case TermProto.BlockLivePulse:
+			t.mu.Lock()
+			t.livePulses++
+			t.mu.Unlock()
+		case TermProto.BlockDataEightAck:
+			t.mu.Lock()
+			t.ackedSwipes = append(t.ackedSwipes, pkt.Seq)
+			t.mu.Unlock()
+		case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
+			rec := pkt.PayloadString(t.enc)
+			t.mu.Lock()
+			t.receivedRecs = append(t.receivedRecs, rec)
+			t.mu.Unlock()
+			ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: 0})
+			if err == nil {
+				_, _ = t.conn.WriteToUDP(ack, from)
+			}
+		default:
+			t.logger.Debug(fmt.Sprintf("sim-terminal got block type %d", pkt.Type))
+		}
+	}
+}

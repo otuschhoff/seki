@@ -1,0 +1,325 @@
+// Package TermProto implements the TermProto-compatible UDP DataBlock wire
+// protocol (port 30464) and per-terminal actor state machine.
+package TermProto
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+
+	"github.com/otuschhoff/seki/internal/charset"
+)
+
+// BlockType identifies a TermProto UDP DataBlock packet type (bytes 2..3 big-endian).
+type BlockType uint16
+
+const (
+	BlockLivePulse     BlockType = 0x0000 // Server -> Terminal keepalive (4 bytes)
+	BlockConfigRequest BlockType = 0x0001 // Terminal -> Server config request (4 or 6 bytes)
+	BlockConfigData    BlockType = 0x0002 // Server -> Terminal config response (56 bytes)
+	BlockReset         BlockType = 0x0003 // Server -> Terminal reset (4 bytes)
+	BlockDataEight     BlockType = 0x0008 // Terminal -> Server status (68B) or booking (>68B)
+	BlockDataEightAck  BlockType = 0x0009 // Server -> Terminal ACK for DataEight (4 bytes)
+	BlockDataEleven    BlockType = 0x0011 // Server -> Terminal command/record (10B hdr + data + NUL)
+	BlockDataTwelve    BlockType = 0x0012 // Server -> Terminal short command/record (6B hdr + data + NUL)
+	BlockDataAck       BlockType = 0x0013 // Terminal -> Server ACK for DataEleven/DataTwelve
+
+	// Encrypted variants (0x0F00 | BlockType), recognized for diagnostics.
+	BlockEncConfigRequest BlockType = 0x0F01
+	BlockEncDataEight     BlockType = 0x0F08
+	BlockEncDataAck       BlockType = 0x0F13
+)
+
+const (
+	HeaderLen     = 4
+	ConfigDataLen = 56
+	StatusLen     = 68
+	DataElevenHdr = 10
+	DataTwelveHdr = 6
+	MaxPacketLen  = 512
+)
+
+var (
+	ErrPacketTooShort  = errors.New("TermProto: packet shorter than 4-byte header")
+	ErrInvalidLength   = errors.New("TermProto: invalid packet length for block type")
+	ErrUnsupportedType = errors.New("TermProto: unsupported block type")
+	ErrPayloadTooLarge = errors.New("TermProto: payload exceeds 512-byte UDP block limit")
+)
+
+// NextSeq increments a TermProto 16-bit sequence number, wrapping 65535 -> 1
+// (wrapping 65535 -> 1 per the TermProto DataBlock wire specification).
+func NextSeq(seq uint16) uint16 {
+	if seq == 0xFFFF {
+		return 1
+	}
+	return seq + 1
+}
+
+// Packet is a decoded TermProto UDP DataBlock.
+type Packet struct {
+	Seq  uint16
+	Type BlockType
+
+	// ConfigRequest fields (BlockConfigRequest)
+	ConfigVersion uint16
+
+	// ConfigData fields (BlockConfigData, 56 bytes)
+	Config *ConfigData
+
+	// Status / DataEight fields (BlockDataEight)
+	StatusHeader [64]byte // bytes 4..67
+	HasPayload   bool     // true when len(raw) > 68 (DataEight booking/record)
+	RawPayload   []byte   // bytes 68..len-2 (excluding trailing NUL)
+
+	// DataEleven / DataTwelve fields (BlockDataEleven, BlockDataTwelve)
+	LastRecvSeq uint16 // bytes 4..5 in DataEleven
+	DeviceID    uint16 // bytes 8..9 in DataEleven, bytes 4..5 in DataTwelve
+
+	// DataAck fields (BlockDataAck)
+	AckStatus    uint16 // bytes 4..5
+	DialogAnswer []byte // bytes 6..len
+}
+
+// ConfigData holds the 52-byte payload of a BlockConfigData (total 56 bytes).
+type ConfigData struct {
+	ServerIP         [4]byte
+	GroupID          uint32
+	DeviceRangeStart uint32
+	DeviceRangeEnd   uint32
+	BPS              uint32
+	Mode             uint32
+	InterfaceType    uint32
+	Flags            uint32
+	PollTimeout      uint32
+	Reserve1         uint32
+	Reserve2         uint32
+	Reserve3         uint32
+	Reserve4         uint32
+}
+
+// ServerIPAddr returns ServerIP as a netip.Addr.
+func (c ConfigData) ServerIPAddr() netip.Addr {
+	return netip.AddrFrom4(c.ServerIP)
+}
+
+// PayloadString decodes RawPayload using the given terminal character encoding.
+func (p Packet) PayloadString(enc charset.Encoding) string {
+	return charset.Decode(p.RawPayload, enc)
+}
+
+// GroupAndDeviceID extracts the TermProto GID and DID from the first two bytes of
+// RawPayload (bytes - 64), returning ok=false if RawPayload is shorter than 2 bytes.
+func (p Packet) GroupAndDeviceID() (gid, did int, ok bool) {
+	if len(p.RawPayload) < 2 {
+		return 0, 0, false
+	}
+	return int(p.RawPayload[0]) - 64, int(p.RawPayload[1]) - 64, true
+}
+
+// Decode parses a raw UDP datagram into a Packet.
+func Decode(raw []byte) (Packet, error) {
+	if len(raw) < HeaderLen {
+		return Packet{}, fmt.Errorf("%w: got %d bytes", ErrPacketTooShort, len(raw))
+	}
+	pkt := Packet{
+		Seq:  binary.BigEndian.Uint16(raw[0:2]),
+		Type: BlockType(binary.BigEndian.Uint16(raw[2:4])),
+	}
+
+	switch pkt.Type {
+	case BlockLivePulse, BlockReset, BlockDataEightAck:
+		if len(raw) != HeaderLen {
+			return Packet{}, fmt.Errorf("%w: block %d expected 4 bytes, got %d", ErrInvalidLength, pkt.Type, len(raw))
+		}
+		return pkt, nil
+
+	case BlockConfigRequest, BlockEncConfigRequest:
+		if len(raw) >= 6 {
+			pkt.ConfigVersion = binary.BigEndian.Uint16(raw[4:6])
+		}
+		return pkt, nil
+
+	case BlockConfigData:
+		if len(raw) < ConfigDataLen {
+			return Packet{}, fmt.Errorf("%w: ConfigData expected %d bytes, got %d", ErrInvalidLength, ConfigDataLen, len(raw))
+		}
+		cd := &ConfigData{
+			GroupID:          binary.BigEndian.Uint32(raw[8:12]),
+			DeviceRangeStart: binary.BigEndian.Uint32(raw[12:16]),
+			DeviceRangeEnd:   binary.BigEndian.Uint32(raw[16:20]),
+			BPS:              binary.BigEndian.Uint32(raw[20:24]),
+			Mode:             binary.BigEndian.Uint32(raw[24:28]),
+			InterfaceType:    binary.BigEndian.Uint32(raw[28:32]),
+			Flags:            binary.BigEndian.Uint32(raw[32:36]),
+			PollTimeout:      binary.BigEndian.Uint32(raw[36:40]),
+			Reserve1:         binary.BigEndian.Uint32(raw[40:44]),
+			Reserve2:         binary.BigEndian.Uint32(raw[44:48]),
+			Reserve3:         binary.BigEndian.Uint32(raw[48:52]),
+			Reserve4:         binary.BigEndian.Uint32(raw[52:56]),
+		}
+		copy(cd.ServerIP[:], raw[4:8])
+		pkt.Config = cd
+		return pkt, nil
+
+	case BlockDataEight:
+		if len(raw) < StatusLen {
+			return Packet{}, fmt.Errorf("%w: DataEight/Status expected >= %d bytes, got %d", ErrInvalidLength, StatusLen, len(raw))
+		}
+		copy(pkt.StatusHeader[:], raw[4:StatusLen])
+		if len(raw) > StatusLen {
+			pkt.HasPayload = true
+			// Trailing NUL byte at len(raw)-1 matches DataEight.getDataAsString() (len - 68 - 1).
+			end := len(raw) - 1
+			if raw[end] != 0x00 {
+				end = len(raw)
+			}
+			pkt.RawPayload = append([]byte(nil), raw[StatusLen:end]...)
+		}
+		return pkt, nil
+
+	case BlockDataEleven:
+		if len(raw) < DataElevenHdr+1 {
+			return Packet{}, fmt.Errorf("%w: DataEleven expected >= %d bytes, got %d", ErrInvalidLength, DataElevenHdr+1, len(raw))
+		}
+		pkt.LastRecvSeq = binary.BigEndian.Uint16(raw[4:6])
+		pkt.DeviceID = binary.BigEndian.Uint16(raw[8:10])
+		end := len(raw) - 1
+		if raw[end] != 0x00 {
+			end = len(raw)
+		}
+		pkt.HasPayload = true
+		pkt.RawPayload = append([]byte(nil), raw[DataElevenHdr:end]...)
+		return pkt, nil
+
+	case BlockDataTwelve:
+		if len(raw) < DataTwelveHdr+1 {
+			return Packet{}, fmt.Errorf("%w: DataTwelve expected >= %d bytes, got %d", ErrInvalidLength, DataTwelveHdr+1, len(raw))
+		}
+		pkt.DeviceID = binary.BigEndian.Uint16(raw[4:6])
+		end := len(raw) - 1
+		if raw[end] != 0x00 {
+			end = len(raw)
+		}
+		pkt.HasPayload = true
+		pkt.RawPayload = append([]byte(nil), raw[DataTwelveHdr:end]...)
+		return pkt, nil
+
+	case BlockDataAck:
+		if len(raw) < 6 {
+			return Packet{}, fmt.Errorf("%w: DataAck expected >= 6 bytes, got %d", ErrInvalidLength, len(raw))
+		}
+		pkt.AckStatus = binary.BigEndian.Uint16(raw[4:6])
+		if len(raw) > 6 {
+			pkt.DialogAnswer = append([]byte(nil), raw[6:]...)
+		}
+		return pkt, nil
+
+	default:
+		return pkt, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
+	}
+}
+
+// Encode serializes a Packet into its exact TermProto UDP wire bytes.
+func Encode(pkt Packet) ([]byte, error) {
+	switch pkt.Type {
+	case BlockLivePulse, BlockReset, BlockDataEightAck:
+		buf := make([]byte, HeaderLen)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
+		return buf, nil
+
+	case BlockConfigRequest:
+		if pkt.ConfigVersion == 0 {
+			buf := make([]byte, HeaderLen)
+			binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+			binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
+			return buf, nil
+		}
+		buf := make([]byte, 6)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(pkt.Type))
+		binary.BigEndian.PutUint16(buf[4:6], pkt.ConfigVersion)
+		return buf, nil
+
+	case BlockConfigData:
+		if pkt.Config == nil {
+			return nil, errors.New("TermProto: ConfigData packet missing Config struct")
+		}
+		buf := make([]byte, ConfigDataLen)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockConfigData))
+		copy(buf[4:8], pkt.Config.ServerIP[:])
+		binary.BigEndian.PutUint32(buf[8:12], pkt.Config.GroupID)
+		binary.BigEndian.PutUint32(buf[12:16], pkt.Config.DeviceRangeStart)
+		binary.BigEndian.PutUint32(buf[16:20], pkt.Config.DeviceRangeEnd)
+		binary.BigEndian.PutUint32(buf[20:24], pkt.Config.BPS)
+		binary.BigEndian.PutUint32(buf[24:28], pkt.Config.Mode)
+		binary.BigEndian.PutUint32(buf[28:32], pkt.Config.InterfaceType)
+		binary.BigEndian.PutUint32(buf[32:36], pkt.Config.Flags)
+		binary.BigEndian.PutUint32(buf[36:40], pkt.Config.PollTimeout)
+		binary.BigEndian.PutUint32(buf[40:44], pkt.Config.Reserve1)
+		binary.BigEndian.PutUint32(buf[44:48], pkt.Config.Reserve2)
+		binary.BigEndian.PutUint32(buf[48:52], pkt.Config.Reserve3)
+		binary.BigEndian.PutUint32(buf[52:56], pkt.Config.Reserve4)
+		return buf, nil
+
+	case BlockDataEight:
+		n := StatusLen
+		if pkt.HasPayload {
+			n += len(pkt.RawPayload) + 1
+		}
+		if n > MaxPacketLen {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		}
+		buf := make([]byte, n)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataEight))
+		copy(buf[4:StatusLen], pkt.StatusHeader[:])
+		if pkt.HasPayload {
+			copy(buf[StatusLen:StatusLen+len(pkt.RawPayload)], pkt.RawPayload)
+			buf[n-1] = 0x00
+		}
+		return buf, nil
+
+	case BlockDataEleven:
+		n := DataElevenHdr + len(pkt.RawPayload) + 1
+		if n > MaxPacketLen {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		}
+		buf := make([]byte, n)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataEleven))
+		binary.BigEndian.PutUint16(buf[4:6], pkt.LastRecvSeq)
+		// bytes 6..7 remain 0
+		binary.BigEndian.PutUint16(buf[8:10], pkt.DeviceID)
+		copy(buf[DataElevenHdr:DataElevenHdr+len(pkt.RawPayload)], pkt.RawPayload)
+		buf[n-1] = 0x00
+		return buf, nil
+
+	case BlockDataTwelve:
+		n := DataTwelveHdr + len(pkt.RawPayload) + 1
+		if n > MaxPacketLen {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		}
+		buf := make([]byte, n)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataTwelve))
+		binary.BigEndian.PutUint16(buf[4:6], pkt.DeviceID)
+		copy(buf[DataTwelveHdr:DataTwelveHdr+len(pkt.RawPayload)], pkt.RawPayload)
+		buf[n-1] = 0x00
+		return buf, nil
+
+	case BlockDataAck:
+		n := 6 + len(pkt.DialogAnswer)
+		buf := make([]byte, n)
+		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
+		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataAck))
+		binary.BigEndian.PutUint16(buf[4:6], pkt.AckStatus)
+		copy(buf[6:], pkt.DialogAnswer)
+		return buf, nil
+
+	default:
+		return nil, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
+	}
+}

@@ -1,0 +1,117 @@
+// Package observability exposes Prometheus-format /metrics and JSON /healthz
+// HTTP endpoints using only the Go standard library.
+package observability
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/otuschhoff/seki/internal/apppush"
+	"github.com/otuschhoff/seki/internal/orders"
+)
+
+// Server serves /metrics and /healthz on a dedicated management address.
+type Server struct {
+	addr   string
+	cp     orders.ControlPlane
+	mgr    *orders.Manager
+	push   *apppush.Client
+	logger *slog.Logger
+	srv    *http.Server
+}
+
+// NewServer creates an observability HTTP server.
+func NewServer(addr string, cp orders.ControlPlane, mgr *orders.Manager, push *apppush.Client, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Server{
+		addr:   addr,
+		cp:     cp,
+		mgr:    mgr,
+		push:   push,
+		logger: logger.With("component", "observability"),
+	}
+}
+
+// Start begins serving HTTP in a background goroutine.
+func (s *Server) Start() error {
+	if s.addr == "" {
+		return nil
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/metrics", s.handleMetrics)
+
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return fmt.Errorf("listen observability %q: %w", s.addr, err)
+	}
+	s.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Error("observability server error", "err", err)
+		}
+	}()
+	s.logger.Info("observability listening", "addr", ln.Addr().String())
+	return nil
+}
+
+// Stop gracefully shuts down the HTTP server.
+func (s *Server) Stop(ctx context.Context) error {
+	if s.srv == nil {
+		return nil
+	}
+	return s.srv.Shutdown(ctx)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	health := s.cp.StreamHealth()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":    "ok",
+		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"terminals": health,
+	})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	var b strings.Builder
+	b.WriteString("# HELP seki_terminal_online 1 if terminal seen within alive_timeout\n")
+	b.WriteString("# TYPE seki_terminal_online gauge\n")
+	for _, h := range s.cp.StreamHealth() {
+		v := 0
+		if h.Online {
+			v = 1
+		}
+		fmt.Fprintf(&b, "seki_terminal_online{terminal=%q,tid=%q,ip=%q} %d\n", h.Name, h.TerminalID, h.IP, v)
+		fmt.Fprintf(&b, "seki_terminal_packets_in_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsIn)
+		fmt.Fprintf(&b, "seki_terminal_packets_out_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.PacketsOut)
+		fmt.Fprintf(&b, "seki_terminal_retransmits_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.Retransmits)
+		fmt.Fprintf(&b, "seki_terminal_bookings_total{terminal=%q,tid=%q} %d\n", h.Name, h.TerminalID, h.BookingsTotal)
+	}
+	if s.mgr != nil {
+		tot, failed := s.mgr.Metrics()
+		fmt.Fprintf(&b, "seki_orders_total %d\n", tot)
+		fmt.Fprintf(&b, "seki_orders_failed_total %d\n", failed)
+	}
+	if s.push != nil {
+		spooled, pushed, filtered, errs := s.push.Metrics()
+		fmt.Fprintf(&b, "seki_bookings_spooled_total %d\n", spooled)
+		fmt.Fprintf(&b, "seki_bookings_pushed_total %d\n", pushed)
+		fmt.Fprintf(&b, "seki_bookings_filtered_total %d\n", filtered)
+		fmt.Fprintf(&b, "seki_bookings_push_errors_total %d\n", errs)
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = w.Write([]byte(b.String()))
+}
