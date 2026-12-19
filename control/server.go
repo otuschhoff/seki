@@ -78,6 +78,9 @@ func (s *Server) Handler() http.Handler {
 
 // Start binds the IPC listener and serves requests in a background goroutine.
 func (s *Server) Start(ctx context.Context) error {
+	if s.daemon == nil {
+		return errors.New("control: DaemonProvider is required")
+	}
 	ln, err := listenIPC(s.endpoint)
 	if err != nil {
 		return err
@@ -237,7 +240,15 @@ func (s *Server) handleListOrders(w http.ResponseWriter, _ *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"internal json encode error"}` + "\n"))
+		return
+	}
+	raw = append(raw, '\n')
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(raw)
 }

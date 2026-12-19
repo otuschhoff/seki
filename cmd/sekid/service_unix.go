@@ -17,14 +17,19 @@ func runService(run func(ctx context.Context, notifyReady func(string)) error) e
 
 	var stopWatchdog func()
 	notifyReady := func(status string) {
-		_ = sdnotify.Ready(status)
-		stopWatchdog = sdnotify.StartWatchdog(ctx, slog.Default())
+		logger := slog.Default()
+		if err := sdnotify.Ready(status); err != nil {
+			logger.Warn("systemd READY=1 notification failed", "err", err)
+		}
+		stopWatchdog = sdnotify.StartWatchdog(ctx, logger)
 	}
 
 	err := run(ctx, notifyReady)
 	if stopWatchdog != nil {
 		stopWatchdog()
 	}
-	_ = sdnotify.Stopping()
+	if serr := sdnotify.Stopping(); serr != nil {
+		slog.Default().Warn("systemd STOPPING=1 notification failed", "err", serr)
+	}
 	return err
 }

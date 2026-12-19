@@ -16,6 +16,7 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
 const (
@@ -26,8 +27,6 @@ const (
 	eventLevelInfo        = 3
 	schedTickInterval     = 30 * time.Second
 	logPrefixRunes        = 4
-	dirPerm               = 0o750
-	filePerm              = 0o640
 )
 
 // Bridge synchronizes TimeAccess TimeAccess with TermProto-compatible terminals:
@@ -106,7 +105,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 		return nil
 	}
 	if b.cfg.WriteAuditLog && b.cfg.AuditDir != "" {
-		if err := os.MkdirAll(b.cfg.AuditDir, dirPerm); err != nil {
+		if err := os.MkdirAll(b.cfg.AuditDir, fsutil.DirPerm); err != nil {
 			return fmt.Errorf("create audit dir %q: %w", b.cfg.AuditDir, err)
 		}
 	}
@@ -200,7 +199,7 @@ func (b *Bridge) appendAuditLine(line string) {
 			b.auditFile = nil
 		}
 		fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", day))
-		f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
+		f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
 			b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
 			return
@@ -246,6 +245,13 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		b.syncsFailed.Add(1)
 		return fmt.Errorf("load employees: %w", err)
 	}
+
+	// Fast native in-memory path: pass Go structs directly to the TermProto UDP engine
+	// with zero LegacyBridge staging-file, UTF-16LE, or XML order serialization.
+	if dp, ok := b.transport.(DirectProvisioner); ok {
+		return b.syncDirect(ctx, dp, employees, terminals, badgeFilter)
+	}
+
 	sendRec, err := BuildSendRec(employees, terminals)
 	if err != nil {
 		b.syncsFailed.Add(1)
@@ -343,6 +349,56 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	}
 	b.syncsCompleted.Add(1)
 	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
+		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+	}
+	return nil
+}
+
+func (b *Bridge) syncDirect(ctx context.Context, dp DirectProvisioner, employees []Employee, terminals []Terminal, badgeFilter []BadgeQueueItem) error {
+	fullSync := len(badgeFilter) == 0
+	if err := dp.SyncMasterRecords(ctx, employees, terminals, fullSync); err != nil {
+		b.syncsFailed.Add(1)
+		return fmt.Errorf("direct SyncMasterRecords: %w", err)
+	}
+	if !fullSync {
+		b.syncsCompleted.Add(1)
+		if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("sekid: partial badge push complete (%d employees)", len(employees))); err != nil {
+			b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+		}
+		return nil
+	}
+
+	if err := dp.BroadcastCommit(ctx); err != nil {
+		b.syncsFailed.Add(1)
+		return fmt.Errorf("direct BroadcastCommit: %w", err)
+	}
+	now := time.Now().In(b.loc)
+	if b.cfg.SendDateTime {
+		if err := dp.SyncDateTime(ctx, now); err != nil {
+			b.syncsFailed.Add(1)
+			return fmt.Errorf("direct SyncDateTime: %w", err)
+		}
+	}
+	if b.cfg.SendDST {
+		if err := dp.SyncDST(ctx, now); err != nil {
+			b.syncsFailed.Add(1)
+			return fmt.Errorf("direct SyncDST: %w", err)
+		}
+	}
+
+	rules, err := b.store.LoadAccessRules(ctx)
+	if err != nil {
+		b.syncsFailed.Add(1)
+		return fmt.Errorf("load access rules: %w", err)
+	}
+	termCount, err := dp.SyncAccessRules(ctx, rules, terminals)
+	if err != nil {
+		b.syncsFailed.Add(1)
+		return fmt.Errorf("direct SyncAccessRules: %w", err)
+	}
+
+	b.syncsCompleted.Add(1)
+	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("sekid: full terminal sync complete (%d employees, %d access-rule terminals)", len(employees), termCount)); err != nil {
 		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
 	}
 	return nil

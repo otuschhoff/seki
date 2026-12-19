@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -52,5 +53,19 @@ func TestSetupWithUDPSyslog(t *testing.T) {
 	// local0 (16)*8 + warn (4) = 132
 	if !strings.HasPrefix(msg, "<132>1 ") || !strings.Contains(msg, "sekid-test") || !strings.Contains(msg, "tid=0100") {
 		t.Fatalf("unexpected RFC5424 syslog frame: %q", msg)
+	}
+
+	// Verify CR/LF injection in message or attributes is neutralized and inline slog.Group expands cleanly.
+	logger.Error("line1\r\nforged", "detail", "a\nb\rc", slog.Group("db", "host", "sql01", "port", 1433))
+	n, _, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom syslog sanitized: %v", err)
+	}
+	sanitized := string(buf[:n])
+	if strings.ContainsAny(sanitized, "\r\n") {
+		t.Fatalf("syslog frame must not contain raw CR/LF: %q", sanitized)
+	}
+	if !strings.Contains(sanitized, "line1  forged") || !strings.Contains(sanitized, "detail=a b c") || !strings.Contains(sanitized, "db.host=sql01 db.port=1433") {
+		t.Fatalf("unexpected sanitized syslog frame: %q", sanitized)
 	}
 }

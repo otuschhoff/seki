@@ -154,34 +154,15 @@ func (h *SyslogHandler) Handle(_ context.Context, r slog.Record) error {
 
 	var b strings.Builder
 	// RFC 5424: <PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID MSGID - MSG
-	fmt.Fprintf(&b, "<%d>1 %s %s %s %d - - %s",
+	fmt.Fprintf(&b, "<%d>1 %s %s %s %d - - ",
 		pri,
 		ts.UTC().Format(time.RFC3339),
 		h.hostname,
 		h.tag,
 		h.pid,
-		r.Message,
 	)
-	writeAttr := func(a slog.Attr) {
-		if a.Equal(slog.Attr{}) {
-			return
-		}
-		b.WriteByte(' ')
-		if h.group != "" {
-			b.WriteString(h.group)
-			b.WriteByte('.')
-		}
-		b.WriteString(a.Key)
-		b.WriteByte('=')
-		b.WriteString(fmt.Sprint(a.Value.Any()))
-	}
-	for _, a := range h.attrs {
-		writeAttr(a)
-	}
-	r.Attrs(func(a slog.Attr) bool {
-		writeAttr(a)
-		return true
-	})
+	writeSanitizedString(&b, r.Message)
+	appendFormattedAttrs(&b, h.group, h.attrs, r, true)
 	if h.network == "tcp" {
 		b.WriteByte('\n')
 	}

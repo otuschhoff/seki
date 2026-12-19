@@ -20,6 +20,7 @@ import (
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/internal/fsutil"
 	"github.com/otuschhoff/seki/sim"
 )
 
@@ -188,9 +189,15 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Verify zero SEND.REC file was staged on disk in in-memory mode.
-	if _, err := os.Stat(filepath.Join(tmpDir, "SEND.REC")); err == nil {
-		t.Fatal("in-memory mode should not stage SEND.REC on disk")
+	// Verify zero LegacyBridge staging, order-store, or apppush spool files were created in direct native mode.
+	for _, forbidden := range []string{"SEND.REC", "PARA.rec", "orders.json", "stream01.booking"} {
+		if _, err := os.Stat(filepath.Join(tmpDir, forbidden)); err == nil {
+			t.Fatalf("direct native in-memory mode should not write %s on disk", forbidden)
+		}
+	}
+	// Verify sub-terminal commit "@A Y9" was also dispatched on full sync.
+	if !strings.Contains(joined, "@A Y9") {
+		t.Fatalf("expected RS-485 sub-terminal commit @A Y9, got:\n%s", joined)
 	}
 }
 
@@ -422,8 +429,8 @@ func TestLoadConfigEnvSQLDSNOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := AtomicWriteFile(cfgPath, raw, 0o600); err != nil {
-		t.Fatalf("AtomicWriteFile: %v", err)
+	if err := fsutil.AtomicWriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("fsutil.AtomicWriteFile: %v", err)
 	}
 	const wantDSN = "sqlserver://envuser@db.example:1433?database=TimeAccess&encrypt=true"
 	t.Setenv(EnvSQLDSN, wantDSN)

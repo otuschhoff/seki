@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const clientRequestTimeout = 15 * time.Second
+const (
+	clientRequestTimeout    = 15 * time.Second
+	maxControlResponseBytes = 4 << 20 // 4 MiB safety cap on IPC JSON responses
+)
 
 // Client talks to a local sekid instance over its Unix socket or Windows Named Pipe.
 type Client struct {
@@ -103,7 +106,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, dst any) error
 	}
 	defer res.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxControlResponseBytes))
 	if err != nil {
 		return fmt.Errorf("read sekid response: %w", err)
 	}

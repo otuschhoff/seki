@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.4.0"
+var version = "0.4.1"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -105,6 +105,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		return err
 	}
 	defer func() { _ = closeLog() }()
+	slog.SetDefault(logger)
 
 	endpoint := strings.TrimSpace(f.controlSocket)
 	if endpoint == "" {
@@ -130,6 +131,20 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 			cfgCopy := cfg
 			accCfg.Seki = &cfgCopy
 		}
+		var transport TimeAccess.Transport
+		if accCfg.Mode == TimeAccess.ModeInMemory {
+			// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
+			tOpts := []seki.Option{
+				seki.WithAppPush(false),
+				seki.WithHelperServer(false),
+			}
+			if f.readOnly || cfg.ReadOnly {
+				tOpts = append(tOpts, seki.WithReadOnly(true))
+			}
+			logger.Info("TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
+				"read_only", f.readOnly || cfg.ReadOnly || accCfg.Seki.ReadOnly)
+			transport = TimeAccess.NewInMemoryTransport(accCfg, logger, tOpts...)
+		}
 		rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
 		if err != nil {
 			return fmt.Errorf("init TimeAccess sql store: %w", err)
@@ -147,7 +162,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 			_ = rawStore.Close()
 			return fmt.Errorf("init TimeAccess booking buffer: %w", err)
 		}
-		accBridge, err = TimeAccess.NewBridge(accCfg, accStore, nil, logger)
+		accBridge, err = TimeAccess.NewBridge(accCfg, accStore, transport, logger)
 		if err != nil {
 			_ = accStore.Close()
 			return fmt.Errorf("init TimeAccess bridge: %w", err)
@@ -308,5 +323,3 @@ func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 func (p *TimeAccessDBProvider) TriggerSync(ctx context.Context) error {
 	return p.bridge.SyncNow(ctx, nil)
 }
-
-var _ *slog.Logger // keep slog import clear when extended

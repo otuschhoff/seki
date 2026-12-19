@@ -24,6 +24,7 @@ import (
 const (
 	defaultBufferReplayInterval = 10 * time.Second
 	defaultBufferFileName       = "timeaccess_bookings.spool"
+	defaultMSSQLPort            = "1433"
 	bufferScannerMaxBytes       = 64 * 1024
 )
 
@@ -55,7 +56,7 @@ func SanitizeDSN(dsn string) DSNInfo {
 	info.Server = u.Hostname()
 	info.Port = u.Port()
 	if info.Port == "" {
-		info.Port = "1433"
+		info.Port = defaultMSSQLPort
 	}
 	if u.User != nil {
 		info.Username = u.User.Username()
@@ -103,8 +104,11 @@ type BufferedStore struct {
 	replayInterval time.Duration
 	logger         *slog.Logger
 
-	mu       sync.Mutex // guards spool file writes, offset updates, and compaction
-	offset   int64
+	fileMu     sync.Mutex // guards appendFile, offset, and compaction (never held across SQL I/O)
+	appendFile *os.File
+	offset     int64
+
+	replayMu sync.Mutex // serializes DrainOnce replays
 	pending  atomic.Int64
 	replayed atomic.Uint64
 
@@ -112,9 +116,11 @@ type BufferedStore struct {
 	lastError    string
 	lastReplayAt time.Time
 
-	wakeCh chan struct{}
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	lifecycleMu sync.Mutex
+	started     bool
+	cancel      context.CancelFunc
+	wakeCh      chan struct{}
+	wg          sync.WaitGroup
 }
 
 // NewBufferedStore wraps inner with durable booking buffering at bufferPath.
@@ -150,11 +156,20 @@ func NewBufferedStore(inner Store, bufferPath string, replayInterval time.Durati
 	return bs, nil
 }
 
-// StartReplay starts the background SQL catch-up worker.
+// StartReplay starts the background SQL catch-up worker. Calling StartReplay
+// more than once without StopReplay is a no-op.
 func (s *BufferedStore) StartReplay(ctx context.Context) {
+	s.lifecycleMu.Lock()
+	if s.started {
+		s.lifecycleMu.Unlock()
+		return
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
+	s.started = true
 	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
+
 	go func() {
 		defer s.wg.Done()
 		s.replayLoop(runCtx)
@@ -164,10 +179,20 @@ func (s *BufferedStore) StartReplay(ctx context.Context) {
 	}
 }
 
-// StopReplay stops the background catch-up worker cleanly.
+// StopReplay stops the background catch-up worker cleanly. Safe to call multiple times.
 func (s *BufferedStore) StopReplay() {
-	if s.cancel != nil {
-		s.cancel()
+	s.lifecycleMu.Lock()
+	if !s.started {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	cancel := s.cancel
+	s.cancel = nil
+	s.started = false
+	s.lifecycleMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	s.wg.Wait()
 }
@@ -221,7 +246,14 @@ func (s *BufferedStore) WriteEvent(ctx context.Context, level int, msg string) e
 
 func (s *BufferedStore) Close() error {
 	s.StopReplay()
-	return s.inner.Close()
+	s.fileMu.Lock()
+	var closeErr error
+	if s.appendFile != nil {
+		closeErr = s.appendFile.Close()
+		s.appendFile = nil
+	}
+	s.fileMu.Unlock()
+	return errors.Join(closeErr, s.inner.Close())
 }
 
 // InsertBooking writes directly to SQL Server when healthy and no backlog exists.
@@ -248,24 +280,71 @@ func (s *BufferedStore) InsertBooking(ctx context.Context, b ParsedBooking) erro
 }
 
 // DrainOnce attempts to replay all currently buffered bookings to SQL Server in FIFO order.
-// Returns the number of bookings replayed and the first error encountered (if any).
+// fileMu is NEVER held across SQL I/O so live bookings can still be appended concurrently
+// without stalling terminal ACKs. Compaction re-stats the spool under fileMu so newly
+// appended records are never truncated.
 func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+
+	replayed := 0
+	for {
+		if ctx.Err() != nil {
+			return replayed, ctx.Err()
+		}
+		line, nextOffset, done, err := s.readNextBufferedLine()
+		if err != nil {
+			return replayed, err
+		}
+		if done {
+			break
+		}
+
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			var b ParsedBooking
+			if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
+				s.logger.Warn("skipping corrupt buffered booking line", "err", jerr)
+			} else {
+				if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
+					s.recordError(ierr)
+					return replayed, ierr
+				}
+				replayed++
+				s.replayed.Add(1)
+			}
+		}
+
+		s.advanceOffset(nextOffset)
+	}
+
+	if replayed > 0 {
+		s.errMu.Lock()
+		s.lastError = ""
+		s.lastReplayAt = time.Now().UTC()
+		s.errMu.Unlock()
+		s.logger.Info("replayed buffered bookings to TimeAccess SQL", "count", replayed, "remaining", s.pending.Load())
+	}
+	return replayed, nil
+}
+
+func (s *BufferedStore) readNextBufferedLine() (line []byte, nextOffset int64, done bool, err error) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 
 	f, err := os.Open(s.bufferPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.pending.Store(0)
-			return 0, nil
+			return nil, 0, true, nil
 		}
-		return 0, err
+		return nil, 0, false, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return nil, 0, false, err
 	}
 	if s.offset > info.Size() {
 		s.offset = 0
@@ -276,67 +355,41 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 			_ = f.Close()
 			s.compactLocked()
 		}
-		return 0, nil
+		return nil, 0, true, nil
 	}
 	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
-		return 0, err
+		return nil, 0, false, err
 	}
 
 	r := bufio.NewReaderSize(f, bufferScannerMaxBytes)
-	replayed := 0
-	for {
-		if ctx.Err() != nil {
-			return replayed, ctx.Err()
-		}
-		line, err := r.ReadBytes('\n')
-		if len(line) == 0 && errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			return replayed, err
-		}
-		// If a trailing line lacks '\n', wait until complete.
-		if line[len(line)-1] != '\n' {
-			break
-		}
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed != "" {
-			var b ParsedBooking
-			if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
-				s.logger.Warn("skipping corrupt buffered booking line", "offset", s.offset, "err", jerr)
-			} else {
-				if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
-					s.recordError(ierr)
-					return replayed, ierr
-				}
-				replayed++
-				s.replayed.Add(1)
-			}
-		}
-		s.offset += int64(len(line))
-		s.saveOffsetLocked(s.offset)
-		if cur := s.pending.Add(-1); cur < 0 {
-			s.pending.Store(0)
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	line, err = r.ReadBytes('\n')
+	if len(line) == 0 && errors.Is(err, io.EOF) {
+		return nil, 0, true, nil
 	}
-
-	if replayed > 0 {
-		s.errMu.Lock()
-		s.lastError = ""
-		s.lastReplayAt = time.Now().UTC()
-		s.errMu.Unlock()
-		s.logger.Info("replayed buffered bookings to TimeAccess SQL", "count", replayed, "remaining", s.pending.Load())
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, 0, false, err
 	}
+	// If a trailing line lacks '\n', wait until complete.
+	if line[len(line)-1] != '\n' {
+		return nil, 0, true, nil
+	}
+	return line, s.offset + int64(len(line)), false, nil
+}
 
-	if s.offset >= info.Size() {
-		_ = f.Close()
+func (s *BufferedStore) advanceOffset(nextOffset int64) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+
+	s.offset = nextOffset
+	s.saveOffsetLocked(s.offset)
+	if cur := s.pending.Add(-1); cur < 0 {
+		s.pending.Store(0)
+	}
+	// Only compact when our cursor has truly caught up with the current on-disk EOF.
+	if info, err := os.Stat(s.bufferPath); err == nil && info.Size() > 0 && s.offset >= info.Size() {
 		s.compactLocked()
 		s.pending.Store(0)
 	}
-	return replayed, nil
 }
 
 func (s *BufferedStore) replayLoop(ctx context.Context) {
@@ -383,21 +436,23 @@ func (s *BufferedStore) appendBuffer(b ParsedBooking) error {
 	}
 	raw = append(raw, '\n')
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := os.OpenFile(s.bufferPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
-	if err != nil {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if s.appendFile == nil {
+		f, err := os.OpenFile(s.bufferPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+		if err != nil {
+			return err
+		}
+		s.appendFile = f
+	}
+	if _, err := s.appendFile.Write(raw); err != nil {
+		_ = s.appendFile.Close()
+		s.appendFile = nil
 		return err
 	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := s.appendFile.Sync(); err != nil {
+		_ = s.appendFile.Close()
+		s.appendFile = nil
 		return err
 	}
 	s.pending.Add(1)
@@ -405,6 +460,10 @@ func (s *BufferedStore) appendBuffer(b ParsedBooking) error {
 }
 
 func (s *BufferedStore) compactLocked() {
+	if s.appendFile != nil {
+		_ = s.appendFile.Close()
+		s.appendFile = nil
+	}
 	if err := os.Truncate(s.bufferPath, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.logger.Warn("failed compacting booking buffer", "path", s.bufferPath, "err", err)
 		return

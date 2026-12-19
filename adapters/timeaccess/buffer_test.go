@@ -83,7 +83,11 @@ func TestBufferedStoreOutageAndCatchUp(t *testing.T) {
 	mem.mu.Unlock()
 
 	bs2.StartReplay(ctx)
-	defer bs2.StopReplay()
+	bs2.StartReplay(ctx) // idempotent double-start
+	defer func() {
+		bs2.StopReplay()
+		bs2.StopReplay() // idempotent double-stop
+	}()
 
 	waitFor(t, 2*time.Second, func() bool {
 		return len(mem.RecordedBookings()) == 2 && bs2.Stats().PendingCount == 0
@@ -95,5 +99,96 @@ func TestBufferedStoreOutageAndCatchUp(t *testing.T) {
 	}
 	if st := bs2.Stats(); st.ReplayedTotal != 2 {
 		t.Fatalf("expected ReplayedTotal=2, got %+v", st)
+	}
+}
+
+type slowInsertStore struct {
+	*MemoryStore
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *slowInsertStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
+	if s.entered != nil {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		<-s.release
+	}
+	return s.MemoryStore.InsertBooking(ctx, b)
+}
+
+// TestBufferedStoreConcurrentAppendDuringSlowReplay verifies that a slow SQL replay
+// does not block live InsertBooking appends and never truncates newly appended records.
+func TestBufferedStoreConcurrentAppendDuringSlowReplay(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	bufPath := filepath.Join(tmp, "slow.spool")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	mem := NewMemoryStore()
+	mem.InsertErr = errors.New("db down")
+	slow := &slowInsertStore{
+		MemoryStore: mem,
+		entered:     make(chan struct{}, 1),
+		release:     make(chan struct{}),
+	}
+
+	bs, err := NewBufferedStore(slow, bufPath, time.Hour, logger)
+	if err != nil {
+		t.Fatalf("NewBufferedStore: %v", err)
+	}
+	defer bs.Close()
+
+	// Buffer first booking while DB is down (disable slow gate for initial failing call).
+	close(slow.release)
+	b1 := ParsedBooking{Kind: BookingKindTime, Terminal: "@@", Code: "B1", BadgeID: "00113", Timestamp: time.Now().UTC(), Raw: "1"}
+	if err := bs.InsertBooking(ctx, b1); err != nil {
+		t.Fatalf("InsertBooking b1: %v", err)
+	}
+
+	// Re-arm slow gate and bring DB back online.
+	mem.mu.Lock()
+	mem.InsertErr = nil
+	mem.mu.Unlock()
+	slow.release = make(chan struct{})
+	slow.entered = make(chan struct{}, 1)
+
+	drainDone := make(chan error, 1)
+	go func() {
+		_, derr := bs.DrainOnce(ctx)
+		drainDone <- derr
+	}()
+
+	<-slow.entered
+
+	// While DrainOnce is blocked inside SQL InsertBooking, append b2 live: must not block.
+	b2 := ParsedBooking{Kind: BookingKindTime, Terminal: "@@", Code: "B1", BadgeID: "00402", Timestamp: time.Now().UTC(), Raw: "2"}
+	appendDone := make(chan error, 1)
+	go func() {
+		appendDone <- bs.InsertBooking(ctx, b2)
+	}()
+	select {
+	case aerr := <-appendDone:
+		if aerr != nil {
+			t.Fatalf("concurrent InsertBooking failed: %v", aerr)
+		}
+	case <-time.After(time.Second):
+		close(slow.release)
+		t.Fatal("InsertBooking blocked while DrainOnce was waiting on SQL I/O")
+	}
+
+	close(slow.release)
+	if derr := <-drainDone; derr != nil {
+		t.Fatalf("DrainOnce: %v", derr)
+	}
+
+	got := mem.RecordedBookings()
+	if len(got) != 2 || got[0].BadgeID != "00113" || got[1].BadgeID != "00402" {
+		t.Fatalf("expected both bookings replayed in FIFO without truncation, got %+v", got)
 	}
 }

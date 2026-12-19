@@ -1,22 +1,21 @@
 # `seki`
 
-Pure-Go (`CGO_ENABLED=0`) service and library for managing door access-control and time-attendance terminals over a TermProto-compatible UDP DataBlock protocol (`UDP 30464`), with interoperability adapters for adjacent services such as TimeAccess (`TCP :3001` XML + `TCP :3005` booking push).
+Pure-Go (`CGO_ENABLED=0`) service, CLI, and composable library for managing door access-control and time-attendance terminals. Speaks a TermProto-compatible UDP DataBlock protocol (`UDP 30464`) and provides modular adapters to interact with popular adjacent services such as TimeAccess.
 
 See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :30464` TermProto-compatible DataBlocks & commands, `TCP :3001` Helper XML, `TCP :3005` UTF-16BE booking push, and staging/audit file encodings).
 
-## Architecture (Library + Thin CLI)
+## Architecture (Composable Library + `sekid` Service + `sekictl` CLI)
 
-- Runs Helper XML and terminal management in a single static process wired via small consumer-side Go interfaces.
-- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithHelperServer`, `WithObservability`, `WithShutdownTimeout`), in-process `SubmitOrder`/`SendRecord`/`Health`, and mountable `HTTPHandler()`.
-- **Thin CLI (`cmd/seki`):** Cobra CLI delegating directly to `package seki` and library subpackages (only `cmd/seki` imports Cobra).
+- **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `TermProto.Engine`).
+- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`ping`, `terminals [list|show]`, `orders`, `db [config|health|sync]`, plus config/pcap/sim tools). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
+- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithObservability`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
-  - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`) and per-terminal actor goroutines (`ConfigRequest`/`ConfigData`, `LivePulse`, `Reset`, `DataEight`/`ACK`, `DataEleven`/`Twelve`/`ACK`, graceful `Offline`-mode shutdown).
-  - `orders` — UTF-16/ISO-8859-1 staging file splitter (`SEND.REC`, `ZUTRITT.*`, `PARA.rec`), UTF-16 BE audit writer, `os.OpenRoot`-contained order manager, and atomic JSON store.
-  - `helperxml` — `TCP :3001` `<HelperCommand>` / `<HelperAnswer>` XML server.
-  - `apppush` — `TCP :3005` live booking push client with blacklist filtering and crash-safe local spooling before `DataEightAck`.
-  - `observability` — `/healthz` (JSON) and `/metrics` (Prometheus text format), usable standalone or mounted via `Handler()`.
-  - `config`, `charset`, `pcapverify`, `sim` — Configuration/INI import, ISO-8859-1/DIN 66003 encoding, pure-Go `.pcap`/`.pcapng` verifier, and UDP terminal simulator.
-  - `internal/fsutil` — Private atomic file persistence helper.
+  - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
+  - `adapters/timeaccess` — Adapter for TimeAccess `TimeAccess`: SQL store, crash-safe local `BufferedStore` catch-up spool, direct native `InMemoryTransport` (`DirectProvisioner`), and LegacyBridge-compatible `NetworkTransport` (TCP `:3001`/`:3005` + `SEND.REC`/`PARA.rec`/`ZUTRITT.*`).
+  - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows).
+  - `logging` — Console/journald, Windows Event Log, and separate RFC 5424 syslog `slog.Handler`.
+  - `orders`, `helperxml`, `apppush` — LegacyBridge-compatible staging and stream protocols (`TCP :3001` UTF-16BE Helper XML, `TCP :3005` UTF-16BE booking push + spool, `SEND.REC`/`PARA.rec`/`ZUTRITT.*` splitter & order store) for network interoperability.
+  - `observability`, `config`, `charset`, `pcapverify`, `sim` — `/healthz` + Prometheus `/metrics`, config/INI import, ISO-8859-1/DIN 66003/UTF-16 codecs, `.pcap`/`.pcapng` verifier, and UDP terminal simulator.
 
 ## Embedding as a Go Library
 
@@ -25,10 +24,11 @@ cfg, err := config.Load("seki.json")
 // ...
 daemon, err := seki.New(cfg,
     seki.WithLogger(logger),
-    seki.WithHelperServer(false),  // drive orders directly via Go API
+    seki.WithAppPush(false),       // direct Go BookingSink without TCP :3005 or stream*.booking spool
+    seki.WithHelperServer(false),  // direct Go SendBatches/SyncDateTime/SyncDST without TCP :3001
     seki.WithObservability(false), // mount daemon.HTTPHandler() on your own mux
     seki.WithBookingSink(func(ctx context.Context, ev TermProto.BookingEvent) error {
-        // Persist or forward live terminal swipes in-process before DataEightAck
+        // Persist live terminal swipes in-process before DataEightAck
         return myStore.SaveBooking(ctx, ev)
     }),
 )
@@ -44,41 +44,50 @@ if err := daemon.Run(ctx); err != nil {
 # Run tests with race detector
 make test
 
-# Build static Linux & Windows binaries
+# Build static Linux & Windows binaries (sekid + sekictl)
 make build
 
 # Generate & validate default STREAM01 config
-./bin/seki init-config --out seki.json
-./bin/seki validate-config --config seki.json
+./bin/sekictl init-config --out seki.json
+./bin/sekictl validate-config --config seki.json
 
 # Verify captured UDP 30464 traffic byte-for-byte
-./bin/seki verify-pcap --file capture.pcapng --port 30464
+./bin/sekictl verify-pcap --file capture.pcapng --port 30464
 
-# Run daemon in safe read-only mode (no outbound writes to door controllers)
-./bin/seki run --config seki.json --read-only-terminals --log-level info --log-format json
+# Run daemon in safe read-only mode with local IPC and optional TimeAccess SQL bridge
+./bin/sekid --config seki.json --bridge-config TimeAccess.json --read-only-terminals
+
+# Inspect live daemon, terminals, and TimeAccess DB health via sekictl (with CSV/JSON/XLSX export)
+./bin/sekictl ping
+./bin/sekictl terminals list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
+./bin/sekictl terminals show 0100
+./bin/sekictl db config
+./bin/sekictl db health
 ```
 
 ## Running as a `systemd` Service (Linux)
 
-`seki run` natively supports the `systemd` `Type=notify` readiness and watchdog protocol (`READY=1`, `WATCHDOG=1`, `STOPPING=1` via `NOTIFY_SOCKET`) with zero external dependencies, and handles `SIGTERM`/`SIGINT` with graceful `Offline`-mode terminal shutdown.
+`sekid` natively supports `systemd` `Type=notify` (`READY=1`, `WATCHDOG=1`, `STOPPING=1`) and creates `/run/seki/sekid.sock` via `RuntimeDirectory=seki`.
 
 ```bash
-# 1. Create dedicated system user and directories
+# 1. Create dedicated system user and install binaries
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin seki
-sudo install -m 0755 bin/seki /usr/local/bin/seki
+sudo install -m 0755 bin/sekid /usr/local/bin/sekid
+sudo install -m 0755 bin/sekictl /usr/local/bin/sekictl
 sudo install -d -o seki -g seki -m 0750 /etc/seki /var/lib/seki
 
 # 2. Generate and customize /etc/seki/seki.json (set data_dir="/var/lib/seki")
-sudo /usr/local/bin/seki init-config --out /etc/seki/seki.json
+sudo /usr/local/bin/sekictl init-config --out /etc/seki/seki.json
 sudo chown seki:seki /etc/seki/seki.json
 sudo chmod 0640 /etc/seki/seki.json
 
 # 3. Install and enable the hardened unit file
-sudo install -m 0644 deploy/systemd/seki.service /etc/systemd/system/seki.service
+sudo install -m 0644 deploy/systemd/sekid.service /etc/systemd/system/sekid.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now seki.service
+sudo systemctl enable --now sekid.service
 
-# 4. Inspect status and structured JSON logs
-sudo systemctl status seki.service
-sudo journalctl -u seki.service -f
+# 4. Inspect status via systemd or sekictl
+sudo systemctl status sekid.service
+sudo -u seki sekictl ping
+sudo -u seki sekictl terminals list
 ```

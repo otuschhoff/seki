@@ -178,7 +178,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	s.invalidateBadgeCache()
+	s.refreshBadgeCache(out, len(filter) == 0)
 	return out, nil
 }
 
@@ -352,10 +352,31 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 	return finr, empNo, nil
 }
 
-func (s *MSSQLStore) invalidateBadgeCache() {
+func (s *MSSQLStore) refreshBadgeCache(employees []Employee, fullSync bool) {
+	exp := time.Now().Add(badgeCacheTTL)
 	s.cacheMu.Lock()
-	clear(s.badgeCache)
-	s.cacheMu.Unlock()
+	defer s.cacheMu.Unlock()
+	if fullSync {
+		clear(s.badgeCache)
+	}
+	for _, e := range employees {
+		badge := strings.TrimLeft(strings.TrimSpace(e.BadgeID), "0")
+		if badge == "" {
+			continue
+		}
+		if !e.Active || e.DeletedBadge {
+			delete(s.badgeCache, badge)
+			continue
+		}
+		if len(s.badgeCache) >= maxBadgeCacheEntries {
+			break
+		}
+		s.badgeCache[badge] = badgeCacheEntry{
+			finr:      e.CompanyID,
+			penr:      e.EmployeeNo,
+			expiresAt: exp,
+		}
+	}
 }
 
 func safeFloatToInt(v float64) (int, error) {

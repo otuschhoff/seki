@@ -13,6 +13,8 @@ import (
 	"github.com/otuschhoff/seki/orders"
 )
 
+const inmemOrderPollInterval = 50 * time.Millisecond
+
 // InMemoryTransport embeds *seki.Daemon in the same Go process with zero
 // TCP :3001/:3005 traffic and zero disk staging files.
 type InMemoryTransport struct {
@@ -57,8 +59,11 @@ func (t *InMemoryTransport) Start(ctx context.Context, onBooking BookingHandler)
 	if t.cfg.Seki == nil {
 		return errors.New("inmem transport requires non-nil Seki config")
 	}
-	opts := make([]seki.Option, 0, len(t.daemonOpts)+2)
+	opts := make([]seki.Option, 0, len(t.daemonOpts)+3)
 	opts = append(opts, seki.WithLogger(t.logger))
+	if !t.cfg.Seki.AppPush.Enabled {
+		opts = append(opts, seki.WithAppPush(false))
+	}
 	if onBooking != nil {
 		opts = append(opts, seki.WithBookingSink(func(cbCtx context.Context, ev TermProto.BookingEvent) error {
 			return onBooking(cbCtx, ev.Record)
@@ -90,6 +95,84 @@ func (t *InMemoryTransport) Stop(ctx context.Context) error {
 	return d.Stop(ctx)
 }
 
+// SyncMasterRecords sends employee master records directly to the embedded
+// seki.Daemon TermProto engine without LegacyBridge SEND.REC or orders.json serdes.
+func (t *InMemoryTransport) SyncMasterRecords(ctx context.Context, employees []Employee, terminals []Terminal, fullSync bool) error {
+	d := t.Daemon()
+	if d == nil {
+		return errors.New("inmem transport not started")
+	}
+	byAddr, err := BuildMasterRecordBatches(employees, terminals)
+	if err != nil {
+		return err
+	}
+	// On full syncs, mirror standard TermProto controller behavior by appending "<subAddr> Y9" commits
+	// for configured RS-485 sub-terminals whose master controller (DID=0) received records.
+	if fullSync {
+		for _, subAddr := range d.Addresses() {
+			if _, explicit := byAddr[subAddr]; explicit {
+				continue
+			}
+			gid, did, ok := TermProto.ParseAddress(subAddr)
+			if !ok || did == 0 {
+				continue
+			}
+			masterAddr, err := TermProto.FormatAddress(gid, 0)
+			if err != nil {
+				continue
+			}
+			if len(byAddr[masterAddr]) > 0 {
+				byAddr[subAddr] = []string{subAddr + TermProto.MasterCommitCmd}
+			}
+		}
+	}
+	return d.SendBatches(ctx, byAddr)
+}
+
+// BroadcastCommit sends "<addr> >9" directly to every configured terminal.
+func (t *InMemoryTransport) BroadcastCommit(ctx context.Context) error {
+	d := t.Daemon()
+	if d == nil {
+		return errors.New("inmem transport not started")
+	}
+	return d.BroadcastCommit(ctx)
+}
+
+// SyncDateTime sends "<addr> U1YYMMDDHHMMSS" directly to every configured terminal.
+func (t *InMemoryTransport) SyncDateTime(ctx context.Context, now time.Time) error {
+	d := t.Daemon()
+	if d == nil {
+		return errors.New("inmem transport not started")
+	}
+	return d.SyncDateTime(ctx, now)
+}
+
+// SyncDST sends the 3-step DST schedule directly to every configured terminal.
+func (t *InMemoryTransport) SyncDST(ctx context.Context, now time.Time) error {
+	d := t.Daemon()
+	if d == nil {
+		return errors.New("inmem transport not started")
+	}
+	return d.SyncDST(ctx, now)
+}
+
+// SyncAccessRules sends per-terminal access rules (>3p + >9) directly to the
+// embedded TermProto engine without UTF-16LE ZUTRITT.* file serialization.
+func (t *InMemoryTransport) SyncAccessRules(ctx context.Context, rules []AccessRule, terminals []Terminal) (int, error) {
+	d := t.Daemon()
+	if d == nil {
+		return 0, errors.New("inmem transport not started")
+	}
+	byAddr := BuildAccessRuleBatches(rules, terminals)
+	if len(byAddr) == 0 {
+		return 0, nil
+	}
+	if err := d.SendBatches(ctx, byAddr); err != nil {
+		return len(byAddr), err
+	}
+	return len(byAddr), nil
+}
+
 // ExecuteOrder submits p directly to the embedded seki.Daemon and polls until
 // the order reaches FinishedOK or FinishedError.
 func (t *InMemoryTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (string, error) {
@@ -111,7 +194,7 @@ func (t *InMemoryTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (s
 
 	deadline := time.NewTimer(t.pollTimeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(inmemOrderPollInterval)
 	defer ticker.Stop()
 
 	for {

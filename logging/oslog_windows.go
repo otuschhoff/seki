@@ -4,7 +4,6 @@ package logging
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 
@@ -43,26 +42,7 @@ func (h *winEventLogHandler) Enabled(_ context.Context, lvl slog.Level) bool {
 func (h *winEventLogHandler) Handle(_ context.Context, r slog.Record) error {
 	var b strings.Builder
 	b.WriteString(r.Message)
-	writeAttr := func(a slog.Attr) {
-		if a.Equal(slog.Attr{}) {
-			return
-		}
-		b.WriteByte(' ')
-		if h.group != "" {
-			b.WriteString(h.group)
-			b.WriteByte('.')
-		}
-		b.WriteString(a.Key)
-		b.WriteByte('=')
-		b.WriteString(fmt.Sprint(a.Value.Any()))
-	}
-	for _, a := range h.attrs {
-		writeAttr(a)
-	}
-	r.Attrs(func(a slog.Attr) bool {
-		writeAttr(a)
-		return true
-	})
+	appendFormattedAttrs(&b, h.group, h.attrs, r, false)
 
 	msg := b.String()
 	switch {

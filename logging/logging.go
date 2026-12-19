@@ -10,7 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/otuschhoff/seki/config"
 )
@@ -59,7 +61,10 @@ func Setup(cfg config.LoggingConfig, console io.Writer) (*slog.Logger, func() er
 	var closers []func() error
 
 	if cfg.OSLog {
-		if h, closeFn, err := newOSLogHandler(lvl, "sekid"); err == nil && h != nil {
+		h, closeFn, err := newOSLogHandler(lvl, "sekid")
+		if err != nil {
+			slog.New(base).Warn("OS native logging unavailable; falling back to console/syslog", "err", err)
+		} else if h != nil {
 			handlers = append(handlers, h)
 			if closeFn != nil {
 				closers = append(closers, closeFn)
@@ -139,4 +144,90 @@ func (m *multiHandler) WithGroup(name string) slog.Handler {
 		next[i] = h.WithGroup(name)
 	}
 	return &multiHandler{handlers: next}
+}
+
+// writeSanitizedString appends s to b, replacing CR/LF control characters with
+// spaces to prevent RFC 5424 / TCP syslog line-injection attacks.
+func writeSanitizedString(b *strings.Builder, s string) {
+	if !strings.ContainsAny(s, "\r\n") {
+		b.WriteString(s)
+		return
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+}
+
+// appendFormattedAttrs formats baseAttrs and record attributes into b using
+// type-aware formatting (avoiding fmt.Sprint heap allocations for common types).
+func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Attr, r slog.Record, sanitizeNewlines bool) {
+	var numBuf [64]byte
+	writeStr := func(s string) {
+		if sanitizeNewlines {
+			writeSanitizedString(b, s)
+			return
+		}
+		b.WriteString(s)
+	}
+	var writeAttr func(prefix string, a slog.Attr)
+	writeAttr = func(prefix string, a slog.Attr) {
+		if a.Equal(slog.Attr{}) {
+			return
+		}
+		v := a.Value.Resolve()
+		if v.Kind() == slog.KindGroup {
+			attrs := v.Group()
+			if len(attrs) == 0 {
+				return
+			}
+			nextPrefix := prefix
+			if a.Key != "" {
+				if nextPrefix == "" {
+					nextPrefix = a.Key
+				} else {
+					nextPrefix = nextPrefix + "." + a.Key
+				}
+			}
+			for _, ga := range attrs {
+				writeAttr(nextPrefix, ga)
+			}
+			return
+		}
+		b.WriteByte(' ')
+		if prefix != "" {
+			writeStr(prefix)
+			b.WriteByte('.')
+		}
+		writeStr(a.Key)
+		b.WriteByte('=')
+		switch v.Kind() {
+		case slog.KindString:
+			writeStr(v.String())
+		case slog.KindInt64:
+			b.Write(strconv.AppendInt(numBuf[:0], v.Int64(), 10))
+		case slog.KindUint64:
+			b.Write(strconv.AppendUint(numBuf[:0], v.Uint64(), 10))
+		case slog.KindBool:
+			b.Write(strconv.AppendBool(numBuf[:0], v.Bool()))
+		case slog.KindFloat64:
+			b.Write(strconv.AppendFloat(numBuf[:0], v.Float64(), 'g', -1, 64))
+		case slog.KindDuration:
+			b.WriteString(v.Duration().String())
+		case slog.KindTime:
+			b.WriteString(v.Time().UTC().Format(time.RFC3339))
+		default:
+			writeStr(fmt.Sprint(v.Any()))
+		}
+	}
+	for _, a := range baseAttrs {
+		writeAttr(group, a)
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		writeAttr(group, a)
+		return true
+	})
 }

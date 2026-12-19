@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
 // LegacyBridgeACK16 is the exact 16-byte UTF-16BE "<ACK>\r\n\0" reply expected by terminal push client.
@@ -92,7 +93,7 @@ func (t *NetworkTransport) BookingAddr() net.Addr {
 
 // Start creates StagingDir and starts the UTF-16BE TCP :3005 booking receiver if configured.
 func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) error {
-	if err := os.MkdirAll(t.cfg.StagingDir, 0o750); err != nil {
+	if err := os.MkdirAll(t.cfg.StagingDir, fsutil.DirPerm); err != nil {
 		return fmt.Errorf("create staging dir %q: %w", t.cfg.StagingDir, err)
 	}
 	t.mu.Lock()
@@ -286,7 +287,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 	filePath := ""
 	if len(p.Data) > 0 && p.FileName != "" {
 		filePath = filepath.Join(t.cfg.StagingDir, filepath.Base(p.FileName))
-		if err := AtomicWriteFile(filePath, p.Data, filePerm); err != nil {
+		if err := fsutil.AtomicWriteFile(filePath, p.Data, fsutil.FilePerm); err != nil {
 			return "", fmt.Errorf("stage file %q: %w", filePath, err)
 		}
 	}
@@ -306,7 +307,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 		return status, err
 	}
 	fehlerPath := filepath.Join(t.cfg.StagingDir, "Fehler.dat")
-	if err := AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+status+"\r\n"), filePerm); err != nil {
+	if err := fsutil.AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+status+"\r\n"), fsutil.FilePerm); err != nil {
 		t.logger.Warn("failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
 	}
 	return status, nil
@@ -500,41 +501,4 @@ func (t *NetworkTransport) sendHelperCmd(ctx context.Context, conn net.Conn, r *
 		return helperAnswer{}, fmt.Errorf("parse HelperAnswer %q: %w", line, err)
 	}
 	return ans, nil
-}
-
-// AtomicWriteFile writes data to a temporary file in the same directory, syncs,
-// applies perm, and atomically renames it into place.
-func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

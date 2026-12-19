@@ -3,6 +3,20 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.1] - 2026-12-19
+
+### Added
+- **Direct native TimeAccess ↔ Terminal path (`TermProto`, `seki`, `adapters/timeaccess`):** Added controller-parallel `SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`, `Addresses`, and `WithAppPush(bool)` on `TermProto.Engine` / `seki.Daemon`, plus `DirectProvisioner` and native struct builders (`BuildMasterRecordBatches`, `BuildAccessRuleBatches`) so `sekid` drives terminals directly in memory with zero LegacyBridge staging-file, UTF-16LE, `orders.json`, or TCP `:3001`/`:3005` serdes (while retaining full legacy LegacyBridge protocol support in the library).
+
+### Changed
+- **Binary consolidation & cleanup (`Makefile`, `README.md`, `adapters/timeaccess`):** Removed the superseded `adapters/timeaccess/cmd/TimeAccess-seki` binary and `deploy/systemd/TimeAccess-seki.service` (keeping `sekid` + `sekictl` as the sole binary pair), deduplicated `fsutil.AtomicWriteFile` and `record.go` builders (`BuildSendRec` / `BuildZutrittFiles`), updated `MSSQLStore.refreshBadgeCache` to incrementally refresh/warm instead of clearing on every sync, and updated `README.md`.
+
+### Fixed
+- **Concurrency, logging, DST & safety hardening (`adapters/timeaccess`, `logging`, `TermProto`, `cmd/sekid`, `control`):**
+  - Split `BufferedStore` `fileMu` from `replayMu` so slow SQL replays never block live booking appends, re-stated before spool compaction, kept `appendFile` open across appends, and made `StartReplay`/`StopReplay` idempotent.
+  - Sanitized CR/LF in RFC 5424 syslog output, added recursive `slog.KindGroup` formatting, shared `appendFormattedAttrs` across `syslog` and Windows Event Log, and logged a warning when OS logging falls back.
+  - Ensured `TermProto.Engine.SyncDST` sends `T8` before evaluating `IsDSTExtended(addr)`, propagated `--read-only-terminals` into `sekid`'s embedded `InMemoryTransport`, set `slog.SetDefault` for `systemd` watchdog logs, and added nil-daemon and pre-header JSON marshal guards in `control.Server`.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added

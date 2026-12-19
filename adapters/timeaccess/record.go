@@ -230,9 +230,10 @@ type AccessRule struct {
 	SubReader   string // optional sub-reader bitmask
 }
 
-// BuildSendRec generates a TermProto SEND.REC master-record payload (ISO-8859-1)
-// for all active non-group TermProto terminals.
-func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
+// BuildMasterRecordBatches builds native per-address TermProto master-record slices
+// (Y0 add/update, Y1 delete, trailing Y9 commit) directly from TimeAccess structs
+// with zero LegacyBridge SEND.REC file serialization.
+func BuildMasterRecordBatches(employees []Employee, terminals []Terminal) (map[string][]string, error) {
 	netTerms := make([]Terminal, 0, len(terminals))
 	for _, t := range terminals {
 		if !t.Active || strings.EqualFold(strings.TrimSpace(t.Type), "Gruppe") {
@@ -244,50 +245,46 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 		netTerms = append(netTerms, t)
 	}
 	if len(netTerms) == 0 {
-		return nil, errors.New("no active TermProto terminals available for SEND.REC")
+		return nil, errors.New("no active TermProto terminals available for master records")
 	}
 
-	var out strings.Builder
-	out.Grow(len(TermProtoFileHeader) + 2 + len(netTerms)*(len(employees)*24+8))
-	out.WriteString(TermProtoFileHeader + "\r\n")
+	byAddr := make(map[string][]string, len(netTerms))
+	var line strings.Builder
 	for _, t := range netTerms {
 		addr, _, _, _ := t.TermProtoAddress()
+		recs := make([]string, 0, len(employees)+1)
 		for _, emp := range employees {
 			badge := strings.TrimSpace(emp.BadgeID)
 			if badge == "" {
 				continue
 			}
-			out.WriteString(addr)
+			line.Reset()
+			line.WriteString(addr)
 			if emp.DeletedBadge || !emp.Active {
-				out.WriteString(" Y1")
-				writeZeroPadded(&out, badge, badgePadWidth)
-				out.WriteString("\r\n")
+				line.WriteString(" Y1")
+				writeZeroPadded(&line, badge, badgePadWidth)
+				recs = append(recs, line.String())
 				continue
 			}
 			// Compact TermProto Y0 master record: <addr> Y0<badge><seq><group>
-			out.WriteString(" Y0")
-			writeZeroPadded(&out, badge, badgePadWidth)
-			writeZeroPadded(&out, strings.TrimSpace(emp.SequenceNo), groupPadWidth)
-			writeZeroPadded(&out, strings.TrimSpace(emp.AccessGroup), groupPadWidth)
-			out.WriteString("\r\n")
+			line.WriteString(" Y0")
+			writeZeroPadded(&line, badge, badgePadWidth)
+			writeZeroPadded(&line, strings.TrimSpace(emp.SequenceNo), groupPadWidth)
+			writeZeroPadded(&line, strings.TrimSpace(emp.AccessGroup), groupPadWidth)
+			recs = append(recs, line.String())
 		}
-		// Terminate each controller's master-record block with "<addr> Y9" commit.
-		out.WriteString(addr)
-		out.WriteString(" Y9\r\n")
+		recs = append(recs, addr+TermProto.MasterCommitCmd)
+		byAddr[addr] = recs
 	}
-	return charset.Encode(out.String(), charset.ISO88591), nil
+	return byAddr, nil
 }
 
-// BuildParaRec generates the standard TermProto PARA.rec commit payload (UTF-16LE with BOM,
-// matching LegacyBridge's output and seki's TransparentDataDownload broadcast template).
-func BuildParaRec() []byte {
-	return charset.EncodeUTF16LEWithBOM(TermProtoFileHeader + "\r\n@@ >9\r\n")
-}
-
-// BuildZutrittFiles generates per-terminal ZUTRITT.<TEINDEX> payloads (UTF-16LE with BOM)
-// for every active access-enabled network terminal that has matching rules, terminated with "<addr> >9".
-func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte {
-	result := make(map[int][]byte)
+// BuildAccessRuleBatches builds native per-address TermProto access-rule slices
+// (>3p rules + trailing >9 commit) directly from TimeAccess structs with zero
+// LegacyBridge UTF-16LE ZUTRITT.* file serialization.
+func BuildAccessRuleBatches(rules []AccessRule, terminals []Terminal) map[string][]string {
+	byAddr := make(map[string][]string)
+	var line strings.Builder
 	for _, t := range terminals {
 		if !t.Active || !t.AccessEnabled || strings.EqualFold(strings.TrimSpace(t.Type), "Gruppe") {
 			continue
@@ -296,9 +293,7 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 		if !ok {
 			continue
 		}
-		var b strings.Builder
-		b.WriteString(TermProtoFileHeader + "\r\n")
-		count := 0
+		var recs []string
 		for _, r := range rules {
 			if r.TerminalIdx != t.Index && r.TerminalIdx != allTerminalsIndex {
 				continue
@@ -315,20 +310,78 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 			if len(mask) != 7 {
 				mask = defaultDayMask
 			}
-			b.WriteString(addr)
-			b.WriteString(" >3p")
-			writeZeroPadded(&b, strings.TrimSpace(r.GroupCode), groupPadWidth)
-			b.WriteString(from)
-			b.WriteString(to)
-			b.WriteString(mask)
+			line.Reset()
+			line.WriteString(addr)
+			line.WriteString(" >3p")
+			writeZeroPadded(&line, strings.TrimSpace(r.GroupCode), groupPadWidth)
+			line.WriteString(from)
+			line.WriteString(to)
+			line.WriteString(mask)
+			recs = append(recs, line.String())
+		}
+		if len(recs) > 0 {
+			recs = append(recs, addr+TermProto.ParameterCommitCmd)
+			byAddr[addr] = recs
+		}
+	}
+	return byAddr
+}
+
+// BuildSendRec generates a TermProto SEND.REC master-record payload (ISO-8859-1)
+// for all active non-group TermProto terminals (used by NetworkTransport / legacy LegacyBridge protocol).
+func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
+	byAddr, err := BuildMasterRecordBatches(employees, terminals)
+	if err != nil {
+		return nil, err
+	}
+	addrs := make([]string, 0, len(byAddr))
+	totalLines := 0
+	for addr, lines := range byAddr {
+		addrs = append(addrs, addr)
+		totalLines += len(lines)
+	}
+	slices.Sort(addrs)
+
+	var out strings.Builder
+	out.Grow(len(TermProtoFileHeader) + 2 + totalLines*24)
+	out.WriteString(TermProtoFileHeader + "\r\n")
+	for _, addr := range addrs {
+		for _, rec := range byAddr[addr] {
+			out.WriteString(rec)
+			out.WriteString("\r\n")
+		}
+	}
+	return charset.Encode(out.String(), charset.ISO88591), nil
+}
+
+// BuildParaRec generates the standard TermProto PARA.rec commit payload (UTF-16LE with BOM,
+// matching LegacyBridge's output and seki's TransparentDataDownload broadcast template).
+func BuildParaRec() []byte {
+	return charset.EncodeUTF16LEWithBOM(TermProtoFileHeader + "\r\n@@ >9\r\n")
+}
+
+// BuildZutrittFiles generates per-terminal ZUTRITT.<TEINDEX> payloads (UTF-16LE with BOM)
+// for every active access-enabled network terminal that has matching rules, terminated with "<addr> >9".
+func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte {
+	byAddr := BuildAccessRuleBatches(rules, terminals)
+	result := make(map[int][]byte, len(byAddr))
+	for _, t := range terminals {
+		addr, _, _, ok := t.TermProtoAddress()
+		if !ok {
+			continue
+		}
+		recs := byAddr[addr]
+		if len(recs) == 0 {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(TermProtoFileHeader) + 2 + len(recs)*28)
+		b.WriteString(TermProtoFileHeader + "\r\n")
+		for _, rec := range recs {
+			b.WriteString(rec)
 			b.WriteString("\r\n")
-			count++
 		}
-		if count > 0 {
-			b.WriteString(addr)
-			b.WriteString(" >9\r\n")
-			result[t.Index] = charset.EncodeUTF16LEWithBOM(b.String())
-		}
+		result[t.Index] = charset.EncodeUTF16LEWithBOM(b.String())
 	}
 	return result
 }

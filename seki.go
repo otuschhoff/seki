@@ -45,6 +45,7 @@ type daemonOpts struct {
 	readOnlySet     bool
 	readOnly        bool
 	extraSinks      []TermProto.BookingSink
+	appPushEnabled  *bool
 	helperEnabled   *bool
 	obsEnabled      *bool
 	shutdownTimeout time.Duration
@@ -77,6 +78,14 @@ func WithBookingSink(sink TermProto.BookingSink) Option {
 		if sink != nil {
 			o.extraSinks = append(o.extraSinks, sink)
 		}
+	}
+}
+
+// WithAppPush enables or disables the LegacyBridge TCP :3005 booking push client
+// and its local stream*.booking spool. Defaults to cfg.AppPush.Enabled.
+func WithAppPush(enabled bool) Option {
+	return func(o *daemonOpts) {
+		o.appPushEnabled = &enabled
 	}
 }
 
@@ -163,27 +172,42 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		return nil, errors.New("seki: WithObservability(true) requires non-empty config.MetricsAddr")
 	}
 
-	if cfg.AppPush.ClientName == "" {
-		cfg.AppPush.ClientName = cfg.ClientName
-	}
-	if cfg.AppPush.StreamName == "" {
-		cfg.AppPush.StreamName = cfg.StreamName
-	}
-	pushClient, err := apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
-	if err != nil {
-		return nil, err
+	appPushEnabled := true
+	if o.appPushEnabled != nil {
+		appPushEnabled = *o.appPushEnabled
 	}
 
-	sink := composeBookingSinks(o.logger, pushClient.HandleBooking, o.extraSinks)
+	var pushClient *apppush.Client
+	var baseSink TermProto.BookingSink
+	if appPushEnabled {
+		if cfg.AppPush.ClientName == "" {
+			cfg.AppPush.ClientName = cfg.ClientName
+		}
+		if cfg.AppPush.StreamName == "" {
+			cfg.AppPush.StreamName = cfg.StreamName
+		}
+		var err error
+		pushClient, err = apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
+		if err != nil {
+			return nil, err
+		}
+		baseSink = pushClient.HandleBooking
+	}
+
+	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks)
 	engine, err := TermProto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
-		pushClient.Stop()
+		if pushClient != nil {
+			pushClient.Stop()
+		}
 		return nil, err
 	}
 
 	store, err := orders.NewStore(filepath.Join(cfg.DataDir, defaultOrdersFile))
 	if err != nil {
-		pushClient.Stop()
+		if pushClient != nil {
+			pushClient.Stop()
+		}
 		return nil, err
 	}
 
@@ -193,7 +217,11 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 	if helperEnabled {
 		helperSrv = helperxml.NewServer(cfg.HelperListen, mgr, mgr, o.logger)
 	}
-	obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushClient, o.logger)
+	var pushMetrics observability.PushMetrics
+	if pushClient != nil {
+		pushMetrics = pushClient
+	}
+	obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushMetrics, o.logger)
 
 	return &Daemon{
 		cfg:             cfg,
@@ -221,6 +249,9 @@ func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, ext
 				return err
 			}
 		}
+		if primary == nil {
+			return nil
+		}
 		return primary(ctx, ev)
 	}
 }
@@ -247,9 +278,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return ErrDaemonStarted
 	}
 
-	d.pushClient.Start(ctx)
+	if d.pushClient != nil {
+		d.pushClient.Start(ctx)
+	}
 	if err := d.engine.Start(ctx); err != nil {
-		d.pushClient.Stop()
+		if d.pushClient != nil {
+			d.pushClient.Stop()
+		}
 		d.stopped = true
 		return err
 	}
@@ -280,7 +315,9 @@ func (d *Daemon) rollbackStartLocked() {
 	}
 	d.manager.Stop()
 	_ = d.engine.Stop(shutCtx)
-	d.pushClient.Stop()
+	if d.pushClient != nil {
+		d.pushClient.Stop()
+	}
 }
 
 // Stop gracefully shuts down all listeners and workers in reverse startup order.
@@ -296,7 +333,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.mu.Unlock()
 
 	if !started {
-		d.pushClient.Stop()
+		if d.pushClient != nil {
+			d.pushClient.Stop()
+		}
 		return nil
 	}
 
@@ -315,7 +354,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if err := d.engine.Stop(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("TermProto stop: %w", err))
 	}
-	d.pushClient.Stop()
+	if d.pushClient != nil {
+		d.pushClient.Stop()
+	}
 	return errors.Join(errs...)
 }
 
@@ -345,6 +386,32 @@ func (d *Daemon) ReadOrderStatus(orderID string) (orders.Order, bool) {
 // SendRecord synchronously delivers a TermProto record to the terminal at (gid, did).
 func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) error {
 	return d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record)
+}
+
+// SendBatches delivers per-address TermProto records directly to terminals via the
+// TermProto UDP engine (parallelized per physical controller, zero LegacyBridge serdes).
+func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) error {
+	return d.engine.SendBatches(ctx, byAddr)
+}
+
+// BroadcastCommit sends "<addr> >9" directly to all configured terminals.
+func (d *Daemon) BroadcastCommit(ctx context.Context) error {
+	return d.engine.BroadcastCommit(ctx)
+}
+
+// SyncDateTime sends "<addr> U1YYMMDDHHMMSS" clock updates directly to all configured terminals.
+func (d *Daemon) SyncDateTime(ctx context.Context, now time.Time) error {
+	return d.engine.SyncDateTime(ctx, now)
+}
+
+// SyncDST sends the 3-step DST schedule (T8 -> >3E01... -> >9) directly to all configured terminals.
+func (d *Daemon) SyncDST(ctx context.Context, now time.Time) error {
+	return d.engine.SyncDST(ctx, now)
+}
+
+// Addresses returns all routable 2-byte TermProto addresses configured on this daemon.
+func (d *Daemon) Addresses() []string {
+	return d.engine.Addresses()
 }
 
 // Config returns a copy of the daemon's active configuration.
