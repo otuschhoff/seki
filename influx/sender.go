@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,9 +32,18 @@ const (
 	defaultInterval          = 30 * time.Second
 	defaultTimeout           = 10 * time.Second
 	defaultMeasurementPrefix = "seki"
+	defaultTagValue          = "unknown"
 	maxErrBodyBytes          = 512
 	initPayloadBufBytes      = 1024
+	maxPooledBufCap          = 64 << 10
 )
+
+var payloadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, initPayloadBufBytes)
+		return &b
+	},
+}
 
 // HealthSource supplies per-terminal runtime health snapshots.
 type HealthSource interface {
@@ -53,9 +63,9 @@ type PushMetrics interface {
 // Sender periodically formats seki terminal and daemon metrics as InfluxDB v2
 // Line Protocol and POSTs them to <URL>/api/v2/write?org=...&bucket=...&precision=ns.
 type Sender struct {
-	clientName string
-	streamName string
-	prefix     string
+	clientTag  string
+	streamTag  string
+	measPrefix string
 	writeURL   string
 	token      string
 	interval   time.Duration
@@ -150,9 +160,9 @@ func NewSender(
 	}
 
 	return &Sender{
-		clientName: clientName,
-		streamName: streamName,
-		prefix:     prefix,
+		clientTag:  escapeTagValue(clientName),
+		streamTag:  escapeTagValue(streamName),
+		measPrefix: measEscaper.Replace(prefix),
 		writeURL:   writeURL,
 		token:      token,
 		interval:   interval,
@@ -244,11 +254,18 @@ func (s *Sender) safeSend(ctx context.Context) {
 
 // SendOnce builds one Line Protocol batch for timestamp ts and POSTs it to InfluxDB v2.
 func (s *Sender) SendOnce(ctx context.Context, ts time.Time) error {
-	payload := s.FormatLineProtocol(ts)
-	if len(payload) == 0 {
+	bp := payloadBufPool.Get().(*[]byte)
+	buf := s.appendLineProtocol((*bp)[:0], ts)
+	defer func() {
+		if cap(buf) <= maxPooledBufCap {
+			*bp = buf[:0]
+			payloadBufPool.Put(bp)
+		}
+	}()
+	if len(buf) == 0 {
 		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.writeURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.writeURL, bytes.NewReader(buf))
 	if err != nil {
 		return fmt.Errorf("build influx write request: %w", err)
 	}
@@ -271,91 +288,112 @@ func (s *Sender) SendOnce(ctx context.Context, ts time.Time) error {
 
 // FormatLineProtocol encodes current terminal and daemon metrics into InfluxDB v2 Line Protocol.
 func (s *Sender) FormatLineProtocol(ts time.Time) []byte {
+	return s.appendLineProtocol(make([]byte, 0, initPayloadBufBytes), ts)
+}
+
+func (s *Sender) appendLineProtocol(b []byte, ts time.Time) []byte {
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
 	ns := ts.UnixNano()
 
-	var b bytes.Buffer
-	b.Grow(initPayloadBufBytes)
-
-	clientTag := escapeTagValue(s.clientName)
-	streamTag := escapeTagValue(s.streamName)
-	measPrefix := escapeMeasurement(s.prefix)
-
 	if s.health != nil {
 		for _, h := range s.health.StreamHealth() {
-			online := 0
+			online := int64(0)
 			if h.Online {
 				online = 1
 			}
-			configured := 0
+			configured := int64(0)
 			if h.Configured {
 				configured = 1
 			}
-			fmt.Fprintf(&b, "%s_terminal,client=%s,stream=%s,terminal=%s,tid=%s,ip=%s online=%di,configured=%di,packets_in=%du,packets_out=%du,retransmits=%du,bookings_total=%du %d\n",
-				measPrefix,
-				clientTag,
-				streamTag,
-				escapeTagValue(h.Name),
-				escapeTagValue(h.TerminalID),
-				escapeTagValue(h.IP),
-				online,
-				configured,
-				h.PacketsIn,
-				h.PacketsOut,
-				h.Retransmits,
-				h.BookingsTotal,
-				ns,
-			)
+			b = append(b, s.measPrefix...)
+			b = append(b, "_terminal,client="...)
+			b = append(b, s.clientTag...)
+			b = append(b, ",stream="...)
+			b = append(b, s.streamTag...)
+			b = append(b, ",terminal="...)
+			b = append(b, escapeTagValue(h.Name)...)
+			b = append(b, ",tid="...)
+			b = append(b, escapeTagValue(h.TerminalID)...)
+			b = append(b, ",ip="...)
+			b = append(b, escapeTagValue(h.IP)...)
+			b = append(b, " online="...)
+			b = strconv.AppendInt(b, online, 10)
+			b = append(b, "i,configured="...)
+			b = strconv.AppendInt(b, configured, 10)
+			b = append(b, "i,packets_in="...)
+			b = strconv.AppendUint(b, h.PacketsIn, 10)
+			b = append(b, "u,packets_out="...)
+			b = strconv.AppendUint(b, h.PacketsOut, 10)
+			b = append(b, "u,retransmits="...)
+			b = strconv.AppendUint(b, h.Retransmits, 10)
+			b = append(b, "u,bookings_total="...)
+			b = strconv.AppendUint(b, h.BookingsTotal, 10)
+			b = append(b, "u "...)
+			b = strconv.AppendInt(b, ns, 10)
+			b = append(b, '\n')
 		}
 	}
 
 	ds, hasDrops := s.health.(interface{ DroppedPackets() uint64 })
 	if hasDrops || s.orders != nil || s.push != nil {
-		fmt.Fprintf(&b, "%s_daemon,client=%s,stream=%s ", measPrefix, clientTag, streamTag)
+		b = append(b, s.measPrefix...)
+		b = append(b, "_daemon,client="...)
+		b = append(b, s.clientTag...)
+		b = append(b, ",stream="...)
+		b = append(b, s.streamTag...)
+		b = append(b, ' ')
 		first := true
-		sep := func() {
-			if !first {
-				b.WriteByte(',')
-			}
+		if hasDrops {
+			b = append(b, "udp_dropped_packets="...)
+			b = strconv.AppendUint(b, ds.DroppedPackets(), 10)
+			b = append(b, 'u')
 			first = false
 		}
-		if hasDrops {
-			sep()
-			fmt.Fprintf(&b, "udp_dropped_packets=%du", ds.DroppedPackets())
-		}
 		if s.orders != nil {
+			if !first {
+				b = append(b, ',')
+			}
 			tot, failed := s.orders.Metrics()
-			sep()
-			fmt.Fprintf(&b, "orders_total=%du,orders_failed=%du", tot, failed)
+			b = append(b, "orders_total="...)
+			b = strconv.AppendUint(b, tot, 10)
+			b = append(b, "u,orders_failed="...)
+			b = strconv.AppendUint(b, failed, 10)
+			b = append(b, 'u')
+			first = false
 		}
 		if s.push != nil {
+			if !first {
+				b = append(b, ',')
+			}
 			spooled, pushed, filtered, errs := s.push.Metrics()
-			sep()
-			fmt.Fprintf(&b, "bookings_spooled=%du,bookings_pushed=%du,bookings_filtered=%du,bookings_push_errors=%du",
-				spooled, pushed, filtered, errs)
+			b = append(b, "bookings_spooled="...)
+			b = strconv.AppendUint(b, spooled, 10)
+			b = append(b, "u,bookings_pushed="...)
+			b = strconv.AppendUint(b, pushed, 10)
+			b = append(b, "u,bookings_filtered="...)
+			b = strconv.AppendUint(b, filtered, 10)
+			b = append(b, "u,bookings_push_errors="...)
+			b = strconv.AppendUint(b, errs, 10)
+			b = append(b, 'u')
 		}
-		fmt.Fprintf(&b, " %d\n", ns)
+		b = append(b, ' ')
+		b = strconv.AppendInt(b, ns, 10)
+		b = append(b, '\n')
 	}
-	return b.Bytes()
+	return b
 }
 
 var (
-	tagValEscaper = strings.NewReplacer(",", `\,`, "=", `\=`, " ", `\ `, "\r", "", "\n", "")
-	measEscaper   = strings.NewReplacer(",", `\,`, " ", `\ `, "\r", "", "\n", "")
+	// Escape backslashes first so trailing '\' cannot escape the subsequent delimiter.
+	tagValEscaper = strings.NewReplacer(`\`, `\\`, ",", `\,`, "=", `\=`, " ", `\ `, "\r", "", "\n", "")
+	measEscaper   = strings.NewReplacer(`\`, `\\`, ",", `\,`, " ", `\ `, "\r", "", "\n", "")
 )
 
 func escapeTagValue(s string) string {
 	if s == "" {
-		return "unknown"
+		return defaultTagValue
 	}
 	return tagValEscaper.Replace(s)
-}
-
-func escapeMeasurement(s string) string {
-	if s == "" {
-		return defaultMeasurementPrefix
-	}
-	return measEscaper.Replace(s)
 }

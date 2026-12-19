@@ -159,8 +159,11 @@ type Trail struct {
 	cfgWriter  dailyWriter
 	termWriter dailyWriter
 
-	retMu    sync.Mutex
-	maxBytes int64
+	retMu         sync.Mutex
+	maxBytes      int64
+	currentBytes  int64
+	cfgFileCount  int
+	termFileCount int
 }
 
 // New creates an audit Trail storing daily NDJSON files in dir.
@@ -188,38 +191,34 @@ func New(dir string, configEnabled, terminalEnabled bool, maxBytes int64, logger
 			return nil, fmt.Errorf("create audit dir %q: %w", dir, err)
 		}
 	}
+	t.syncUsageLocked()
 	return t, nil
 }
 
 // SetConfigEnabled toggles authorization/config change auditing at runtime.
 func (t *Trail) SetConfigEnabled(on bool) error {
-	if on {
-		if err := os.MkdirAll(t.dir, fsutil.DirPerm); err != nil {
-			return fmt.Errorf("create audit dir %q: %w", t.dir, err)
-		}
-		t.configEnabled.Store(true)
-		t.logger.Info("config/authorization audit trail enabled", "dir", t.dir)
-		return nil
-	}
-	t.configEnabled.Store(false)
-	_ = t.cfgWriter.close()
-	t.logger.Info("config/authorization audit trail disabled")
-	return nil
+	return t.setStreamEnabled(StreamConfig, &t.configEnabled, &t.cfgWriter, "config/authorization", on)
 }
 
 // SetTerminalEnabled toggles terminal-originated swipe/event auditing at runtime.
 func (t *Trail) SetTerminalEnabled(on bool) error {
+	return t.setStreamEnabled(StreamTerminal, &t.terminalEnabled, &t.termWriter, "terminal-event", on)
+}
+
+func (t *Trail) setStreamEnabled(stream string, flag *atomic.Bool, writer *dailyWriter, label string, on bool) error {
 	if on {
 		if err := os.MkdirAll(t.dir, fsutil.DirPerm); err != nil {
 			return fmt.Errorf("create audit dir %q: %w", t.dir, err)
 		}
-		t.terminalEnabled.Store(true)
-		t.logger.Info("terminal-event audit trail enabled", "dir", t.dir)
+		flag.Store(true)
+		t.logger.Info(label+" audit trail enabled", "stream", stream, "dir", t.dir)
 		return nil
 	}
-	t.terminalEnabled.Store(false)
-	_ = t.termWriter.close()
-	t.logger.Info("terminal-event audit trail disabled")
+	flag.Store(false)
+	if err := writer.close(); err != nil {
+		t.logger.Warn("failed closing audit file on disable", "stream", stream, "err", err)
+	}
+	t.logger.Info(label+" audit trail disabled", "stream", stream)
 	return nil
 }
 
@@ -274,7 +273,9 @@ func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackSt
 	}
 	t.configCount.Add(1)
 	if rotated {
-		t.maybeEnforceRetention(activeFile, t.termWriter.activeFileName())
+		t.onRotate(activeFile, t.termWriter.activeFileName())
+	} else {
+		t.addBytes(int64(len(raw)))
 	}
 }
 
@@ -313,25 +314,19 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 	}
 	t.terminalCount.Add(1)
 	if rotated {
-		t.maybeEnforceRetention(t.cfgWriter.activeFileName(), activeFile)
+		t.onRotate(t.cfgWriter.activeFileName(), activeFile)
+	} else {
+		t.addBytes(int64(len(raw)))
 	}
 }
 
-// Status returns live toggle state, file counts, and storage utilization.
+// Status returns live toggle state, file counts, and storage utilization in O(1) time.
 func (t *Trail) Status() Status {
-	files, _ := t.ListFiles("")
-	var totalBytes int64
-	var cfgFiles, termFiles int
-	for _, f := range files {
-		totalBytes += f.SizeBytes
-		if f.Stream == StreamConfig {
-			cfgFiles++
-		} else if f.Stream == StreamTerminal {
-			termFiles++
-		}
-	}
 	t.retMu.Lock()
 	maxB := t.maxBytes
+	totalBytes := t.currentBytes
+	cfgFiles := t.cfgFileCount
+	termFiles := t.termFileCount
 	t.retMu.Unlock()
 	return Status{
 		ConfigEnabled:   t.configEnabled.Load(),
@@ -349,7 +344,12 @@ func (t *Trail) Status() Status {
 
 // ListFiles lists audit NDJSON files filtered by stream ("config", "terminal", or "" for both).
 func (t *Trail) ListFiles(stream string) ([]FileInfo, error) {
-	entries, err := os.ReadDir(t.dir)
+	return ListFilesInDir(t.dir, stream)
+}
+
+// ListFilesInDir lists audit NDJSON files in dir without constructing a writer.
+func ListFilesInDir(dir, stream string) ([]FileInfo, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -395,7 +395,12 @@ func (t *Trail) ListFiles(stream string) ([]FileInfo, error) {
 
 // ReadConfigEntries reads up to limit authorization/config audit entries matching filters.
 func (t *Trail) ReadConfigEntries(fileName string, limit int, terminal, badge, changeType string) ([]ConfigEntry, error) {
-	targets, err := t.resolveTargets(StreamConfig, configPrefix, fileName)
+	return ReadConfigEntriesFromDir(t.dir, fileName, limit, terminal, badge, changeType)
+}
+
+// ReadConfigEntriesFromDir reads config audit entries from dir without constructing a Trail writer.
+func ReadConfigEntriesFromDir(dir, fileName string, limit int, terminal, badge, changeType string) ([]ConfigEntry, error) {
+	targets, err := resolveTargetsInDir(dir, StreamConfig, configPrefix, fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +427,12 @@ func (t *Trail) ReadConfigEntries(fileName string, limit int, terminal, badge, c
 
 // ReadTerminalEntries reads up to limit terminal-originated swipe/event audit entries matching filters.
 func (t *Trail) ReadTerminalEntries(fileName string, limit int, terminal, badge, eventType string) ([]TerminalEntry, error) {
-	targets, err := t.resolveTargets(StreamTerminal, terminalPrefix, fileName)
+	return ReadTerminalEntriesFromDir(t.dir, fileName, limit, terminal, badge, eventType)
+}
+
+// ReadTerminalEntriesFromDir reads terminal audit entries from dir without constructing a Trail writer.
+func ReadTerminalEntriesFromDir(dir, fileName string, limit int, terminal, badge, eventType string) ([]TerminalEntry, error) {
+	targets, err := resolveTargetsInDir(dir, StreamTerminal, terminalPrefix, fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -498,40 +508,64 @@ func readAuditEntries[T any](targets []string, singleFile bool, limit int, match
 	return out, nil
 }
 
-func (t *Trail) resolveTargets(stream, prefix, fileName string) ([]string, error) {
+func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error) {
 	if fileName != "" {
 		clean := filepath.Base(fileName)
 		if clean != fileName || !strings.HasPrefix(clean, prefix) || !strings.HasSuffix(clean, fileSuffix) {
 			return nil, fmt.Errorf("invalid %s audit file name %q", stream, fileName)
 		}
-		return []string{filepath.Join(t.dir, clean)}, nil
+		return []string{filepath.Join(dir, clean)}, nil
 	}
-	files, err := t.ListFiles(stream)
+	files, err := ListFilesInDir(dir, stream)
 	if err != nil {
 		return nil, err
 	}
 	targets := make([]string, 0, len(files))
 	for i := len(files) - 1; i >= 0; i-- {
-		targets = append(targets, filepath.Join(t.dir, files[i].Name))
+		targets = append(targets, filepath.Join(dir, files[i].Name))
 	}
 	return targets, nil
 }
 
-func (t *Trail) maybeEnforceRetention(activeCfg, activeTerm string) {
+func (t *Trail) addBytes(n int64) {
+	t.retMu.Lock()
+	t.currentBytes += n
+	t.retMu.Unlock()
+}
+
+func (t *Trail) onRotate(activeCfg, activeTerm string) {
 	t.retMu.Lock()
 	defer t.retMu.Unlock()
-	if t.maxBytes <= 0 {
+	if t.maxBytes > 0 {
+		t.enforceRetentionLocked(activeCfg, activeTerm)
 		return
 	}
-	t.enforceRetentionLocked(activeCfg, activeTerm)
+	t.syncUsageLocked()
+}
+
+func (t *Trail) syncUsageLocked() {
+	files, err := ListFilesInDir(t.dir, "")
+	if err != nil {
+		return
+	}
+	var total int64
+	var cfgFiles, termFiles int
+	for _, f := range files {
+		total += f.SizeBytes
+		if f.Stream == StreamConfig {
+			cfgFiles++
+		} else if f.Stream == StreamTerminal {
+			termFiles++
+		}
+	}
+	t.currentBytes = total
+	t.cfgFileCount = cfgFiles
+	t.termFileCount = termFiles
 }
 
 func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
-	if t.maxBytes <= 0 {
-		return
-	}
-	files, err := t.ListFiles("")
-	if err != nil || len(files) <= 1 {
+	files, err := ListFilesInDir(t.dir, "")
+	if err != nil {
 		return
 	}
 	// Sort oldest by ModifiedAt so oldest day across either stream retires first.
@@ -542,21 +576,37 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 		return files[i].Name < files[j].Name
 	})
 	var total int64
+	var cfgFiles, termFiles int
 	for _, f := range files {
 		total += f.SizeBytes
-	}
-	for _, f := range files {
-		if total <= t.maxBytes {
-			break
-		}
-		if f.Name == activeCfg || f.Name == activeTerm {
-			continue
-		}
-		if err := os.Remove(filepath.Join(t.dir, f.Name)); err == nil {
-			total -= f.SizeBytes
-			t.retiredFiles.Add(1)
+		if f.Stream == StreamConfig {
+			cfgFiles++
+		} else if f.Stream == StreamTerminal {
+			termFiles++
 		}
 	}
+	if t.maxBytes > 0 && len(files) > 1 {
+		for _, f := range files {
+			if total <= t.maxBytes {
+				break
+			}
+			if f.Name == activeCfg || f.Name == activeTerm {
+				continue
+			}
+			if err := os.Remove(filepath.Join(t.dir, f.Name)); err == nil {
+				total -= f.SizeBytes
+				if f.Stream == StreamConfig {
+					cfgFiles--
+				} else if f.Stream == StreamTerminal {
+					termFiles--
+				}
+				t.retiredFiles.Add(1)
+			}
+		}
+	}
+	t.currentBytes = total
+	t.cfgFileCount = cfgFiles
+	t.termFileCount = termFiles
 }
 
 func clampLimit(limit int) int {

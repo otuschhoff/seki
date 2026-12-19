@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.2"
+var version = "0.5.3"
 
 const (
 	groupDaemon = "daemon"
@@ -58,6 +58,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "sekictl",
 		Short:         "CLI for managing, inspecting, and monitoring sekid",
+		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {

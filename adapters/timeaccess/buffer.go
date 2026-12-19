@@ -473,7 +473,11 @@ func (s *BufferedStore) compactLocked() {
 }
 
 func (s *BufferedStore) loadOffset() int64 {
-	raw, err := os.ReadFile(s.offsetPath)
+	return loadOffsetFromFile(s.offsetPath)
+}
+
+func loadOffsetFromFile(offsetPath string) int64 {
+	raw, err := os.ReadFile(offsetPath)
 	if err != nil {
 		return 0
 	}
@@ -491,16 +495,20 @@ func (s *BufferedStore) saveOffsetLocked(off int64) {
 }
 
 func (s *BufferedStore) countPendingLocked() int64 {
-	f, err := os.Open(s.bufferPath)
+	return countPendingFromFile(s.bufferPath, s.offset)
+}
+
+func countPendingFromFile(bufferPath string, offset int64) int64 {
+	f, err := os.Open(bufferPath)
 	if err != nil {
 		return 0
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || s.offset >= info.Size() {
+	if err != nil || offset >= info.Size() {
 		return 0
 	}
-	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return 0
 	}
 	var count int64
@@ -512,6 +520,16 @@ func (s *BufferedStore) countPendingLocked() int64 {
 		}
 	}
 	return count
+}
+
+// ReadBufferStats inspects a booking spool file on disk without constructing
+// a BufferedStore or creating any directories.
+func ReadBufferStats(bufferPath string) BufferStats {
+	off := loadOffsetFromFile(bufferPath + ".offset")
+	return BufferStats{
+		BufferFile:   bufferPath,
+		PendingCount: countPendingFromFile(bufferPath, off),
+	}
 }
 
 func (s *BufferedStore) recordError(err error) {

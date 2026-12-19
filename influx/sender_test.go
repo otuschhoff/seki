@@ -120,3 +120,13 @@ func TestSenderEnvTokenFallback(t *testing.T) {
 		t.Fatalf("expected trimmed env token, got %q", tok)
 	}
 }
+
+func TestSenderLineProtocolEscapesBackslash(t *testing.T) {
+	t.Parallel()
+	if got := escapeTagValue(`SiteA\AC=1,2 `); got != `SiteA\\AC\=1\,2\ ` {
+		t.Fatalf("escapeTagValue = %q", got)
+	}
+	if got := measEscaper.Replace(`seki\prod,1 `); got != `seki\\prod\,1\ ` {
+		t.Fatalf("measEscaper = %q", got)
+	}
+}

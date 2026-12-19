@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
 )
 
 const (
@@ -107,7 +108,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/audit/files", s.handleAuditFiles)
 	mux.HandleFunc("GET /v1/audit/config-entries", s.handleAuditConfigEntries)
 	mux.HandleFunc("GET /v1/audit/terminal-entries", s.handleAuditTerminalEntries)
-	return mux
+	return s.recoverMiddleware(mux)
+}
+
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("panic recovered in control IPC handler",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Start binds the IPC listener and serves requests in a background goroutine.
@@ -184,6 +202,53 @@ func (s *Server) handlePing(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// TerminalInfoFromConfig maps a static TerminalConfig and optional live
+// TerminalHealth snapshot into a TerminalInfo DTO.
+func TerminalInfoFromConfig(tc config.TerminalConfig, h *TermProto.TerminalHealth) TerminalInfo {
+	ti := TerminalInfo{
+		Name:             tc.Name,
+		TerminalID:       tc.TerminalID(),
+		Address:          tc.TermProtoAddress(),
+		IP:               tc.IP,
+		Port:             tc.Port,
+		GID:              tc.GID,
+		DID:              tc.DID,
+		DeviceRangeStart: tc.DeviceRangeStart,
+		DeviceRangeEnd:   tc.DeviceRangeEnd,
+		Model:            tc.Model,
+		ProgramNumber:    tc.ProgramNumber,
+		DSTExtended:      tc.IsDSTExtended(),
+		BPS:              tc.BPS,
+		Mode:             tc.Mode,
+		Type:             tc.Type,
+		Flags:            tc.Flags,
+		Encoding:         string(tc.Encoding),
+		Disabled:         tc.Disabled,
+	}
+	if h != nil {
+		ti.Configured = h.Configured
+		ti.Online = h.Online
+		ti.LastSeen = h.LastSeen
+		ti.LastRecvSeq = h.LastRecvSeq
+		ti.LastSentSeq = h.LastSentSeq
+		ti.PacketsIn = h.PacketsIn
+		ti.PacketsOut = h.PacketsOut
+		ti.Retransmits = h.Retransmits
+		ti.BookingsTotal = h.BookingsTotal
+	}
+	return ti
+}
+
+// MatchTerminal reports whether ti matches a user-supplied terminal identifier
+// (TerminalID, Name, TermProto Address, or IP address).
+func MatchTerminal(ti TerminalInfo, query string) bool {
+	want := strings.TrimSpace(query)
+	return strings.EqualFold(ti.TerminalID, want) ||
+		strings.EqualFold(ti.Name, want) ||
+		ti.Address == want ||
+		strings.EqualFold(ti.IP, want)
+}
+
 func (s *Server) collectTerminals() []TerminalInfo {
 	cfg := s.daemon.Config()
 	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
@@ -192,37 +257,11 @@ func (s *Server) collectTerminals() []TerminalInfo {
 	}
 	out := make([]TerminalInfo, 0, len(cfg.Terminals))
 	for _, tc := range cfg.Terminals {
-		tid := tc.TerminalID()
-		h := healthByTID[tid]
-		out = append(out, TerminalInfo{
-			Name:             tc.Name,
-			TerminalID:       tid,
-			Address:          tc.TermProtoAddress(),
-			IP:               tc.IP,
-			Port:             tc.Port,
-			GID:              tc.GID,
-			DID:              tc.DID,
-			DeviceRangeStart: tc.DeviceRangeStart,
-			DeviceRangeEnd:   tc.DeviceRangeEnd,
-			Model:            tc.Model,
-			ProgramNumber:    tc.ProgramNumber,
-			DSTExtended:      tc.IsDSTExtended(),
-			BPS:              tc.BPS,
-			Mode:             tc.Mode,
-			Type:             tc.Type,
-			Flags:            tc.Flags,
-			Encoding:         string(tc.Encoding),
-			Disabled:         tc.Disabled,
-			Configured:       h.Configured,
-			Online:           h.Online,
-			LastSeen:         h.LastSeen,
-			LastRecvSeq:      h.LastRecvSeq,
-			LastSentSeq:      h.LastSentSeq,
-			PacketsIn:        h.PacketsIn,
-			PacketsOut:       h.PacketsOut,
-			Retransmits:      h.Retransmits,
-			BookingsTotal:    h.BookingsTotal,
-		})
+		var hp *TermProto.TerminalHealth
+		if h, ok := healthByTID[tc.TerminalID()]; ok {
+			hp = &h
+		}
+		out = append(out, TerminalInfoFromConfig(tc, hp))
 	}
 	return out
 }
@@ -234,10 +273,7 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	want := strings.TrimSpace(r.PathValue("id"))
 	for _, ti := range s.collectTerminals() {
-		if strings.EqualFold(ti.TerminalID, want) ||
-			strings.EqualFold(ti.Name, want) ||
-			ti.Address == want ||
-			strings.EqualFold(ti.IP, want) {
+		if MatchTerminal(ti, want) {
 			writeJSON(w, http.StatusOK, ti)
 			return
 		}

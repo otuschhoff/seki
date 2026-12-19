@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	udpReadBufSize        = 2048
-	offlineShutdownPerDev = 3 * time.Second
-	minRawHeaderBytes     = 4
+	udpReadBufSize         = 2048
+	offlineShutdownPerDev  = 3 * time.Second
+	minRawHeaderBytes      = 4
+	maxShutdownConcurrency = 32
 )
 
 // RawIOHook receives raw inbound ("rx") and outbound ("tx") UDP datagrams.
@@ -216,12 +217,20 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 	if modeCmd, ok := OperatingModeCommand(e.cfg.ShutdownMode); ok && !e.cfg.ReadOnly && e.conn != nil {
 		e.logger.Info("sending shutdown operating mode to terminals", "mode", e.cfg.ShutdownMode, "cmd", strings.TrimSpace(modeCmd), "controllers", len(e.actors))
+		sem := make(chan struct{}, maxShutdownConcurrency)
 		var offWG sync.WaitGroup
+	shutdownLoop:
 		for _, actor := range e.actors {
 			a := actor
+			select {
+			case <-ctx.Done():
+				break shutdownLoop
+			case sem <- struct{}{}:
+			}
 			offWG.Add(1)
 			go func() {
 				defer offWG.Done()
+				defer func() { <-sem }()
 				defer func() {
 					if r := recover(); r != nil {
 						e.logger.Error("panic recovered during operating-mode shutdown", "terminal", a.cfg.Name, "panic", r, "stack", string(debug.Stack()))

@@ -87,7 +87,7 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 				if t.Disabled {
 					state = "disabled"
 				} else if isOffline {
-					state = "daemon-stopped"
+					state = offlineTerminalStatus
 				} else if t.Online {
 					state = "online"
 				}

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
@@ -16,6 +16,17 @@ import (
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
+)
+
+const (
+	defaultConfigFile     = "seki.json"
+	defaultDataDir        = "./data"
+	ordersFileName        = "orders.json"
+	recordingsSubdir      = "recordings"
+	auditSubdir           = "audit"
+	TimeAccessSpoolFile      = "timeaccess_bookings.spool"
+	defaultDBPingTimeout  = 10 * time.Second
+	offlineTerminalStatus = "daemon-stopped"
 )
 
 // stateReader abstracts read-only state inspection so sekictl can query either
@@ -44,26 +55,24 @@ var (
 type offlineReader struct {
 	cfgPath        string
 	TimeAccessCfgPath string
-	logger         *slog.Logger
+
+	cfgOnce sync.Once
+	cfg     config.Config
+	cfgErr  error
 }
 
 func (o *rootOpts) offline() *offlineReader {
 	cfgPath := strings.TrimSpace(o.configPath)
 	if cfgPath == "" {
-		cfgPath = "seki.json"
-	}
-	l := o.logger
-	if l == nil {
-		l = slog.New(slog.NewTextHandler(io.Discard, nil))
+		cfgPath = defaultConfigFile
 	}
 	return &offlineReader{
 		cfgPath:        cfgPath,
 		TimeAccessCfgPath: strings.TrimSpace(o.TimeAccessConfigPath),
-		logger:         l,
 	}
 }
 
-// query executes fn against live sekid IPC unless --offline is set.
+// queryState executes fn against live sekid IPC unless --offline is set.
 // If live IPC fails and an explicit --config or --bridge-config was provided,
 // it transparently falls back to offline local-disk/DB inspection.
 func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, error)) (res T, isOffline bool, err error) {
@@ -89,7 +98,10 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 }
 
 func (r *offlineReader) loadConfig() (config.Config, error) {
-	return config.Load(r.cfgPath)
+	r.cfgOnce.Do(func() {
+		r.cfg, r.cfgErr = config.Load(r.cfgPath)
+	})
+	return r.cfg, r.cfgErr
 }
 
 func (r *offlineReader) ListTerminals(_ context.Context) ([]control.TerminalInfo, error) {
@@ -99,26 +111,7 @@ func (r *offlineReader) ListTerminals(_ context.Context) ([]control.TerminalInfo
 	}
 	out := make([]control.TerminalInfo, 0, len(cfg.Terminals))
 	for _, tc := range cfg.Terminals {
-		out = append(out, control.TerminalInfo{
-			Name:             tc.Name,
-			TerminalID:       tc.TerminalID(),
-			Address:          tc.TermProtoAddress(),
-			IP:               tc.IP,
-			Port:             tc.Port,
-			GID:              tc.GID,
-			DID:              tc.DID,
-			DeviceRangeStart: tc.DeviceRangeStart,
-			DeviceRangeEnd:   tc.DeviceRangeEnd,
-			Model:            tc.Model,
-			ProgramNumber:    tc.ProgramNumber,
-			DSTExtended:      tc.IsDSTExtended(),
-			BPS:              tc.BPS,
-			Mode:             tc.Mode,
-			Type:             tc.Type,
-			Flags:            tc.Flags,
-			Encoding:         string(tc.Encoding),
-			Disabled:         tc.Disabled,
-		})
+		out = append(out, control.TerminalInfoFromConfig(tc, nil))
 	}
 	return out, nil
 }
@@ -130,10 +123,7 @@ func (r *offlineReader) GetTerminal(ctx context.Context, id string) (control.Ter
 	}
 	want := strings.TrimSpace(id)
 	for _, ti := range terms {
-		if strings.EqualFold(ti.TerminalID, want) ||
-			strings.EqualFold(ti.Name, want) ||
-			ti.Address == want ||
-			strings.EqualFold(ti.IP, want) {
+		if control.MatchTerminal(ti, want) {
 			return ti, nil
 		}
 	}
@@ -145,7 +135,7 @@ func (r *offlineReader) ListOrders(_ context.Context) (control.OrdersResponse, e
 	if err != nil {
 		return control.OrdersResponse{}, err
 	}
-	store, err := orders.NewStore(filepath.Join(cfg.DataDir, "orders.json"))
+	store, err := orders.NewStore(filepath.Join(cfg.DataDir, ordersFileName))
 	if err != nil {
 		return control.OrdersResponse{}, err
 	}
@@ -154,95 +144,133 @@ func (r *offlineReader) ListOrders(_ context.Context) (control.OrdersResponse, e
 	}, nil
 }
 
-func (r *offlineReader) openRecorder() (*recorder.Recorder, error) {
+func (r *offlineReader) recordingDir() (config.Config, string, error) {
 	cfg, err := r.loadConfig()
 	if err != nil {
-		return nil, err
+		return config.Config{}, "", err
 	}
 	dir := cfg.Recording.Dir
 	if dir == "" {
-		dir = filepath.Join(cfg.DataDir, "recordings")
+		dir = filepath.Join(cfg.DataDir, recordingsSubdir)
 	}
-	return recorder.New(dir, false, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, r.logger)
+	return cfg, dir, nil
 }
 
 func (r *offlineReader) RecordingStatus(_ context.Context) (recorder.Status, error) {
-	rec, err := r.openRecorder()
+	cfg, dir, err := r.recordingDir()
 	if err != nil {
 		return recorder.Status{}, err
 	}
-	defer rec.Close()
-	return rec.Status(), nil
+	files, err := recorder.ListFilesInDir(dir)
+	if err != nil {
+		return recorder.Status{}, err
+	}
+	var totalBytes int64
+	for _, f := range files {
+		totalBytes += f.SizeBytes
+	}
+	maxB := cfg.Recording.MaxBytes
+	if maxB <= 0 {
+		maxB = recorder.DefaultMaxBytes
+	}
+	segB := cfg.Recording.SegmentBytes
+	if segB <= 0 {
+		segB = recorder.DefaultSegmentBytes
+	}
+	return recorder.Status{
+		Enabled:      cfg.Recording.Enabled,
+		Dir:          dir,
+		MaxBytes:     maxB,
+		SegmentBytes: segB,
+		CurrentBytes: totalBytes,
+		FileCount:    len(files),
+	}, nil
 }
 
 func (r *offlineReader) RecordingFiles(_ context.Context) ([]recorder.FileInfo, error) {
-	rec, err := r.openRecorder()
+	_, dir, err := r.recordingDir()
 	if err != nil {
 		return nil, err
 	}
-	defer rec.Close()
-	return rec.ListFiles()
+	return recorder.ListFilesInDir(dir)
 }
 
 func (r *offlineReader) RecordingEntries(_ context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error) {
-	rec, err := r.openRecorder()
+	_, dir, err := r.recordingDir()
 	if err != nil {
 		return nil, err
 	}
-	defer rec.Close()
-	return rec.ReadEntries(fileName, limit, dirFilter)
+	return recorder.ReadEntriesFromDir(dir, fileName, limit, dirFilter)
 }
 
-func (r *offlineReader) openAudit() (*audit.Trail, error) {
+func (r *offlineReader) auditDir() (config.Config, string, error) {
 	cfg, err := r.loadConfig()
 	if err != nil {
-		return nil, err
+		return config.Config{}, "", err
 	}
 	dir := cfg.Audit.Dir
 	if dir == "" {
-		dir = filepath.Join(cfg.DataDir, "audit")
+		dir = filepath.Join(cfg.DataDir, auditSubdir)
+	}
+	return cfg, dir, nil
+}
+
+func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
+	cfg, dir, err := r.auditDir()
+	if err != nil {
+		return audit.Status{}, err
+	}
+	files, err := audit.ListFilesInDir(dir, "")
+	if err != nil {
+		return audit.Status{}, err
+	}
+	var totalBytes int64
+	var cfgFiles, termFiles int
+	for _, f := range files {
+		totalBytes += f.SizeBytes
+		if f.Stream == audit.StreamConfig {
+			cfgFiles++
+		} else if f.Stream == audit.StreamTerminal {
+			termFiles++
+		}
 	}
 	maxB := cfg.Audit.MaxBytes
 	if maxB == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
 		maxB = audit.DefaultMaxBytes
 	}
-	return audit.New(dir, false, false, maxB, r.logger)
-}
-
-func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
-	tr, err := r.openAudit()
-	if err != nil {
-		return audit.Status{}, err
-	}
-	defer tr.Close()
-	return tr.Status(), nil
+	return audit.Status{
+		ConfigEnabled:   cfg.Audit.ConfigEnabled,
+		TerminalEnabled: cfg.Audit.TerminalEnabled,
+		Dir:             dir,
+		MaxBytes:        maxB,
+		CurrentBytes:    totalBytes,
+		ConfigFiles:     cfgFiles,
+		TerminalFiles:   termFiles,
+	}, nil
 }
 
 func (r *offlineReader) AuditFiles(_ context.Context, stream string) ([]audit.FileInfo, error) {
-	tr, err := r.openAudit()
+	_, dir, err := r.auditDir()
 	if err != nil {
 		return nil, err
 	}
-	defer tr.Close()
-	return tr.ListFiles(stream)
+	return audit.ListFilesInDir(dir, stream)
 }
 
 func (r *offlineReader) AuditConfigEntries(_ context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
-	tr, err := r.openAudit()
+	_, dir, err := r.auditDir()
 	if err != nil {
 		return nil, err
 	}
-	defer tr.Close()
-	return tr.ReadConfigEntries(fileName, limit, terminal, badge, changeType)
+	return audit.ReadConfigEntriesFromDir(dir, fileName, limit, terminal, badge, changeType)
 }
 
 func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error) {
-	tr, err := r.openAudit()
+	_, dir, err := r.auditDir()
 	if err != nil {
 		return nil, err
 	}
-	defer tr.Close()
-	return tr.ReadTerminalEntries(fileName, limit, terminal, badge, eventType)
+	return audit.ReadTerminalEntriesFromDir(dir, fileName, limit, terminal, badge, eventType)
 }
 
 func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) string {
@@ -254,10 +282,10 @@ func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) st
 		if cfg, err := r.loadConfig(); err == nil && cfg.DataDir != "" {
 			dir = cfg.DataDir
 		} else {
-			dir = "./data"
+			dir = defaultDataDir
 		}
 	}
-	return filepath.Join(dir, "timeaccess_bookings.spool")
+	return filepath.Join(dir, TimeAccessSpoolFile)
 }
 
 func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, error) {
@@ -305,15 +333,17 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 	defer rawStore.Close()
 
 	bufPath := r.resolveTimeAccessBufferPath(accCfg)
-	bs, err := TimeAccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), r.logger)
-	if err != nil {
-		return control.DBHealthResponse{}, err
-	}
-	st := bs.Stats()
+	st := TimeAccess.ReadBufferStats(bufPath)
 
+	pingCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		pingCtx, cancel = context.WithTimeout(ctx, defaultDBPingTimeout)
+		defer cancel()
+	}
 	start := time.Now()
-	pingErr := rawStore.Ping(ctx)
-	latMS := float64(time.Since(start).Microseconds()) / 1000.0
+	pingErr := rawStore.Ping(pingCtx)
+	latMS := float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 
 	resp := control.DBHealthResponse{
 		Configured:      true,

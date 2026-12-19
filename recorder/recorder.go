@@ -33,6 +33,7 @@ const (
 	DefaultSegmentBytes int64 = 16 << 20
 
 	minMaxBytes     int64 = 64 * 1024 // 64 KiB minimum cap
+	minSegmentBytes int64 = 4096      // 4 KiB minimum per-file segment fallback
 	filePrefix            = "rawio-"
 	fileSuffix            = ".ndjson"
 	scanMaxLineSize       = 256 * 1024
@@ -81,6 +82,8 @@ type Recorder struct {
 	mu           sync.Mutex
 	maxBytes     int64
 	segmentBytes int64
+	totalBytes   int64
+	fileCount    int
 	curFile      *os.File
 	curName      string
 	curSize      int64
@@ -103,7 +106,7 @@ func New(dir string, enabled bool, maxBytes, segmentBytes int64, logger *slog.Lo
 	}
 	if segmentBytes > maxBytes {
 		segmentBytes = maxBytes / 2
-		if segmentBytes < 4096 {
+		if segmentBytes < minSegmentBytes {
 			segmentBytes = maxBytes
 		}
 	}
@@ -120,6 +123,12 @@ func New(dir string, enabled bool, maxBytes, segmentBytes int64, logger *slog.Lo
 	if enabled {
 		if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
 			return nil, fmt.Errorf("create recorder dir %q: %w", dir, err)
+		}
+	}
+	if files, err := ListFilesInDir(dir); err == nil {
+		r.fileCount = len(files)
+		for _, f := range files {
+			r.totalBytes += f.SizeBytes
 		}
 	}
 	return r, nil
@@ -142,11 +151,8 @@ func (r *Recorder) SetEnabled(on bool) error {
 	}
 	r.enabled.Store(false)
 	r.mu.Lock()
-	if r.curFile != nil {
-		_ = r.curFile.Close()
-		r.curFile = nil
-		r.curName = ""
-		r.curSize = 0
+	if err := r.closeActiveLocked(); err != nil {
+		r.logger.Warn("failed closing active recording segment on disable", "err", err)
 	}
 	r.mu.Unlock()
 	r.logger.Info("raw I/O recording disabled")
@@ -164,7 +170,7 @@ func (r *Recorder) SetMaxBytes(maxBytes int64) error {
 	r.maxBytes = maxBytes
 	if r.segmentBytes > maxBytes {
 		r.segmentBytes = maxBytes / 2
-		if r.segmentBytes < 4096 {
+		if r.segmentBytes < minSegmentBytes {
 			r.segmentBytes = maxBytes
 		}
 	}
@@ -209,14 +215,25 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 	n, err := r.curFile.Write(line)
 	if err != nil {
 		r.logger.Warn("raw I/O recorder write failed", "err", err)
-		_ = r.curFile.Close()
-		r.curFile = nil
-		r.curName = ""
-		r.curSize = 0
+		if cerr := r.closeActiveLocked(); cerr != nil {
+			r.logger.Warn("raw I/O recorder close after write error failed", "err", cerr)
+		}
 		return
 	}
 	r.curSize += int64(n)
+	r.totalBytes += int64(n)
 	r.entriesTotal.Add(1)
+}
+
+func (r *Recorder) closeActiveLocked() error {
+	if r.curFile == nil {
+		return nil
+	}
+	err := r.curFile.Close()
+	r.curFile = nil
+	r.curName = ""
+	r.curSize = 0
+	return err
 }
 
 // Close flushes and closes the active segment file.
@@ -224,26 +241,16 @@ func (r *Recorder) Close() error {
 	r.enabled.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.curFile != nil {
-		err := r.curFile.Close()
-		r.curFile = nil
-		r.curName = ""
-		r.curSize = 0
-		return err
-	}
-	return nil
+	return r.closeActiveLocked()
 }
 
-// Status returns current recorder settings, file count, and disk usage.
+// Status returns current recorder settings, file count, and disk usage in O(1) time.
 func (r *Recorder) Status() Status {
-	files, _ := r.ListFiles()
-	var totalBytes int64
-	for _, f := range files {
-		totalBytes += f.SizeBytes
-	}
 	r.mu.Lock()
 	maxB := r.maxBytes
 	segB := r.segmentBytes
+	totalBytes := r.totalBytes
+	fileCount := r.fileCount
 	r.mu.Unlock()
 	return Status{
 		Enabled:         r.enabled.Load(),
@@ -251,7 +258,7 @@ func (r *Recorder) Status() Status {
 		MaxBytes:        maxB,
 		SegmentBytes:    segB,
 		CurrentBytes:    totalBytes,
-		FileCount:       len(files),
+		FileCount:       fileCount,
 		EntriesRecorded: r.entriesTotal.Load(),
 		RetiredFiles:    r.retiredFiles.Load(),
 	}
@@ -259,7 +266,12 @@ func (r *Recorder) Status() Status {
 
 // ListFiles returns all raw I/O recording segment files sorted oldest to newest.
 func (r *Recorder) ListFiles() ([]FileInfo, error) {
-	entries, err := os.ReadDir(r.dir)
+	return ListFilesInDir(r.dir)
+}
+
+// ListFilesInDir lists raw I/O recording segment files in dir without constructing a writer.
+func ListFilesInDir(dir string) ([]FileInfo, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -292,6 +304,11 @@ func (r *Recorder) ListFiles() ([]FileInfo, error) {
 // ReadEntries reads up to limit entries (default 100, newest-first when fileName == ""
 // across latest files, or in file order from a specific segment fileName).
 func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]Entry, error) {
+	return ReadEntriesFromDir(r.dir, fileName, limit, dirFilter)
+}
+
+// ReadEntriesFromDir reads raw I/O entries from dir without constructing a Recorder writer.
+func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]Entry, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -306,15 +323,15 @@ func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]
 		if clean != fileName || !strings.HasPrefix(clean, filePrefix) || !strings.HasSuffix(clean, fileSuffix) {
 			return nil, fmt.Errorf("invalid recording file name %q", fileName)
 		}
-		targets = []string{filepath.Join(r.dir, clean)}
+		targets = []string{filepath.Join(dir, clean)}
 	} else {
-		files, err := r.ListFiles()
+		files, err := ListFilesInDir(dir)
 		if err != nil {
 			return nil, err
 		}
 		// Read newest files first until limit is satisfied.
 		for i := len(files) - 1; i >= 0; i-- {
-			targets = append(targets, filepath.Join(r.dir, files[i].Name))
+			targets = append(targets, filepath.Join(dir, files[i].Name))
 		}
 	}
 
@@ -371,11 +388,8 @@ func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]
 }
 
 func (r *Recorder) rotateLocked(now time.Time) error {
-	if r.curFile != nil {
-		_ = r.curFile.Close()
-		r.curFile = nil
-		r.curName = ""
-		r.curSize = 0
+	if err := r.closeActiveLocked(); err != nil {
+		r.logger.Warn("failed closing previous recording segment on rotate", "err", err)
 	}
 	if err := os.MkdirAll(r.dir, fsutil.DirPerm); err != nil {
 		return err
@@ -390,29 +404,36 @@ func (r *Recorder) rotateLocked(now time.Time) error {
 	r.curFile = f
 	r.curName = name
 	r.curSize = 0
+	r.fileCount++
 	return nil
 }
 
 func (r *Recorder) enforceRetentionLocked() {
-	files, err := r.ListFiles()
-	if err != nil || len(files) <= 1 {
+	files, err := ListFilesInDir(r.dir)
+	if err != nil {
 		return
 	}
 	var total int64
 	for _, f := range files {
 		total += f.SizeBytes
 	}
-	for _, f := range files {
-		if total <= r.maxBytes {
-			break
-		}
-		// Never delete the currently active open segment file.
-		if f.Name == r.curName {
-			continue
-		}
-		if err := os.Remove(filepath.Join(r.dir, f.Name)); err == nil {
-			total -= f.SizeBytes
-			r.retiredFiles.Add(1)
+	remaining := len(files)
+	if remaining > 1 {
+		for _, f := range files {
+			if total <= r.maxBytes {
+				break
+			}
+			// Never delete the currently active open segment file.
+			if f.Name == r.curName {
+				continue
+			}
+			if err := os.Remove(filepath.Join(r.dir, f.Name)); err == nil {
+				total -= f.SizeBytes
+				remaining--
+				r.retiredFiles.Add(1)
+			}
 		}
 	}
+	r.totalBytes = total
+	r.fileCount = remaining
 }

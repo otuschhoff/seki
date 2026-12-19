@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.3] - 2026-12-19
+
+### Fixed
+- **Security, panic recovery, allocation & scalability hardening (`influx`, `recorder`, `audit`, `control`, `adapters/timeaccess`, `TermProto`, `helperxml`, `cmd/sekictl`):**
+  - Escaped backslashes (`\` → `\\`) in InfluxDB v2 Line Protocol tag values and measurement prefixes, precomputed static tags/prefix in `NewSender`, pooled payload buffers (`sync.Pool`), and replaced `fmt.Fprintf` with `strconv.AppendInt`/`AppendUint`.
+  - Made `recorder.Recorder.Status()` and `audit.Trail.Status()` O(1) via incremental size/file-count tracking, logged file `Close()` errors on disable/rotate/write failures, deduplicated audit stream toggle logic, and added read-only directory inspection helpers (`ListFilesInDir`, `ReadEntriesFromDir`, `ReadConfigEntriesFromDir`, `ReadTerminalEntriesFromDir`, and `TimeAccess.ReadBufferStats`).
+  - Added structured `slog` panic-recovery middleware on `control.Server`, exported `control.TerminalInfoFromConfig`/`MatchTerminal` to deduplicate offline mapping, cached `seki.json` via `sync.Once` in `offlineReader`, added a 10s default SQL ping timeout in offline `db health`, and wired `root.Version` so `sekictl --version` works.
+  - Bounded `TermProto.Engine.Stop` per-terminal operating-mode shutdown fan-out (`maxShutdownConcurrency = 32`) and pooled `helperxml.Server.writeResponse` byte buffers.
+
 ## [0.5.2] - 2026-12-19
 
 ### Added
