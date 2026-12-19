@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
@@ -274,5 +275,37 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 	// 2 distinct terminals -> at most 2 wire probes (A@ + 0100 coalesced into 1).
 	if got := pd.calls.Load(); got != 2 {
 		t.Fatalf("expected 2 wire probes (A@ and 0100 coalesced), got %d", got)
+	}
+}
+
+func TestBuildDoorMappingsBidirectional(t *testing.T) {
+	t.Parallel()
+	cfg := config.DefaultConfig()
+	sqlTerms := []TimeAccess.Terminal{
+		{Index: 1, Name: "Haupteingang", Line: "@", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
+		{Index: 257, Name: "Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
+		{Index: 900, Name: "Group Row", Line: "Z", Number: "A", Type: "Gruppe", Active: true, AccessEnabled: true},
+	}
+	doors := BuildDoorMappings(cfg, sqlTerms)
+	var foundMain, foundSrv, foundGroup bool
+	for _, d := range doors {
+		if d.DoorID == "0001" && d.Address == "@A" {
+			foundMain = true
+			if d.Name != "Haupteingang" || d.ControllerID != "0000" || d.ControllerIP != "192.0.2.101" || d.Source != doorSourceSQLAndConfig {
+				t.Fatalf("unexpected 0001 mapping: %+v", d)
+			}
+		}
+		if d.DoorID == "0101" && d.Address == "AA" {
+			foundSrv = true
+			if d.Name != "Serverraum" || d.ControllerID != "0100" || d.ControllerIP != "192.0.2.102" || d.Source != doorSourceSQLAndConfig {
+				t.Fatalf("unexpected 0101 mapping: %+v", d)
+			}
+		}
+		if d.Name == "Group Row" {
+			foundGroup = true
+		}
+	}
+	if !foundMain || !foundSrv || foundGroup {
+		t.Fatalf("foundMain=%v foundSrv=%v foundGroup=%v", foundMain, foundSrv, foundGroup)
 	}
 }

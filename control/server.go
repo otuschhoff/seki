@@ -107,6 +107,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/db/config", s.handleDBConfig)
 	mux.HandleFunc("GET /v1/db/health", s.handleDBHealth)
 	mux.HandleFunc("POST /v1/db/sync", s.handleDBSync)
+	mux.HandleFunc("GET /v1/db/badges", s.handleDBBadges)
+	mux.HandleFunc("GET /v1/db/doors", s.handleDBDoors)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)
@@ -498,6 +500,34 @@ func (s *Server) handleDBSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleDBBadges(w http.ResponseWriter, r *http.Request) {
+	inv, ok := s.db.(DBInventoryProvider)
+	if !ok || s.db == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
+		return
+	}
+	badges, err := inv.ListBadges(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, BadgesResponse{Badges: badges})
+}
+
+func (s *Server) handleDBDoors(w http.ResponseWriter, r *http.Request) {
+	cfg := s.daemon.Config()
+	if inv, ok := s.db.(DBInventoryProvider); ok && s.db != nil {
+		sqlTerms, err := inv.ListSQLTerminals(r.Context())
+		if err != nil {
+			s.logger.Warn("failed loading SQL terminals for door mapping; falling back to config-only", "err", err)
+		} else {
+			writeJSON(w, http.StatusOK, DoorsResponse{Doors: BuildDoorMappings(cfg, sqlTerms)})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, DoorsResponse{Doors: BuildDoorMappings(cfg, nil)})
 }
 
 func (s *Server) handleListOrders(w http.ResponseWriter, _ *http.Request) {

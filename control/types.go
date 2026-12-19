@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
@@ -134,6 +135,36 @@ type OrdersResponse struct {
 	Orders []orders.Order `json:"orders"`
 }
 
+// BadgesResponse is returned by GET /v1/db/badges.
+type BadgesResponse struct {
+	Badges []TimeAccess.BadgeDirectoryEntry `json:"badges"`
+}
+
+// DoorInfo describes one physical door/reader (or configured RS-485 sub-terminal
+// slot) and its bidirectional mapping to the physical TermProto controller terminal.
+type DoorInfo struct {
+	Index           int    `json:"index"`                      // TimeAccess TEINDEX (GID*256 + DID)
+	DoorID          string `json:"door_id"`                    // 4-digit GID/DID ("0001", "0105", ...)
+	Address         string `json:"address"`                    // 2-byte TermProto address ("@A", "AE", ...)
+	GID             int    `json:"gid"`                        // TermProto Group ID (0..63)
+	DID             int    `json:"did"`                        // TermProto Device ID (0..63)
+	Name            string `json:"name,omitempty"`             // TimeAccess dbo.TERMINALS.TEBEZ door name
+	Type            string `json:"type,omitempty"`             // TimeAccess dbo.TERMINALS.TEART
+	Active          bool   `json:"active"`                     // Active in SQL or config
+	AccessEnabled   bool   `json:"access_enabled"`             // TimeAccess TEZUTRITT <> 0
+	ControllerID    string `json:"controller_id,omitempty"`    // Parent controller 4-digit ID ("0000", "0100")
+	ControllerAddr  string `json:"controller_addr,omitempty"`  // Parent controller 2-byte TermProto addr ("@@", "A@")
+	ControllerName  string `json:"controller_name,omitempty"`  // Parent controller name ("SiteA-AC-0000")
+	ControllerIP    string `json:"controller_ip,omitempty"`    // Parent controller IPv4 ("192.0.2.101")
+	ControllerModel string `json:"controller_model,omitempty"` // Parent controller hardware model
+	Source          string `json:"source"`                     // "sql+config", "sql-only", or "config-only"
+}
+
+// DoorsResponse is returned by GET /v1/db/doors.
+type DoorsResponse struct {
+	Doors []DoorInfo `json:"doors"`
+}
+
 // RecordingConfigRequest updates raw I/O recording settings at runtime (POST /v1/recording/config).
 type RecordingConfigRequest struct {
 	Enabled  *bool  `json:"enabled,omitempty"`
@@ -201,4 +232,11 @@ type DBProvider interface {
 	DBConfig() DBConfigResponse
 	DBHealth(ctx context.Context) DBHealthResponse
 	TriggerSync(ctx context.Context) error
+}
+
+// DBInventoryProvider is optionally implemented by DBProvider to expose live
+// badge-to-user and door-to-terminal directory listings from TimeAccess.
+type DBInventoryProvider interface {
+	ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error)
+	ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error)
 }

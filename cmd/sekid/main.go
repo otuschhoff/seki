@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.9"
+var version = "0.5.10"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -341,4 +341,12 @@ func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 
 func (p *TimeAccessDBProvider) TriggerSync(ctx context.Context) error {
 	return p.bridge.SyncNow(ctx, nil)
+}
+
+func (p *TimeAccessDBProvider) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+	return p.store.LoadBadgeDirectory(ctx)
+}
+
+func (p *TimeAccessDBProvider) ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
+	return p.store.LoadActiveTerminals(ctx)
 }

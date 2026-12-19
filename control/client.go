@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/recorder"
 )
@@ -118,6 +119,20 @@ func (c *Client) DBHealth(ctx context.Context) (DBHealthResponse, error) {
 // TriggerDBSync requests an immediate TimeAccess provisioning provisioning sync.
 func (c *Client) TriggerDBSync(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/v1/db/sync", nil, nil)
+}
+
+// ListBadges returns badge-to-user mappings from TimeAccess.
+func (c *Client) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+	var resp BadgesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/badges", nil, &resp)
+	return resp.Badges, err
+}
+
+// ListDoors returns bidirectional door-to-terminal mappings (merging SQL + seki config).
+func (c *Client) ListDoors(ctx context.Context) ([]DoorInfo, error) {
+	var resp DoorsResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/doors", nil, &resp)
+	return resp.Doors, err
 }
 
 // ListOrders returns retained Seki orders.

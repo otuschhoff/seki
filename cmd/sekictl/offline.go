@@ -34,6 +34,8 @@ type stateReader interface {
 	ListOrders(ctx context.Context) (control.OrdersResponse, error)
 	DBConfig(ctx context.Context) (control.DBConfigResponse, error)
 	DBHealth(ctx context.Context) (control.DBHealthResponse, error)
+	ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error)
+	ListDoors(ctx context.Context) ([]control.DoorInfo, error)
 	RecordingStatus(ctx context.Context) (recorder.Status, error)
 	RecordingFiles(ctx context.Context) ([]recorder.FileInfo, error)
 	RecordingEntries(ctx context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error)
@@ -334,4 +336,44 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 		resp.Error = pingErr.Error()
 	}
 	return resp, nil
+}
+
+func (r *offlineReader) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+	if r.TimeAccessCfgPath == "" {
+		return nil, errors.New("offline db badges requires --bridge-config <path>")
+	}
+	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	if err != nil {
+		return nil, err
+	}
+	rawStore, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+	if err != nil {
+		return nil, err
+	}
+	defer rawStore.Close()
+	return rawStore.LoadBadgeDirectory(ctx)
+}
+
+func (r *offlineReader) ListDoors(ctx context.Context) ([]control.DoorInfo, error) {
+	cfg, err := r.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	var sqlTerms []TimeAccess.Terminal
+	if r.TimeAccessCfgPath != "" {
+		accCfg, aerr := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+		if aerr != nil {
+			return nil, aerr
+		}
+		rawStore, serr := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+		if serr != nil {
+			return nil, serr
+		}
+		defer rawStore.Close()
+		sqlTerms, err = rawStore.LoadActiveTerminals(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return control.BuildDoorMappings(cfg, sqlTerms), nil
 }

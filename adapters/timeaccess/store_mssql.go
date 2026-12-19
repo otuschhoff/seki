@@ -488,3 +488,100 @@ FROM (VALUES
 	}
 	return out, nil
 }
+
+// LoadBadgeDirectory queries dbo.PERSONAL (and optionally dbo.WEBBENUTZER when
+// present) to return badge-to-user mappings including first name, email, and
+// portal login name when those columns exist in the target schema.
+func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error) {
+	if s.db == nil {
+		return nil, errors.New("TimeAccess: sql.DB is nil")
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
+	// Probe optional identity columns in one round-trip so schema variations
+	// across TimeAccess versions never cause invalid-column SQL errors.
+	var hasVorname, hasEmail, hasWebUser int
+	const probeQ = `SELECT
+		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEVORNAME') IS NOT NULL THEN 1 ELSE 0 END,
+		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEEMAIL') IS NOT NULL THEN 1 ELSE 0 END,
+		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBFINR') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBPENR') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBBENUTZER') IS NOT NULL
+		     THEN 1 ELSE 0 END`
+	_ = s.db.QueryRowContext(qCtx, probeQ).Scan(&hasVorname, &hasEmail, &hasWebUser)
+
+	firstExpr := "''"
+	if hasVorname != 0 {
+		firstExpr = "COALESCE(P1.PEVORNAME, '')"
+	}
+	emailExpr := "''"
+	if hasEmail != 0 {
+		emailExpr = "COALESCE(P1.PEEMAIL, '')"
+	}
+	loginExpr := "''"
+	webJoin := ""
+	if hasWebUser != 0 {
+		loginExpr = "COALESCE(W.WBBENUTZER, '')"
+		webJoin = "LEFT JOIN dbo.WEBBENUTZER W ON W.WBFINR = P1.PEFINR AND W.WBPENR = P1.PENR"
+	}
+
+	q := fmt.Sprintf(`SELECT
+		P1.PEFINR,
+		P1.PENR,
+		COALESCE(CONVERT(varchar(32), CAST(P1.PEAUSWEIS AS bigint)), ''),
+		COALESCE(CONVERT(varchar(16), P1.PEFOLGE), ''),
+		COALESCE(P1.PENAME, ''),
+		%s,
+		%s,
+		%s,
+		COALESCE(CONVERT(varchar(16), P1.PEZUTRITT), '')
+	FROM dbo.PERSONAL P1
+	%s
+	WHERE P1.PEGUELTIG_AB = (
+		SELECT MAX(P2.PEGUELTIG_AB) FROM dbo.PERSONAL P2
+		WHERE P2.PEFINR = P1.PEFINR AND P2.PENR = P1.PENR AND P2.PEGUELTIG_AB <= GETDATE()
+	)
+	ORDER BY P1.PEFINR, P1.PENR`, firstExpr, emailExpr, loginExpr, webJoin)
+
+	rows, err := s.db.QueryContext(qCtx, q)
+	if err != nil {
+		return nil, fmt.Errorf("query badge directory: %w", err)
+	}
+	defer rows.Close()
+
+	var out []BadgeDirectoryEntry
+	for rows.Next() {
+		var e BadgeDirectoryEntry
+		var penr float64
+		if err := rows.Scan(
+			&e.CompanyID,
+			&penr,
+			&e.BadgeID,
+			&e.SequenceNo,
+			&e.DisplayName,
+			&e.FirstName,
+			&e.Email,
+			&e.LoginName,
+			&e.AccessGroup,
+		); err != nil {
+			return nil, fmt.Errorf("scan badge directory: %w", err)
+		}
+		empNo, err := safeFloatToInt(penr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PENR %v: %w", penr, err)
+		}
+		e.EmployeeNo = empNo
+		e.BadgeID = strings.TrimSpace(e.BadgeID)
+		e.DisplayName = strings.TrimSpace(e.DisplayName)
+		e.FirstName = strings.TrimSpace(e.FirstName)
+		e.Email = strings.TrimSpace(e.Email)
+		e.LoginName = strings.TrimSpace(e.LoginName)
+		e.AccessGroup = strings.TrimSpace(e.AccessGroup)
+		e.SequenceNo = strings.TrimSpace(e.SequenceNo)
+		e.Active = e.BadgeID != "" && e.BadgeID != "0"
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

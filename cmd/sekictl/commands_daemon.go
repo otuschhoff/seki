@@ -241,6 +241,7 @@ func newDBCmd(opts *rootOpts) *cobra.Command {
 	parent.AddCommand(
 		newDBConfigCmd(opts),
 		newDBHealthCmd(opts),
+		newDBBadgesCmd(opts),
 		newDBSyncCmd(opts),
 	)
 	return parent

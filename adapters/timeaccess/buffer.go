@@ -230,6 +230,29 @@ func (s *BufferedStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQ
 	return s.inner.LoadActiveEmployees(ctx, filter)
 }
 
+func (s *BufferedStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error) {
+	if loader, ok := s.inner.(BadgeDirectoryLoader); ok {
+		return loader.LoadBadgeDirectory(ctx)
+	}
+	emps, err := s.inner.LoadActiveEmployees(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BadgeDirectoryEntry, 0, len(emps))
+	for _, e := range emps {
+		out = append(out, BadgeDirectoryEntry{
+			BadgeID:     strings.TrimSpace(e.BadgeID),
+			CompanyID:   e.CompanyID,
+			EmployeeNo:  e.EmployeeNo,
+			DisplayName: e.DisplayName,
+			AccessGroup: e.AccessGroup,
+			SequenceNo:  e.SequenceNo,
+			Active:      e.Active && !e.DeletedBadge,
+		})
+	}
+	return out, nil
+}
+
 func (s *BufferedStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
 	return s.inner.LoadAccessRules(ctx)
 }

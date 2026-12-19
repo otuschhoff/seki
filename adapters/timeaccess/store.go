@@ -2,6 +2,7 @@ package TimeAccess
 
 import (
 	"context"
+	"strings"
 	"sync"
 )
 
@@ -9,6 +10,27 @@ import (
 type BadgeQueueItem struct {
 	CompanyID  int
 	EmployeeNo int
+}
+
+// BadgeDirectoryEntry represents a badge-to-user mapping from TimeAccess
+// (dbo.PERSONAL optionally enriched with dbo.WEBBENUTZER login/email fields).
+type BadgeDirectoryEntry struct {
+	BadgeID     string `json:"badge_id"`
+	CompanyID   int    `json:"company_id"`
+	EmployeeNo  int    `json:"employee_no"`
+	DisplayName string `json:"display_name"`
+	FirstName   string `json:"first_name,omitempty"`
+	LoginName   string `json:"login_name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	AccessGroup string `json:"access_group,omitempty"`
+	SequenceNo  string `json:"sequence_no,omitempty"`
+	Active      bool   `json:"active"`
+}
+
+// BadgeDirectoryLoader is optionally implemented by Store backends that expose
+// full badge-to-user directory inspection.
+type BadgeDirectoryLoader interface {
+	LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error)
 }
 
 // Store abstracts all SQL Server operations against TimeAccess so the
@@ -86,6 +108,25 @@ func (m *MemoryStore) LoadActiveEmployees(_ context.Context, filter []BadgeQueue
 		if _, ok := want[BadgeQueueItem{CompanyID: e.CompanyID, EmployeeNo: e.EmployeeNo}]; ok {
 			out = append(out, e)
 		}
+	}
+	return out, nil
+}
+
+// LoadBadgeDirectory returns badge-to-user mappings from the in-memory Employees slice.
+func (m *MemoryStore) LoadBadgeDirectory(_ context.Context) ([]BadgeDirectoryEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]BadgeDirectoryEntry, 0, len(m.Employees))
+	for _, e := range m.Employees {
+		out = append(out, BadgeDirectoryEntry{
+			BadgeID:     strings.TrimSpace(e.BadgeID),
+			CompanyID:   e.CompanyID,
+			EmployeeNo:  e.EmployeeNo,
+			DisplayName: e.DisplayName,
+			AccessGroup: e.AccessGroup,
+			SequenceNo:  e.SequenceNo,
+			Active:      e.Active && !e.DeletedBadge,
+		})
 	}
 	return out, nil
 }

@@ -3,6 +3,14 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.10] - 2026-12-19
+
+### Added
+- **Badge-to-user directory inspection (`adapters/timeaccess`, `control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added schema-safe `MSSQLStore.LoadBadgeDirectory` (probing optional `PEVORNAME`, `PEEMAIL`, and `dbo.WEBBENUTZER.WBBENUTZER` columns via `COL_LENGTH`/`OBJECT_ID`), `GET /v1/db/badges`, offline support, and `sekictl db badges` (`--badge`, `--search`, `--group`, `--active-only`, `tblx` exports).
+- **Bidirectional door ↔ terminal mapping (`control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `control.BuildDoorMappings` merging TimeAccess `dbo.TERMINALS` rows with `seki` physical controllers and RS-485 sub-terminal ranges, `GET /v1/db/doors`, offline support (including config-only fallback), and `sekictl doors [list|by-terminal|show]`.
+
 ## [0.5.9] - 2026-12-19
 
 ### Fixed

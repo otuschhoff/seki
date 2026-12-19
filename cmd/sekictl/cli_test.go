@@ -65,6 +65,41 @@ func (s *stubDB) DBHealth(_ context.Context) control.DBHealthResponse {
 
 func (s *stubDB) TriggerSync(_ context.Context) error { return nil }
 
+func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+	return []TimeAccess.BadgeDirectoryEntry{
+		{
+			BadgeID:     "00113",
+			CompanyID:   1,
+			EmployeeNo:  1042,
+			DisplayName: "Mustermann",
+			FirstName:   "Max",
+			LoginName:   "mmuster",
+			Email:       "max.mustermann@example.com",
+			AccessGroup: "01",
+			Active:      true,
+		},
+		{
+			BadgeID:     "00402",
+			CompanyID:   1,
+			EmployeeNo:  1099,
+			DisplayName: "Example",
+			FirstName:   "Erika",
+			LoginName:   "eexample",
+			Email:       "erika@example.com",
+			AccessGroup: "20",
+			Active:      false,
+		},
+	}, nil
+}
+
+func (s *stubDB) ListSQLTerminals(_ context.Context) ([]TimeAccess.Terminal, error) {
+	return []TimeAccess.Terminal{
+		{Index: 1, Name: "SiteA Haupteingang", Line: "@", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
+		{Index: 257, Name: "SiteA Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
+		{Index: 9999, Name: "All Doors", Line: "Z", Number: "A", Type: "Gruppe", Active: true, AccessEnabled: true},
+	}, nil
+}
+
 func execCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -238,6 +273,24 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	if _, _, err = execCLI(t, "--socket", sock, "audit", "disable", "--stream", "config"); err != nil {
 		t.Fatalf("audit disable: %v", err)
 	}
+
+	// 9. db badges & doors (live IPC)
+	out, _, err = execCLI(t, "--socket", sock, "db", "badges", "--badge", "113")
+	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmuster") || strings.Contains(out, "Erika") {
+		t.Fatalf("db badges --badge 113: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "doors", "list", "--terminal", "0000")
+	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "192.0.2.101") || strings.Contains(out, "SiteA Serverraum") {
+		t.Fatalf("doors list --terminal 0000: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "doors", "by-terminal", "0100")
+	if err != nil || !strings.Contains(out, "SiteA Serverraum") || !strings.Contains(out, "192.0.2.102") {
+		t.Fatalf("doors by-terminal 0100: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "doors", "show", "@A")
+	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "0000") {
+		t.Fatalf("doors show @A: err=%v out=%s", err, out)
+	}
 }
 
 func TestParseByteSizeOverflow(t *testing.T) {
@@ -353,6 +406,12 @@ func TestSekictlOfflineInspection(t *testing.T) {
 	out, _, err = execCLI(t, "config", "validate", "--config", yamlPath)
 	if err != nil || !strings.Contains(out, "OK:") {
 		t.Fatalf("config validate yaml: err=%v out=%s", err, out)
+	}
+
+	// 8. Offline config-only doors mapping (no SQL DB needed).
+	out, _, err = execCLI(t, "--offline", "--config", yamlPath, "doors", "by-terminal", "0000")
+	if err != nil || !strings.Contains(out, "192.0.2.101") || !strings.Contains(out, "0008") {
+		t.Fatalf("offline doors by-terminal 0000: err=%v out=%s", err, out)
 	}
 	convertedJSON := filepath.Join(tmp, "converted.json")
 	if _, _, err = execCLI(t, "config", "convert", "--in", yamlPath, "--out", convertedJSON); err != nil {
