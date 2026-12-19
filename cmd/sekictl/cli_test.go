@@ -5,27 +5,34 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/orders"
+	"github.com/otuschhoff/seki/recorder"
 )
 
 type stubDaemon struct {
 	cfg    config.Config
 	health []TermProto.TerminalHealth
+	rec    *recorder.Recorder
+	aud    *audit.Trail
 }
 
 func (s *stubDaemon) Config() config.Config            { return s.cfg }
 func (s *stubDaemon) Health() []TermProto.TerminalHealth { return s.health }
 func (s *stubDaemon) ListOrders() []orders.Order       { return nil }
 func (s *stubDaemon) DroppedPackets() uint64           { return 0 }
+func (s *stubDaemon) Recorder() *recorder.Recorder     { return s.rec }
+func (s *stubDaemon) AuditTrail() *audit.Trail         { return s.aud }
 
 type stubDB struct{}
 
@@ -92,6 +99,19 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		},
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	rec, err := recorder.New(filepath.Join(tmp, "recordings"), false, 256*1024, 64*1024, logger)
+	if err != nil {
+		t.Fatalf("recorder.New: %v", err)
+	}
+	defer rec.Close()
+	aud, err := audit.New(filepath.Join(tmp, "audit"), false, false, audit.DefaultMaxBytes, logger)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	defer aud.Close()
+	sd.rec = rec
+	sd.aud = aud
+
 	srv := control.NewServer(sock, "0.4.0-test", sd, &stubDB{}, logger)
 	if err := srv.Start(ctx); err != nil {
 		t.Fatalf("srv.Start: %v", err)
@@ -173,5 +193,47 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	_ = monCmd.ExecuteContext(monCtx)
 	if !strings.Contains(monOut.String(), "booking persisted") || !strings.Contains(monOut.String(), "tid=0100") {
 		t.Fatalf("unexpected monitor output:\n%s", monOut.String())
+	}
+
+	// 7. raw I/O recorder runtime enable, set-max-size, list, show, disable
+	out, _, err = execCLI(t, "--socket", sock, "record", "enable", "--max-size", "128KB")
+	if err != nil || !strings.Contains(out, "true") {
+		t.Fatalf("record enable: err=%v out=%s", err, out)
+	}
+	rec.Record(recorder.DirectionRX, netip.MustParseAddrPort("192.0.2.11:30464"), 0x0008, 7, []byte{0xDE, 0xAD, 0xBE, 0xEF})
+	out, _, err = execCLI(t, "--socket", sock, "record", "list")
+	if err != nil || !strings.Contains(out, "rawio-") {
+		t.Fatalf("record list: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "record", "show", "--dir", "rx")
+	if err != nil || !strings.Contains(out, "deadbeef") {
+		t.Fatalf("record show: err=%v out=%s", err, out)
+	}
+	if _, _, err = execCLI(t, "--socket", sock, "record", "disable"); err != nil {
+		t.Fatalf("record disable: %v", err)
+	}
+
+	// 8. audit trail runtime enable, changes, bookings, list, disable
+	out, _, err = execCLI(t, "--socket", sock, "audit", "enable", "--stream", "all")
+	if err != nil || !strings.Contains(out, "true") {
+		t.Fatalf("audit enable: err=%v out=%s", err, out)
+	}
+	aud.RecordConfigChange("0000", "SiteA", "@@", "@@ Y0001130101", "ok", nil)
+	aud.RecordTerminalEvent(time.Now().UTC(), "0000", "192.0.2.11", 9, "@@ B1 2612180830000000010000113")
+
+	out, _, err = execCLI(t, "--socket", sock, "audit", "changes", "--badge", "113")
+	if err != nil || !strings.Contains(out, "badge_authorize") || !strings.Contains(out, "00113") {
+		t.Fatalf("audit changes: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "audit", "bookings", "--badge", "113")
+	if err != nil || !strings.Contains(out, "time_booking") || !strings.Contains(out, "B1") {
+		t.Fatalf("audit bookings: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "audit", "list")
+	if err != nil || !strings.Contains(out, "config-") || !strings.Contains(out, "terminal-") {
+		t.Fatalf("audit list: err=%v out=%s", err, out)
+	}
+	if _, _, err = execCLI(t, "--socket", sock, "audit", "disable", "--stream", "config"); err != nil {
+		t.Fatalf("audit disable: %v", err)
 	}
 }

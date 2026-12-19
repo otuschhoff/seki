@@ -6,9 +6,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
+	"github.com/otuschhoff/seki/recorder"
 )
 
 // EnvControlSocket is the environment variable overriding the default IPC endpoint.
@@ -109,12 +111,60 @@ type OrdersResponse struct {
 	Orders []orders.Order `json:"orders"`
 }
 
+// RecordingConfigRequest updates raw I/O recording settings at runtime (POST /v1/recording/config).
+type RecordingConfigRequest struct {
+	Enabled  *bool  `json:"enabled,omitempty"`
+	MaxBytes *int64 `json:"max_bytes,omitempty"`
+}
+
+// RecordingFilesResponse is returned by GET /v1/recording/files.
+type RecordingFilesResponse struct {
+	Files []recorder.FileInfo `json:"files"`
+}
+
+// RecordingEntriesResponse is returned by GET /v1/recording/entries.
+type RecordingEntriesResponse struct {
+	Entries []recorder.Entry `json:"entries"`
+}
+
+// AuditConfigRequest updates audit trail toggles & retention at runtime (POST /v1/audit/config).
+type AuditConfigRequest struct {
+	ConfigEnabled   *bool  `json:"config_enabled,omitempty"`
+	TerminalEnabled *bool  `json:"terminal_enabled,omitempty"`
+	MaxBytes        *int64 `json:"max_bytes,omitempty"`
+}
+
+// AuditFilesResponse is returned by GET /v1/audit/files.
+type AuditFilesResponse struct {
+	Files []audit.FileInfo `json:"files"`
+}
+
+// AuditConfigEntriesResponse is returned by GET /v1/audit/config-entries.
+type AuditConfigEntriesResponse struct {
+	Entries []audit.ConfigEntry `json:"entries"`
+}
+
+// AuditTerminalEntriesResponse is returned by GET /v1/audit/terminal-entries.
+type AuditTerminalEntriesResponse struct {
+	Entries []audit.TerminalEntry `json:"entries"`
+}
+
 // DaemonProvider exposes live seki.Daemon state to the control server.
 type DaemonProvider interface {
 	Config() config.Config
 	Health() []TermProto.TerminalHealth
 	ListOrders() []orders.Order
 	DroppedPackets() uint64
+}
+
+// RecorderProvider is optionally implemented by DaemonProvider to expose raw I/O recording.
+type RecorderProvider interface {
+	Recorder() *recorder.Recorder
+}
+
+// AuditProvider is optionally implemented by DaemonProvider to expose persistent audit trails.
+type AuditProvider interface {
+	AuditTrail() *audit.Trail
 }
 
 // DBProvider optionally exposes TimeAccess SQL configuration, live health, and sync triggers.

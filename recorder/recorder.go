@@ -1,0 +1,414 @@
+// Package recorder implements rotating, storage-bounded raw TermProto UDP I/O
+// recording for post-mortem debugging and byte-for-byte replay for offline protocol verification.
+package recorder
+
+import (
+	"bufio"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/otuschhoff/seki/internal/fsutil"
+)
+
+const (
+	// DirectionRX marks an inbound UDP datagram received from a terminal.
+	DirectionRX = "rx"
+	// DirectionTX marks an outbound UDP datagram sent to a terminal.
+	DirectionTX = "tx"
+
+	// DefaultMaxBytes is the default total storage cap (256 MiB) before retiring oldest segments.
+	DefaultMaxBytes int64 = 256 << 20
+	// DefaultSegmentBytes is the default per-file rotation threshold (16 MiB).
+	DefaultSegmentBytes int64 = 16 << 20
+
+	minMaxBytes     int64 = 64 * 1024 // 64 KiB minimum cap
+	filePrefix            = "rawio-"
+	fileSuffix            = ".ndjson"
+	scanMaxLineSize       = 256 * 1024
+)
+
+// Entry is one raw UDP datagram captured in NDJSON format for inspection or replay.
+type Entry struct {
+	Timestamp time.Time `json:"ts_utc"`
+	Direction string    `json:"dir"`
+	Peer      string    `json:"peer"`
+	BlockType uint16    `json:"block_type"`
+	Seq       uint16    `json:"seq"`
+	Len       int       `json:"len"`
+	RawHex    string    `json:"raw_hex"`
+}
+
+// FileInfo describes one rotated raw I/O recording segment file on disk.
+type FileInfo struct {
+	Name       string    `json:"name"`
+	SizeBytes  int64     `json:"size_bytes"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
+// Status reports live raw I/O recorder configuration and storage utilization.
+type Status struct {
+	Enabled         bool   `json:"enabled"`
+	Dir             string `json:"dir"`
+	MaxBytes        int64  `json:"max_bytes"`
+	SegmentBytes    int64  `json:"segment_bytes"`
+	CurrentBytes    int64  `json:"current_bytes"`
+	FileCount       int    `json:"file_count"`
+	EntriesRecorded uint64 `json:"entries_recorded"`
+	RetiredFiles    uint64 `json:"retired_files"`
+}
+
+// Recorder captures raw UDP datagrams into size-rotated NDJSON files and
+// automatically retires the oldest files when total storage exceeds MaxBytes.
+type Recorder struct {
+	dir    string
+	logger *slog.Logger
+
+	enabled      atomic.Bool
+	entriesTotal atomic.Uint64
+	retiredFiles atomic.Uint64
+
+	mu           sync.Mutex
+	maxBytes     int64
+	segmentBytes int64
+	curFile      *os.File
+	curName      string
+	curSize      int64
+	seqCounter   uint64
+}
+
+// New creates a Recorder storing rotated segment files in dir.
+func New(dir string, enabled bool, maxBytes, segmentBytes int64, logger *slog.Logger) (*Recorder, error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, errors.New("recorder: dir is required")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	if maxBytes < minMaxBytes {
+		return nil, fmt.Errorf("recorder: max_bytes must be at least %d bytes", minMaxBytes)
+	}
+	if segmentBytes <= 0 {
+		segmentBytes = DefaultSegmentBytes
+	}
+	if segmentBytes > maxBytes {
+		segmentBytes = maxBytes / 2
+		if segmentBytes < 4096 {
+			segmentBytes = maxBytes
+		}
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	r := &Recorder{
+		dir:          dir,
+		logger:       logger.With("component", "raw-recorder"),
+		maxBytes:     maxBytes,
+		segmentBytes: segmentBytes,
+	}
+	r.enabled.Store(enabled)
+	if enabled {
+		if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
+			return nil, fmt.Errorf("create recorder dir %q: %w", dir, err)
+		}
+	}
+	return r, nil
+}
+
+// Enabled reports whether raw I/O recording is currently active.
+func (r *Recorder) Enabled() bool {
+	return r.enabled.Load()
+}
+
+// SetEnabled enables or disables raw I/O recording at runtime.
+func (r *Recorder) SetEnabled(on bool) error {
+	if on {
+		if err := os.MkdirAll(r.dir, fsutil.DirPerm); err != nil {
+			return fmt.Errorf("create recorder dir %q: %w", r.dir, err)
+		}
+		r.enabled.Store(true)
+		r.logger.Info("raw I/O recording enabled", "dir", r.dir)
+		return nil
+	}
+	r.enabled.Store(false)
+	r.mu.Lock()
+	if r.curFile != nil {
+		_ = r.curFile.Close()
+		r.curFile = nil
+		r.curName = ""
+		r.curSize = 0
+	}
+	r.mu.Unlock()
+	r.logger.Info("raw I/O recording disabled")
+	return nil
+}
+
+// SetMaxBytes updates the storage cap at runtime and immediately retires oldest
+// segment files if current usage exceeds the new cap.
+func (r *Recorder) SetMaxBytes(maxBytes int64) error {
+	if maxBytes < minMaxBytes {
+		return fmt.Errorf("max_bytes must be at least %d bytes", minMaxBytes)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.maxBytes = maxBytes
+	if r.segmentBytes > maxBytes {
+		r.segmentBytes = maxBytes / 2
+		if r.segmentBytes < 4096 {
+			r.segmentBytes = maxBytes
+		}
+	}
+	r.enforceRetentionLocked()
+	r.logger.Info("raw I/O recorder max storage updated", "max_bytes", maxBytes, "segment_bytes", r.segmentBytes)
+	return nil
+}
+
+// Record writes one raw UDP datagram entry when recording is enabled.
+// Fast-path returns immediately with zero allocations when disabled.
+func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16, raw []byte) {
+	if !r.enabled.Load() {
+		return
+	}
+	ev := Entry{
+		Timestamp: time.Now().UTC(),
+		Direction: dir,
+		Peer:      peer.String(),
+		BlockType: blockType,
+		Seq:       seq,
+		Len:       len(raw),
+		RawHex:    hex.EncodeToString(raw),
+	}
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	line = append(line, '\n')
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.enabled.Load() {
+		return
+	}
+	if r.curFile == nil || (r.curSize > 0 && r.curSize+int64(len(line)) > r.segmentBytes) {
+		if err := r.rotateLocked(ev.Timestamp); err != nil {
+			r.logger.Warn("raw I/O recorder rotate failed", "err", err)
+			return
+		}
+	}
+	n, err := r.curFile.Write(line)
+	if err != nil {
+		r.logger.Warn("raw I/O recorder write failed", "err", err)
+		_ = r.curFile.Close()
+		r.curFile = nil
+		r.curName = ""
+		r.curSize = 0
+		return
+	}
+	r.curSize += int64(n)
+	r.entriesTotal.Add(1)
+	r.enforceRetentionLocked()
+}
+
+// Close flushes and closes the active segment file.
+func (r *Recorder) Close() error {
+	r.enabled.Store(false)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.curFile != nil {
+		err := r.curFile.Close()
+		r.curFile = nil
+		r.curName = ""
+		r.curSize = 0
+		return err
+	}
+	return nil
+}
+
+// Status returns current recorder settings, file count, and disk usage.
+func (r *Recorder) Status() Status {
+	files, _ := r.ListFiles()
+	var totalBytes int64
+	for _, f := range files {
+		totalBytes += f.SizeBytes
+	}
+	r.mu.Lock()
+	maxB := r.maxBytes
+	segB := r.segmentBytes
+	r.mu.Unlock()
+	return Status{
+		Enabled:         r.enabled.Load(),
+		Dir:             r.dir,
+		MaxBytes:        maxB,
+		SegmentBytes:    segB,
+		CurrentBytes:    totalBytes,
+		FileCount:       len(files),
+		EntriesRecorded: r.entriesTotal.Load(),
+		RetiredFiles:    r.retiredFiles.Load(),
+	}
+}
+
+// ListFiles returns all raw I/O recording segment files sorted oldest to newest.
+func (r *Recorder) ListFiles() ([]FileInfo, error) {
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]FileInfo, 0, len(entries))
+	for _, de := range entries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if !strings.HasPrefix(name, filePrefix) || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		info, err := de.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, FileInfo{
+			Name:       name,
+			SizeBytes:  info.Size(),
+			ModifiedAt: info.ModTime().UTC(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// ReadEntries reads up to limit entries (default 100, newest-first when fileName == ""
+// across latest files, or in file order from a specific segment fileName).
+func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]Entry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	dirFilter = strings.ToLower(strings.TrimSpace(dirFilter))
+
+	var targets []string
+	if fileName != "" {
+		clean := filepath.Base(fileName)
+		if clean != fileName || !strings.HasPrefix(clean, filePrefix) || !strings.HasSuffix(clean, fileSuffix) {
+			return nil, fmt.Errorf("invalid recording file name %q", fileName)
+		}
+		targets = []string{filepath.Join(r.dir, clean)}
+	} else {
+		files, err := r.ListFiles()
+		if err != nil {
+			return nil, err
+		}
+		// Read newest files first until limit is satisfied.
+		for i := len(files) - 1; i >= 0; i-- {
+			targets = append(targets, filepath.Join(r.dir, files[i].Name))
+		}
+	}
+
+	var out []Entry
+	for _, path := range targets {
+		f, err := os.Open(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		var fileEntries []Entry
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var e Entry
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				continue
+			}
+			if dirFilter != "" && !strings.EqualFold(e.Direction, dirFilter) {
+				continue
+			}
+			fileEntries = append(fileEntries, e)
+		}
+		_ = f.Close()
+		if fileName != "" {
+			if len(fileEntries) > limit {
+				fileEntries = fileEntries[len(fileEntries)-limit:]
+			}
+			return fileEntries, nil
+		}
+		// Newest entries from newest files.
+		for i := len(fileEntries) - 1; i >= 0 && len(out) < limit; i-- {
+			out = append(out, fileEntries[i])
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	// Reverse back into chronological order for readable display.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+func (r *Recorder) rotateLocked(now time.Time) error {
+	if r.curFile != nil {
+		_ = r.curFile.Close()
+		r.curFile = nil
+		r.curName = ""
+		r.curSize = 0
+	}
+	if err := os.MkdirAll(r.dir, fsutil.DirPerm); err != nil {
+		return err
+	}
+	r.seqCounter++
+	name := fmt.Sprintf("%s%s-%04d%s", filePrefix, now.UTC().Format("20060102-150405Z"), r.seqCounter, fileSuffix)
+	path := filepath.Join(r.dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+	if err != nil {
+		return err
+	}
+	r.curFile = f
+	r.curName = name
+	r.curSize = 0
+	return nil
+}
+
+func (r *Recorder) enforceRetentionLocked() {
+	files, err := r.ListFiles()
+	if err != nil || len(files) <= 1 {
+		return
+	}
+	var total int64
+	for _, f := range files {
+		total += f.SizeBytes
+	}
+	for _, f := range files {
+		if total <= r.maxBytes {
+			break
+		}
+		// Never delete the currently active open segment file.
+		if f.Name == r.curName {
+			continue
+		}
+		if err := os.Remove(filepath.Join(r.dir, f.Name)); err == nil {
+			total -= f.SizeBytes
+			r.retiredFiles.Add(1)
+		}
+	}
+}

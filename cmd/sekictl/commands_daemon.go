@@ -329,6 +329,11 @@ func newDBSyncCmd(opts *rootOpts) *cobra.Command {
 	}
 }
 
+const (
+	defaultMonitorHistory = 20
+	monitorLevelWidth     = 5
+)
+
 func newMonitorCmd(opts *rootOpts) *cobra.Command {
 	var (
 		history   int
@@ -352,6 +357,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 					opts.client().Endpoint(), level, history)
 			}
 
+			var keysBuf []string
 			err := opts.client().StreamEvents(ctx, control.EventStreamOptions{
 				History:   history,
 				MinLevel:  level,
@@ -365,7 +371,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 					_, werr := fmt.Fprintln(out, string(raw))
 					return werr
 				}
-				_, werr := fmt.Fprintln(out, formatMonitorEvent(ev))
+				_, werr := fmt.Fprintln(out, formatMonitorEvent(ev, &keysBuf))
 				return werr
 			})
 			if errors.Is(err, context.Canceled) {
@@ -374,7 +380,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().IntVar(&history, "history", 20, "Number of recent buffered events to replay on connect")
+	cmd.Flags().IntVar(&history, "history", defaultMonitorHistory, "Number of recent buffered events to replay on connect")
 	cmd.Flags().StringVar(&level, "level", "info", "Minimum event level: debug, info, warn, error")
 	cmd.Flags().StringVar(&component, "component", "", "Filter by component substring (e.g. TermProto, TimeAccess-bridge, control-ipc)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit raw NDJSON event lines")
@@ -384,13 +390,13 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
-func formatMonitorEvent(ev control.Event) string {
+func formatMonitorEvent(ev control.Event, keysBuf *[]string) string {
 	var b strings.Builder
 	b.WriteString(formatTime(ev.Timestamp))
 	b.WriteString(" [")
 	lvl := strings.ToUpper(ev.Level)
 	b.WriteString(lvl)
-	for i := len(lvl); i < 5; i++ {
+	for i := len(lvl); i < monitorLevelWidth; i++ {
 		b.WriteByte(' ')
 	}
 	b.WriteByte(']')
@@ -402,11 +408,12 @@ func formatMonitorEvent(ev control.Event) string {
 	b.WriteByte(' ')
 	b.WriteString(ev.Message)
 	if len(ev.Attrs) > 0 {
-		keys := make([]string, 0, len(ev.Attrs))
+		keys := (*keysBuf)[:0]
 		for k := range ev.Attrs {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
+		*keysBuf = keys
 		for _, k := range keys {
 			b.WriteByte(' ')
 			b.WriteString(k)

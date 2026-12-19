@@ -24,7 +24,7 @@ const (
 //  1. SEKI_CONTROL_SOCKET environment variable
 //  2. /run/seki/sekid.sock when running under systemd (RuntimeDirectory=seki) or as root
 //  3. $XDG_RUNTIME_DIR/sekid.sock for interactive non-root user sessions
-//  4. $TMPDIR/sekid.sock fallback
+//  4. $TMPDIR/seki-<uid>/sekid.sock per-user fallback (avoids shared /tmp socket collisions)
 func DefaultEndpoint() string {
 	if env := strings.TrimSpace(os.Getenv(EnvControlSocket)); env != "" {
 		return env
@@ -35,7 +35,7 @@ func DefaultEndpoint() string {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
 		return filepath.Join(xdg, defaultSocketName)
 	}
-	return filepath.Join(os.TempDir(), defaultSocketName)
+	return filepath.Join(os.TempDir(), fmt.Sprintf("seki-%d", os.Getuid()), defaultSocketName)
 }
 
 func listenIPC(endpoint string) (net.Listener, error) {

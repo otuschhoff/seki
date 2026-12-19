@@ -32,11 +32,14 @@ type EventStreamOptions struct {
 	Component string // optional component filter (case-insensitive substring match)
 }
 
-// EventHub is a thread-safe, non-blocking pub/sub hub with a bounded ring buffer
-// of recent daemon events. Slow subscribers drop events rather than blocking sekid.
+// EventHub is a thread-safe, non-blocking pub/sub hub with an O(1) bounded
+// circular ring buffer of recent daemon events. Slow subscribers drop events
+// rather than blocking sekid.
 type EventHub struct {
 	mu      sync.Mutex
-	history []Event
+	ring    []Event
+	head    int // index of oldest entry when count == cap, or next write index when count < cap
+	count   int
 	cap     int
 	nextSeq uint64
 	subs    map[uint64]chan Event
@@ -49,13 +52,13 @@ func NewEventHub(historyCap int) *EventHub {
 		historyCap = defaultEventHistoryCap
 	}
 	return &EventHub{
-		history: make([]Event, 0, historyCap),
-		cap:     historyCap,
-		subs:    make(map[uint64]chan Event),
+		ring: make([]Event, historyCap),
+		cap:  historyCap,
+		subs: make(map[uint64]chan Event),
 	}
 }
 
-// Publish records ev in the ring buffer and fans it out non-blockingly to all subscribers.
+// Publish records ev in the O(1) circular ring buffer and fans it out non-blockingly to all subscribers.
 func (h *EventHub) Publish(ev Event) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -67,11 +70,13 @@ func (h *EventHub) Publish(ev Event) {
 	h.mu.Lock()
 	h.nextSeq++
 	ev.Seq = h.nextSeq
-	if len(h.history) < h.cap {
-		h.history = append(h.history, ev)
+	if h.count < h.cap {
+		idx := (h.head + h.count) % h.cap
+		h.ring[idx] = ev
+		h.count++
 	} else {
-		copy(h.history, h.history[1:])
-		h.history[len(h.history)-1] = ev
+		h.ring[h.head] = ev
+		h.head = (h.head + 1) % h.cap
 	}
 	for _, ch := range h.subs {
 		select {
@@ -94,10 +99,13 @@ func (h *EventHub) Subscribe(historyCount int) ([]Event, <-chan Event, func(), e
 	}
 
 	var replay []Event
-	if historyCount > 0 && len(h.history) > 0 {
-		n := min(historyCount, len(h.history))
+	if historyCount > 0 && h.count > 0 {
+		n := min(historyCount, h.count)
 		replay = make([]Event, n)
-		copy(replay, h.history[len(h.history)-n:])
+		start := (h.head + h.count - n) % h.cap
+		for i := 0; i < n; i++ {
+			replay[i] = h.ring[(start+i)%h.cap]
+		}
 	}
 
 	h.nextSub++

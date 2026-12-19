@@ -162,3 +162,22 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected streamed events: %+v", gotEvents)
 	}
 }
+
+func TestEventHubRingWraparound(t *testing.T) {
+	t.Parallel()
+	hub := NewEventHub(3)
+	for i := 1; i <= 5; i++ {
+		hub.Publish(Event{Message: "ev", Attrs: map[string]any{"n": i}})
+	}
+	replay, _, unsub, err := hub.Subscribe(10)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer unsub()
+	if len(replay) != 3 {
+		t.Fatalf("expected 3 replayed events, got %d", len(replay))
+	}
+	if replay[0].Seq != 3 || replay[1].Seq != 4 || replay[2].Seq != 5 {
+		t.Fatalf("expected seqs 3,4,5 in FIFO order, got %d,%d,%d", replay[0].Seq, replay[1].Seq, replay[2].Seq)
+	}
+}

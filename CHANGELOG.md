@@ -3,6 +3,19 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.0] - 2026-12-19
+
+### Added
+- **Rotating raw UDP I/O recorder (`recorder/`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+  - Added `recorder.Recorder` capturing byte-for-byte inbound (`rx`) and outbound (`tx`) TermProto UDP datagrams in size-rotated NDJSON segment files (`rawio-YYYYMMDD-HHMMSSZ-NNNN.ndjson`) for post-mortem debugging and offline protocol replay, with automatic oldest-segment retirement when exceeding configurable `max_bytes`.
+  - Added runtime IPC control (`/v1/recording/{status,config,files,entries}`) and `sekictl record status|enable|disable|set-max-size|list|show` with `tblx` tables and CSV/JSON/XLSX export.
+- **Persistent authorization/config & terminal-event audit trails (`audit/`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+  - Added `audit.Trail` maintaining two separate daily UTC NDJSON audit streams: `config-YYYY-MM-DD.ndjson` (badge authorizations `Y0`, revocations `Y1`, access rules `>3p`, clock/DST/mode/commit commands with terminal, badge, change type, ACK status, and UTC timestamp) and `terminal-YYYY-MM-DD.ndjson` (swipes, timelogs, and status events originating from terminals).
+  - Added runtime IPC toggles & retention (`/v1/audit/{status,config,files,config-entries,terminal-entries}`) and `sekictl audit status|enable|disable|set-max-size|list|show|changes|bookings` with filtering and `tblx` exports.
+
+### Fixed
+- **Monitor & IPC hardening (`control/`, `cmd/sekictl`):** Switched `EventHub` to an O(1) circular ring buffer, guarded `Server.SetEventHub`/`EventHub()` under `s.mu`, used per-UID `$TMPDIR/seki-<uid>/sekid.sock` fallback to avoid shared `/tmp` collisions, propagated NDJSON decode errors in `Client.StreamEvents`, emitted a fallback JSON error event on marshal failure, and reused the key slice in `formatMonitorEvent`.
+
 ## [0.4.2] - 2026-12-19
 
 ### Added

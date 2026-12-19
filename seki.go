@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/apppush"
+	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/helperxml"
 	"github.com/otuschhoff/seki/observability"
 	"github.com/otuschhoff/seki/orders"
+	"github.com/otuschhoff/seki/recorder"
 )
 
 const (
@@ -129,6 +131,8 @@ type Daemon struct {
 	pushClient *apppush.Client
 	engine     *TermProto.Engine
 	manager    *orders.Manager
+	rec        *recorder.Recorder
+	auditTrail *audit.Trail
 	helperSrv  *helperxml.Server
 	obsSrv     *observability.Server
 
@@ -194,17 +198,52 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		baseSink = pushClient.HandleBooking
 	}
 
-	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks)
+	recDir := cfg.Recording.Dir
+	if recDir == "" {
+		recDir = filepath.Join(cfg.DataDir, "recordings")
+	}
+	rec, err := recorder.New(recDir, cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
+	if err != nil {
+		if pushClient != nil {
+			pushClient.Stop()
+		}
+		return nil, fmt.Errorf("init raw recorder: %w", err)
+	}
+
+	auditDir := cfg.Audit.Dir
+	if auditDir == "" {
+		auditDir = filepath.Join(cfg.DataDir, "audit")
+	}
+	auditMax := cfg.Audit.MaxBytes
+	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
+		auditMax = audit.DefaultMaxBytes
+	}
+	auditTrail, err := audit.New(auditDir, cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
+	if err != nil {
+		_ = rec.Close()
+		if pushClient != nil {
+			pushClient.Stop()
+		}
+		return nil, fmt.Errorf("init audit trail: %w", err)
+	}
+
+	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, auditTrail)
 	engine, err := TermProto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
+		_ = auditTrail.Close()
+		_ = rec.Close()
 		if pushClient != nil {
 			pushClient.Stop()
 		}
 		return nil, err
 	}
+	engine.SetRawIOHook(rec.Record)
+	engine.SetConfigAuditHook(auditTrail.RecordConfigChange)
 
 	store, err := orders.NewStore(filepath.Join(cfg.DataDir, defaultOrdersFile))
 	if err != nil {
+		_ = auditTrail.Close()
+		_ = rec.Close()
 		if pushClient != nil {
 			pushClient.Stop()
 		}
@@ -234,14 +273,16 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		manager:         mgr,
 		helperSrv:       helperSrv,
 		obsSrv:          obsSrv,
+		rec:             rec,
+		auditTrail:      auditTrail,
 	}, nil
 }
 
-func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, extras []TermProto.BookingSink) TermProto.BookingSink {
-	if len(extras) == 0 {
-		return primary
-	}
+func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, extras []TermProto.BookingSink, auditTrail *audit.Trail) TermProto.BookingSink {
 	return func(ctx context.Context, ev TermProto.BookingEvent) error {
+		if auditTrail != nil {
+			auditTrail.RecordTerminalEvent(ev.ReceivedAt, ev.TerminalID, ev.TerminalIP, ev.Seq, ev.Record)
+		}
 		// Run custom embedding sinks first so a failure/panic withholds DataEightAck
 		// without duplicating entries in the local spool / LegacyBridge push.
 		for _, fn := range extras {
@@ -318,6 +359,12 @@ func (d *Daemon) rollbackStartLocked() {
 	if d.pushClient != nil {
 		d.pushClient.Stop()
 	}
+	if d.rec != nil {
+		_ = d.rec.Close()
+	}
+	if d.auditTrail != nil {
+		_ = d.auditTrail.Close()
+	}
 }
 
 // Stop gracefully shuts down all listeners and workers in reverse startup order.
@@ -335,6 +382,12 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if !started {
 		if d.pushClient != nil {
 			d.pushClient.Stop()
+		}
+		if d.rec != nil {
+			_ = d.rec.Close()
+		}
+		if d.auditTrail != nil {
+			_ = d.auditTrail.Close()
 		}
 		return nil
 	}
@@ -356,6 +409,16 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 	if d.pushClient != nil {
 		d.pushClient.Stop()
+	}
+	if d.rec != nil {
+		if err := d.rec.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("recorder close: %w", err))
+		}
+	}
+	if d.auditTrail != nil {
+		if err := d.auditTrail.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("audit trail close: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -422,6 +485,16 @@ func (d *Daemon) Config() config.Config {
 // ListOrders returns all retained orders for this daemon's client/stream.
 func (d *Daemon) ListOrders() []orders.Order {
 	return d.manager.ListOrders(d.cfg.ClientName, d.cfg.StreamName)
+}
+
+// Recorder returns the daemon's runtime-toggleable raw UDP I/O recorder.
+func (d *Daemon) Recorder() *recorder.Recorder {
+	return d.rec
+}
+
+// AuditTrail returns the daemon's runtime-toggleable config/terminal audit trail.
+func (d *Daemon) AuditTrail() *audit.Trail {
+	return d.auditTrail
 }
 
 // Health returns a point-in-time snapshot of all configured TermProto terminals.

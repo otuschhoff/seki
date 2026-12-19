@@ -66,14 +66,20 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 
 // SetEventHub attaches an external EventHub (e.g. wired into sekid's root slog.Logger).
 func (s *Server) SetEventHub(hub *EventHub) {
-	if hub != nil {
-		s.events = hub
+	if hub == nil {
+		return
 	}
+	s.mu.Lock()
+	s.events = hub
+	s.mu.Unlock()
 }
 
 // EventHub returns the server's EventHub for publishing events.
 func (s *Server) EventHub() *EventHub {
-	return s.events
+	s.mu.Lock()
+	hub := s.events
+	s.mu.Unlock()
+	return hub
 }
 
 // Endpoint returns the configured socket or named pipe path.
@@ -92,6 +98,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/db/sync", s.handleDBSync)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
+	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)
+	mux.HandleFunc("POST /v1/recording/config", s.handleRecordingConfig)
+	mux.HandleFunc("GET /v1/recording/files", s.handleRecordingFiles)
+	mux.HandleFunc("GET /v1/recording/entries", s.handleRecordingEntries)
+	mux.HandleFunc("GET /v1/audit/status", s.handleAuditStatus)
+	mux.HandleFunc("POST /v1/audit/config", s.handleAuditConfig)
+	mux.HandleFunc("GET /v1/audit/files", s.handleAuditFiles)
+	mux.HandleFunc("GET /v1/audit/config-entries", s.handleAuditConfigEntries)
+	mux.HandleFunc("GET /v1/audit/terminal-entries", s.handleAuditTerminalEntries)
 	return mux
 }
 
@@ -273,7 +288,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	minRank := eventLevelRank(q.Get("level"))
 	component := strings.TrimSpace(q.Get("component"))
 
-	replay, ch, unsub, err := s.events.Subscribe(history)
+	hub := s.EventHub()
+	replay, ch, unsub, err := hub.Subscribe(history)
 	if err != nil {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 		return
@@ -295,7 +311,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, err := json.Marshal(ev)
 		if err != nil {
-			return true
+			raw = []byte(`{"level":"ERROR","component":"control-ipc","message":"failed marshaling event"}`)
 		}
 		raw = append(raw, '\n')
 		if _, err := w.Write(raw); err != nil {

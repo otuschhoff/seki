@@ -87,23 +87,43 @@ func (d Duration) Std() time.Duration {
 
 // Config is the top-level configuration for seki.
 type Config struct {
-	ClientName    string           `json:"client_name"`
-	StreamName    string           `json:"stream_name"`
-	HostIP        string           `json:"host_ip"`
-	Timezone      string           `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
-	UDPListen     string           `json:"udp_listen"`
-	HelperListen  string           `json:"helper_listen"`
-	MetricsAddr   string           `json:"metrics_addr"`
-	ControlSocket string           `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
-	DataDir       string           `json:"data_dir"`
-	StagingDir    string           `json:"staging_dir"`
-	ReadOnly      bool             `json:"read_only_terminals"`
-	ShutdownMode  string           `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
-	BackupTime    string           `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
-	Logging       LoggingConfig    `json:"logging,omitempty"`
-	AppPush       AppPushConfig    `json:"app_push"`
-	Timings       TimingConfig     `json:"timings"`
-	Terminals     []TerminalConfig `json:"terminals"`
+	ClientName    string             `json:"client_name"`
+	StreamName    string             `json:"stream_name"`
+	HostIP        string             `json:"host_ip"`
+	Timezone      string             `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
+	UDPListen     string             `json:"udp_listen"`
+	HelperListen  string             `json:"helper_listen"`
+	MetricsAddr   string             `json:"metrics_addr"`
+	ControlSocket string             `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
+	DataDir       string             `json:"data_dir"`
+	StagingDir    string             `json:"staging_dir"`
+	ReadOnly      bool               `json:"read_only_terminals"`
+	ShutdownMode  string             `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
+	BackupTime    string             `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
+	Logging       LoggingConfig      `json:"logging,omitempty"`
+	Recording     RawRecordingConfig `json:"recording,omitempty"`
+	Audit         AuditConfig        `json:"audit,omitempty"`
+	AppPush       AppPushConfig      `json:"app_push"`
+	Timings       TimingConfig       `json:"timings"`
+	Terminals     []TerminalConfig   `json:"terminals"`
+}
+
+// RawRecordingConfig configures rotating raw UDP I/O recording for post-mortem
+// post-mortem analysis and offline protocol replay.
+type RawRecordingConfig struct {
+	Enabled      bool   `json:"enabled,omitempty"`
+	Dir          string `json:"dir,omitempty"`           // default <data_dir>/recordings
+	MaxBytes     int64  `json:"max_bytes,omitempty"`     // default 256 MiB
+	SegmentBytes int64  `json:"segment_bytes,omitempty"` // default 16 MiB
+}
+
+// AuditConfig configures persistent authorization/config and terminal-originated
+// event audit trails (separate from raw UDP recordings).
+type AuditConfig struct {
+	ConfigEnabled   bool   `json:"config_enabled,omitempty"`   // audit badge auth/revoke & terminal config changes
+	TerminalEnabled bool   `json:"terminal_enabled,omitempty"` // audit terminal-originated swipes/timelogs/events
+	Dir             string `json:"dir,omitempty"`              // default <data_dir>/audit
+	MaxBytes        int64  `json:"max_bytes,omitempty"`        // default 512 MiB (0 = unlimited)
 }
 
 // LoggingConfig configures daemon OS logging (systemd/journald or Windows Event Log)

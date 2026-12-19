@@ -2,6 +2,7 @@ package control
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,11 +13,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/recorder"
 )
 
 const (
 	clientRequestTimeout    = 15 * time.Second
 	maxControlResponseBytes = 4 << 20 // 4 MiB safety cap on IPC JSON responses
+	eventScanInitBuf        = 4 * 1024
 	maxEventLineBytes       = 256 * 1024
 )
 
@@ -58,47 +63,47 @@ func (c *Client) Endpoint() string {
 // Ping checks whether sekid is reachable and returns runtime metadata.
 func (c *Client) Ping(ctx context.Context) (PingResponse, error) {
 	var resp PingResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/ping", &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/ping", nil, &resp)
 	return resp, err
 }
 
 // ListTerminals returns all configured terminals with live health counters.
 func (c *Client) ListTerminals(ctx context.Context) ([]TerminalInfo, error) {
 	var resp TerminalsResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals", &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals", nil, &resp)
 	return resp.Terminals, err
 }
 
 // GetTerminal returns detailed info for one terminal matched by ID, Name, Address, or IP.
 func (c *Client) GetTerminal(ctx context.Context, id string) (TerminalInfo, error) {
 	var resp TerminalInfo
-	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals/"+url.PathEscape(id), &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/terminals/"+url.PathEscape(id), nil, &resp)
 	return resp, err
 }
 
 // DBConfig returns the redacted TimeAccess SQL connection configuration.
 func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
 	var resp DBConfigResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/db/config", &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/config", nil, &resp)
 	return resp, err
 }
 
 // DBHealth returns live TimeAccess SQL connectivity and catch-up buffer metrics.
 func (c *Client) DBHealth(ctx context.Context) (DBHealthResponse, error) {
 	var resp DBHealthResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/db/health", &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/health", nil, &resp)
 	return resp, err
 }
 
 // TriggerDBSync requests an immediate TimeAccess provisioning provisioning sync.
 func (c *Client) TriggerDBSync(ctx context.Context) error {
-	return c.doJSON(ctx, http.MethodPost, "/v1/db/sync", nil)
+	return c.doJSON(ctx, http.MethodPost, "/v1/db/sync", nil, nil)
 }
 
 // ListOrders returns retained Seki orders.
 func (c *Client) ListOrders(ctx context.Context) (OrdersResponse, error) {
 	var resp OrdersResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/orders", &resp)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/orders", nil, &resp)
 	return resp, err
 }
 
@@ -139,7 +144,7 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 	}
 
 	sc := bufio.NewScanner(res.Body)
-	sc.Buffer(make([]byte, 4096), maxEventLineBytes)
+	sc.Buffer(make([]byte, eventScanInitBuf), maxEventLineBytes)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -147,7 +152,7 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 		}
 		var ev Event
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
+			return fmt.Errorf("decode sekid event: %w", err)
 		}
 		if onEvent != nil {
 			if err := onEvent(ev); err != nil {
@@ -161,10 +166,142 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 	return sc.Err()
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, method, "http://sekid"+path, nil)
+// RecordingStatus returns live raw I/O recorder status.
+func (c *Client) RecordingStatus(ctx context.Context) (recorder.Status, error) {
+	var resp recorder.Status
+	err := c.doJSON(ctx, http.MethodGet, "/v1/recording/status", nil, &resp)
+	return resp, err
+}
+
+// SetRecordingConfig updates raw I/O recorder enable/disable and max storage at runtime.
+func (c *Client) SetRecordingConfig(ctx context.Context, req RecordingConfigRequest) (recorder.Status, error) {
+	var resp recorder.Status
+	err := c.doJSON(ctx, http.MethodPost, "/v1/recording/config", req, &resp)
+	return resp, err
+}
+
+// RecordingFiles lists rotated raw I/O recording segment files.
+func (c *Client) RecordingFiles(ctx context.Context) ([]recorder.FileInfo, error) {
+	var resp RecordingFilesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/recording/files", nil, &resp)
+	return resp.Files, err
+}
+
+// RecordingEntries fetches raw I/O entries from a specific file or latest segments.
+func (c *Client) RecordingEntries(ctx context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error) {
+	q := url.Values{}
+	if fileName != "" {
+		q.Set("file", fileName)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if dirFilter != "" {
+		q.Set("dir", dirFilter)
+	}
+	path := "/v1/recording/entries"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var resp RecordingEntriesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Entries, err
+}
+
+// AuditStatus returns live audit trail toggle state and storage stats.
+func (c *Client) AuditStatus(ctx context.Context) (audit.Status, error) {
+	var resp audit.Status
+	err := c.doJSON(ctx, http.MethodGet, "/v1/audit/status", nil, &resp)
+	return resp, err
+}
+
+// SetAuditConfig updates audit trail runtime toggles and storage cap.
+func (c *Client) SetAuditConfig(ctx context.Context, req AuditConfigRequest) (audit.Status, error) {
+	var resp audit.Status
+	err := c.doJSON(ctx, http.MethodPost, "/v1/audit/config", req, &resp)
+	return resp, err
+}
+
+// AuditFiles lists daily audit NDJSON files (stream: "config", "terminal", or "").
+func (c *Client) AuditFiles(ctx context.Context, stream string) ([]audit.FileInfo, error) {
+	path := "/v1/audit/files"
+	if stream != "" {
+		path += "?stream=" + url.QueryEscape(stream)
+	}
+	var resp AuditFilesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Files, err
+}
+
+// AuditConfigEntries fetches authorization/config change audit entries.
+func (c *Client) AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
+	q := url.Values{}
+	if fileName != "" {
+		q.Set("file", fileName)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if terminal != "" {
+		q.Set("terminal", terminal)
+	}
+	if badge != "" {
+		q.Set("badge", badge)
+	}
+	if changeType != "" {
+		q.Set("type", changeType)
+	}
+	path := "/v1/audit/config-entries"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var resp AuditConfigEntriesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Entries, err
+}
+
+// AuditTerminalEntries fetches terminal-originated swipe/timelog audit entries.
+func (c *Client) AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error) {
+	q := url.Values{}
+	if fileName != "" {
+		q.Set("file", fileName)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if terminal != "" {
+		q.Set("terminal", terminal)
+	}
+	if badge != "" {
+		q.Set("badge", badge)
+	}
+	if eventType != "" {
+		q.Set("type", eventType)
+	}
+	path := "/v1/audit/terminal-entries"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var resp AuditTerminalEntriesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Entries, err
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, dst any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://sekid"+path, bodyReader)
 	if err != nil {
 		return err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	res, err := c.http.Do(req)
 	if err != nil {

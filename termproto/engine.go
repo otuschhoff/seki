@@ -20,13 +20,24 @@ import (
 const (
 	udpReadBufSize        = 2048
 	offlineShutdownPerDev = 3 * time.Second
+	minRawHeaderBytes     = 4
 )
+
+// RawIOHook receives raw inbound ("rx") and outbound ("tx") UDP datagrams.
+type RawIOHook func(dir string, peer netip.AddrPort, blockType, seq uint16, raw []byte)
+
+// ConfigAuditHook receives every outbound terminal command sent via SendRecord.
+type ConfigAuditHook func(terminalID, terminalName, addr, record, ackStatus string, sendErr error)
 
 // Engine manages the UDP :30464 socket and one actor goroutine per configured terminal.
 type Engine struct {
 	cfg    config.Config
 	logger *slog.Logger
 	onBook BookingSink
+
+	hookMu          sync.RWMutex
+	rawIOHook       RawIOHook
+	configAuditHook ConfigAuditHook
 
 	conn *net.UDPConn
 
@@ -38,6 +49,20 @@ type Engine struct {
 	cancel         context.CancelFunc
 	stopped        atomic.Bool
 	droppedPackets atomic.Uint64
+}
+
+// SetRawIOHook registers (or clears if nil) a callback for raw UDP rx/tx capture.
+func (e *Engine) SetRawIOHook(fn RawIOHook) {
+	e.hookMu.Lock()
+	e.rawIOHook = fn
+	e.hookMu.Unlock()
+}
+
+// SetConfigAuditHook registers (or clears if nil) a callback for outbound config/auth auditing.
+func (e *Engine) SetConfigAuditHook(fn ConfigAuditHook) {
+	e.hookMu.Lock()
+	e.configAuditHook = fn
+	e.hookMu.Unlock()
 }
 
 // DroppedPackets returns the total number of inbound UDP packets dropped due to
@@ -233,6 +258,17 @@ func (e *Engine) sendUDP(dst netip.AddrPort, data []byte) error {
 	if e.conn == nil {
 		return errors.New("TermProto: UDP socket not started")
 	}
+	e.hookMu.RLock()
+	hook := e.rawIOHook
+	e.hookMu.RUnlock()
+	if hook != nil {
+		var btype, seq uint16
+		if len(data) >= minRawHeaderBytes {
+			seq = uint16(data[0])<<8 | uint16(data[1])
+			btype = uint16(data[2])<<8 | uint16(data[3])
+		}
+		hook("tx", dst, btype, seq, data)
+	}
 	_, err := e.conn.WriteToUDPAddrPort(data, dst)
 	return err
 }
@@ -258,6 +294,17 @@ func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 			e.logger.Error("panic recovered in UDP dispatch", "from", addrPort.String(), "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
+	e.hookMu.RLock()
+	hook := e.rawIOHook
+	e.hookMu.RUnlock()
+	if hook != nil {
+		var btype, seq uint16
+		if len(raw) >= minRawHeaderBytes {
+			seq = uint16(raw[0])<<8 | uint16(raw[1])
+			btype = uint16(raw[2])<<8 | uint16(raw[3])
+		}
+		hook("rx", addrPort, btype, seq, raw)
+	}
 	pkt, err := Decode(raw)
 	if err != nil {
 		e.logger.Warn("dropping malformed UDP packet", "from", addrPort.String(), "len", len(raw), "err", err)
@@ -301,7 +348,20 @@ func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record st
 	if !ok {
 		return 0, "", fmt.Errorf("%w: address %q", ErrUnknownTerminal, TermProtoAddr)
 	}
-	return actor.SendRecord(ctx, record)
+	status, dialog, err := actor.SendRecord(ctx, record)
+	e.hookMu.RLock()
+	auditHook := e.configAuditHook
+	e.hookMu.RUnlock()
+	if auditHook != nil {
+		ackStr := "ok"
+		if err != nil {
+			ackStr = "error"
+		} else if !IsAckOK(status) {
+			ackStr = fmt.Sprintf("nack:0x%04x", status)
+		}
+		auditHook(actor.cfg.TerminalID(), actor.cfg.Name, TermProtoAddr, record, ackStr, err)
+	}
+	return status, dialog, err
 }
 
 // Addresses returns all routable 2-byte TermProto addresses (primary controllers
