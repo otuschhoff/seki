@@ -35,9 +35,9 @@ func ParseLevel(levelStr string) (slog.Level, error) {
 
 // Setup builds a structured *slog.Logger writing to console (stderr if nil),
 // optional OS native log (Windows Event Log on Windows; journald via stderr on Linux),
-// and an optional separate syslog sink. The returned cleanup func flushes and closes
-// all auxiliary sinks.
-func Setup(cfg config.LoggingConfig, console io.Writer) (*slog.Logger, func() error, error) {
+// an optional separate syslog sink, and any caller-supplied extraHandlers (e.g. control.EventHub).
+// The returned cleanup func flushes and closes all auxiliary sinks.
+func Setup(cfg config.LoggingConfig, console io.Writer, extraHandlers ...slog.Handler) (*slog.Logger, func() error, error) {
 	lvl, err := ParseLevel(cfg.Level)
 	if err != nil {
 		return nil, nil, err
@@ -57,7 +57,8 @@ func Setup(cfg config.LoggingConfig, console io.Writer) (*slog.Logger, func() er
 		return nil, nil, fmt.Errorf("invalid log format %q (want json, text)", cfg.Format)
 	}
 
-	handlers := []slog.Handler{base}
+	handlers := make([]slog.Handler, 0, 2+len(extraHandlers))
+	handlers = append(handlers, base)
 	var closers []func() error
 
 	if cfg.OSLog {
@@ -80,6 +81,12 @@ func Setup(cfg config.LoggingConfig, console io.Writer) (*slog.Logger, func() er
 		}
 		handlers = append(handlers, sh)
 		closers = append(closers, sh.Close)
+	}
+
+	for _, eh := range extraHandlers {
+		if eh != nil {
+			handlers = append(handlers, eh)
+		}
 	}
 
 	var rootHandler slog.Handler

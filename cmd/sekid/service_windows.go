@@ -53,10 +53,12 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 	}
 }
 
-func runService(run func(ctx context.Context, notifyReady func(string)) error) error {
-	isSvc, err := svc.IsWindowsService()
-	if err == nil && isSvc {
-		return svc.Run(windowsServiceName, &winService{run: run})
+func runService(foreground bool, run func(ctx context.Context, notifyReady func(string)) error) error {
+	if !foreground {
+		isSvc, err := svc.IsWindowsService()
+		if err == nil && isSvc {
+			return svc.Run(windowsServiceName, &winService{run: run})
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

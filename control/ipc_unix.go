@@ -13,14 +13,29 @@ import (
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
-const socketFilePerm = 0o660
+const (
+	socketFilePerm    = 0o660
+	systemSocketDir   = "/run/seki"
+	defaultSocketName = "sekid.sock"
+)
 
 // DefaultEndpoint returns the default local Unix domain socket path for sekid.
+// Resolution order:
+//  1. SEKI_CONTROL_SOCKET environment variable
+//  2. /run/seki/sekid.sock when running under systemd (RuntimeDirectory=seki) or as root
+//  3. $XDG_RUNTIME_DIR/sekid.sock for interactive non-root user sessions
+//  4. $TMPDIR/sekid.sock fallback
 func DefaultEndpoint() string {
 	if env := strings.TrimSpace(os.Getenv(EnvControlSocket)); env != "" {
 		return env
 	}
-	return "/run/seki/sekid.sock"
+	if info, err := os.Stat(systemSocketDir); (err == nil && info.IsDir()) || os.Geteuid() == 0 {
+		return filepath.Join(systemSocketDir, defaultSocketName)
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		return filepath.Join(xdg, defaultSocketName)
+	}
+	return filepath.Join(os.TempDir(), defaultSocketName)
 }
 
 func listenIPC(endpoint string) (net.Listener, error) {

@@ -125,4 +125,40 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 	if err := cli.TriggerDBSync(ctx); err != nil || !fdb.synced {
 		t.Fatalf("TriggerDBSync: err=%v synced=%v", err, fdb.synced)
 	}
+
+	// Stream events: publish one historical event via LogHandler, then one live event.
+	hub := srv.EventHub()
+	evLogger := slog.New(hub.LogHandler(slog.LevelDebug)).With("component", "TermProto")
+	evLogger.Debug("ignored debug event")
+	evLogger.Info("terminal connected", "tid", "0100")
+
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	var gotEvents []Event
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- cli.StreamEvents(streamCtx, EventStreamOptions{
+			History:   10,
+			MinLevel:  "info",
+			Component: "TermProto",
+		}, func(ev Event) error {
+			gotEvents = append(gotEvents, ev)
+			if len(gotEvents) == 1 {
+				evLogger.Warn("booking retry", "seq", 42)
+			}
+			if len(gotEvents) >= 2 {
+				streamCancel()
+			}
+			return nil
+		})
+	}()
+
+	if serr := <-errCh; serr != nil && serr != context.Canceled {
+		t.Fatalf("StreamEvents: %v", serr)
+	}
+	if len(gotEvents) != 2 {
+		t.Fatalf("expected 2 filtered events, got %d: %+v", len(gotEvents), gotEvents)
+	}
+	if gotEvents[0].Message != "terminal connected" || gotEvents[0].Component != "TermProto" || gotEvents[1].Message != "booking retry" {
+		t.Fatalf("unexpected streamed events: %+v", gotEvents)
+	}
 }

@@ -11,9 +11,13 @@ import (
 	"github.com/otuschhoff/seki/internal/sdnotify"
 )
 
-func runService(run func(ctx context.Context, notifyReady func(string)) error) error {
+func runService(foreground bool, run func(ctx context.Context, notifyReady func(string)) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if foreground {
+		return run(ctx, nil)
+	}
 
 	var stopWatchdog func()
 	notifyReady := func(status string) {

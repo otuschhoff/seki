@@ -54,11 +54,12 @@ make build
 # Verify captured UDP 30464 traffic byte-for-byte
 ./bin/sekictl verify-pcap --file capture.pcapng --port 30464
 
-# Run daemon in safe read-only mode with local IPC and optional TimeAccess SQL bridge
-./bin/sekid --config seki.json --bridge-config TimeAccess.json --read-only-terminals
+# Run daemon standalone in foreground (no systemd / Windows Service required)
+./bin/sekid -f --config seki.json --bridge-config TimeAccess.json --read-only-terminals
 
-# Inspect live daemon, terminals, and TimeAccess DB health via sekictl (with CSV/JSON/XLSX export)
+# Inspect live daemon, terminals, TimeAccess DB health, and real-time events via sekictl
 ./bin/sekictl ping
+./bin/sekictl monitor --history 20 --level info
 ./bin/sekictl terminals list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
 ./bin/sekictl terminals show 0100
 ./bin/sekictl db config

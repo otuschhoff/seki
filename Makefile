@@ -1,4 +1,4 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.4.1)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.4.2)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: all test vet fmt lint build build-linux build-windows clean

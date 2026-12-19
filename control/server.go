@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,11 +34,14 @@ type Server struct {
 	startedAt time.Time
 	daemon    DaemonProvider
 	db        DBProvider
+	events    *EventHub
 	logger    *slog.Logger
 
-	mu  sync.Mutex
-	ln  net.Listener
-	srv *http.Server
+	mu       sync.Mutex
+	ln       net.Listener
+	srv      *http.Server
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 // NewServer constructs a local management IPC server.
@@ -54,8 +58,22 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 		startedAt: time.Now().UTC(),
 		daemon:    daemon,
 		db:        db,
+		events:    NewEventHub(defaultEventHistoryCap),
 		logger:    logger.With("component", "control-ipc"),
+		stopCh:    make(chan struct{}),
 	}
+}
+
+// SetEventHub attaches an external EventHub (e.g. wired into sekid's root slog.Logger).
+func (s *Server) SetEventHub(hub *EventHub) {
+	if hub != nil {
+		s.events = hub
+	}
+}
+
+// EventHub returns the server's EventHub for publishing events.
+func (s *Server) EventHub() *EventHub {
+	return s.events
 }
 
 // Endpoint returns the configured socket or named pipe path.
@@ -73,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/db/health", s.handleDBHealth)
 	mux.HandleFunc("POST /v1/db/sync", s.handleDBSync)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
+	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	return mux
 }
 
@@ -112,8 +131,12 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop shuts down the IPC server and removes any Unix socket file.
+// Stop shuts down the IPC server, terminates any open monitor streams, and
+// removes any Unix socket file.
 func (s *Server) Stop(ctx context.Context) error {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
 	s.mu.Lock()
 	srv := s.srv
 	s.srv = nil
@@ -237,6 +260,69 @@ func (s *Server) handleDBSync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListOrders(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, OrdersResponse{Orders: s.daemon.ListOrders()})
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	history := 0
+	if hStr := strings.TrimSpace(q.Get("history")); hStr != "" {
+		if parsed, err := strconv.Atoi(hStr); err == nil && parsed > 0 {
+			history = min(parsed, defaultEventHistoryCap)
+		}
+	}
+	minRank := eventLevelRank(q.Get("level"))
+	component := strings.TrimSpace(q.Get("component"))
+
+	replay, ch, unsub, err := s.events.Subscribe(history)
+	if err != nil {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return
+	}
+	defer unsub()
+
+	// Clear per-request write deadline so long-lived `sekictl monitor` streams stay open.
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+
+	sendEvent := func(ev Event) bool {
+		if !matchesEventFilter(ev, minRank, component) {
+			return true
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return true
+		}
+		raw = append(raw, '\n')
+		if _, err := w.Write(raw); err != nil {
+			return false
+		}
+		_ = rc.Flush()
+		return true
+	}
+
+	for _, ev := range replay {
+		if !sendEvent(ev) {
+			return
+		}
+	}
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.stopCh:
+			return
+		case ev := <-ch:
+			if !sendEvent(ev) {
+				return
+			}
+		}
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.4.1"
+var version = "0.4.2"
 
 const (
 	groupDaemon = "daemon"
@@ -92,6 +92,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 
 	root.AddCommand(
 		newPingCmd(opts),
+		newMonitorCmd(opts),
 		newTerminalsCmd(opts),
 		newOrdersCmd(opts),
 		newDBCmd(opts),

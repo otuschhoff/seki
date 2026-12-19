@@ -39,9 +39,10 @@ func TestRunDaemonWithControlIPC(t *testing.T) {
 
 	go func() {
 		errCh <- runDaemon(ctx, daemonFlags{
-			cfgPath:   cfgPath,
-			logLevel:  "error",
-			logFormat: "json",
+			cfgPath:    cfgPath,
+			foreground: true,
+			logLevel:   "info",
+			logFormat:  "text",
 		}, func(status string) {
 			readyCh <- status
 		})
@@ -71,6 +72,21 @@ func TestRunDaemonWithControlIPC(t *testing.T) {
 	if err != nil || len(terms) != len(cfg.Terminals) {
 		cancel()
 		t.Fatalf("ListTerminals: len=%d err=%v", len(terms), err)
+	}
+	// Verify sekid's EventHub captured startup events and streams them over IPC.
+	evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	var sawStarted bool
+	_ = cli.StreamEvents(evCtx, control.EventStreamOptions{History: 20, MinLevel: "info"}, func(ev control.Event) error {
+		if ev.Message == "sekid started" {
+			sawStarted = true
+			evCancel()
+		}
+		return nil
+	})
+	evCancel()
+	if !sawStarted {
+		cancel()
+		t.Fatal("expected EventHub to stream 'sekid started' event")
 	}
 
 	cancel()

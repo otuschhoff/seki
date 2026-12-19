@@ -155,4 +155,23 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	if !strings.Contains(out, "2.50") || !strings.Contains(out, "Buffered Bookings") {
 		t.Fatalf("unexpected db health output:\n%s", out)
 	}
+
+	// 6. monitor (replay history event, cancel context cleanly)
+	srv.EventHub().Publish(control.Event{
+		Level:     "INFO",
+		Component: "TermProto",
+		Message:   "booking persisted",
+		Attrs:     map[string]any{"tid": "0100"},
+	})
+	monCtx, monCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer monCancel()
+	var monOut, monErr bytes.Buffer
+	monCmd := newRootCmd(&rootOpts{})
+	monCmd.SetOut(&monOut)
+	monCmd.SetErr(&monErr)
+	monCmd.SetArgs([]string{"--socket", sock, "monitor", "--history", "5", "--level", "info"})
+	_ = monCmd.ExecuteContext(monCtx)
+	if !strings.Contains(monOut.String(), "booking persisted") || !strings.Contains(monOut.String(), "tid=0100") {
+		t.Fatalf("unexpected monitor output:\n%s", monOut.String())
+	}
 }

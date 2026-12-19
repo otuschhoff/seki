@@ -19,12 +19,13 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.4.1"
+var version = "0.4.2"
 
 type daemonFlags struct {
 	cfgPath        string
 	TimeAccessCfgPath string
 	controlSocket  string
+	foreground     bool
 	readOnly       bool
 	logLevel       string
 	logFormat      string
@@ -43,6 +44,8 @@ func main() {
 	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON configuration file (shorthand)")
 	fs.StringVar(&f.TimeAccessCfgPath, "TimeAccess-config", "", "Optional path to TimeAccess-seki.json for integrated TimeAccess SQL bridge & DB health/buffering")
 	fs.StringVar(&f.controlSocket, "control-socket", "", "Local management IPC path (Unix socket or Windows named pipe)")
+	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
+	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
 	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals")
 	fs.StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
 	fs.StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
@@ -59,7 +62,7 @@ func main() {
 		return
 	}
 
-	if err := runService(func(ctx context.Context, notifyReady func(string)) error {
+	if err := runService(f.foreground, func(ctx context.Context, notifyReady func(string)) error {
 		return runDaemon(ctx, f, notifyReady)
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "sekid fatal: %v\n", err)
@@ -77,14 +80,19 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	}
 
 	logCfg := cfg.Logging
+	if f.foreground {
+		if f.logFormat == "" && logCfg.Format == "" {
+			logCfg.Format = "text"
+		}
+		logCfg.OSLog = false
+	} else if f.osLog {
+		logCfg.OSLog = true
+	}
 	if f.logLevel != "" {
 		logCfg.Level = f.logLevel
 	}
 	if f.logFormat != "" {
 		logCfg.Format = f.logFormat
-	}
-	if f.osLog {
-		logCfg.OSLog = true
 	}
 	if f.syslogAddr != "" {
 		logCfg.Syslog.Enabled = true
@@ -100,7 +108,8 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		logCfg.Syslog.Tag = f.syslogTag
 	}
 
-	logger, closeLog, err := logging.Setup(logCfg, os.Stderr)
+	eventHub := control.NewEventHub(0)
+	logger, closeLog, err := logging.Setup(logCfg, os.Stderr, eventHub.LogHandler(slog.LevelDebug))
 	if err != nil {
 		return err
 	}
@@ -199,6 +208,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	}
 
 	ctrlSrv := control.NewServer(endpoint, version, daemon, dbProvider, logger)
+	ctrlSrv.SetEventHub(eventHub)
 	if err := ctrlSrv.Start(ctx); err != nil {
 		shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
 		_ = daemon.Stop(shutCtx)

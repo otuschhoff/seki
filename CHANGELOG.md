@@ -3,6 +3,12 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.2] - 2026-12-19
+
+### Added
+- **Standalone foreground mode (`cmd/sekid`, `control/ipc_unix.go`):** Added `--foreground` / `-f` on `sekid` to run interactively without `systemd` or Windows Service hooks (defaulting to human-readable text logs on stderr), and added automatic non-root Unix socket resolution (`SEKI_CONTROL_SOCKET` → `/run/seki/sekid.sock` → `$XDG_RUNTIME_DIR/sekid.sock` → `$TMPDIR/sekid.sock`) so `sekid` and `sekictl` work out of the box during local tests.
+- **Live event monitoring (`control/events.go`, `cmd/sekictl`):** Added `EventHub` (256-event history ring buffer, non-blocking fan-out, `slog.Handler` integration via `logging.Setup(..., extraHandlers...)`), `GET /v1/events` NDJSON streaming endpoint on the local IPC server, and `sekictl monitor` (`mon`/`events`) with `--history`, `--level`, `--component`, and `--json` flags.
+
 ## [0.4.1] - 2026-12-19
 
 ### Added
