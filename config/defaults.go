@@ -16,7 +16,6 @@ func DefaultConfig() Config {
 		Timezone:     DefaultTimezone,
 		UDPListen:    ":30464",
 		HelperListen: "127.0.0.1:3001",
-		MetricsAddr:  "127.0.0.1:9100",
 		DataDir:      "./data",
 		StagingDir:   `C:\Terminaldaten`,
 		ReadOnly:     false,

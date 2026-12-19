@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.1"
+var version = "0.5.2"
 
 const (
 	groupDaemon = "daemon"
@@ -28,10 +28,13 @@ const (
 )
 
 type rootOpts struct {
-	socket    string
-	logLevel  string
-	logFormat string
-	logger    *slog.Logger
+	socket            string
+	configPath        string
+	TimeAccessConfigPath string
+	offlineMode       bool
+	logLevel          string
+	logFormat         string
+	logger            *slog.Logger
 }
 
 func (o *rootOpts) client() *control.Client {
@@ -71,6 +74,9 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	}
 
 	root.PersistentFlags().StringVarP(&opts.socket, "socket", "s", control.DefaultEndpoint(), "sekid control socket / Windows named pipe (env: SEKI_CONTROL_SOCKET)")
+	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.json (enables offline fallback & used by validate-config)")
+	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to TimeAccess.json (enables offline db config/health inspection)")
+	root.PersistentFlags().BoolVar(&opts.offlineMode, "offline", false, "Inspect local files/config/DB directly without contacting sekid")
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
 	_ = root.RegisterFlagCompletionFunc("log-level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
@@ -99,7 +105,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 		newOrdersCmd(opts),
 		newDBCmd(opts),
 		newInitConfigCmd(),
-		newValidateConfigCmd(),
+		newValidateConfigCmd(opts),
 		newImportINICmd(),
 		newVerifyPCAPCmd(),
 		newSimTerminalCmd(opts),

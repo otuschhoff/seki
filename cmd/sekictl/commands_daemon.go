@@ -75,7 +75,9 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 		Short:   "List all registered terminals and live status",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			terms, err := opts.client().ListTerminals(cmd.Context())
+			terms, isOffline, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.TerminalInfo, error) {
+				return r.ListTerminals(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -84,6 +86,8 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 				state := "offline"
 				if t.Disabled {
 					state = "disabled"
+				} else if isOffline {
+					state = "daemon-stopped"
 				} else if t.Online {
 					state = "online"
 				}
@@ -134,7 +138,9 @@ func newTerminalsShowCmd(opts *rootOpts) *cobra.Command {
 		Short: "Show detailed configuration and live counters for one terminal",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t, err := opts.client().GetTerminal(cmd.Context(), args[0])
+			t, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (control.TerminalInfo, error) {
+				return r.GetTerminal(cmd.Context(), args[0])
+			})
 			if err != nil {
 				return err
 			}
@@ -184,7 +190,9 @@ func newOrdersCmd(opts *rootOpts) *cobra.Command {
 		GroupID: groupDaemon,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			resp, err := opts.client().ListOrders(cmd.Context())
+			resp, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (control.OrdersResponse, error) {
+				return r.ListOrders(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -243,7 +251,9 @@ func newDBConfigCmd(opts *rootOpts) *cobra.Command {
 		Short: "Show TimeAccess DB connection configuration (credentials redacted)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := opts.client().DBConfig(cmd.Context())
+			cfg, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (control.DBConfigResponse, error) {
+				return r.DBConfig(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -284,7 +294,9 @@ func newDBHealthCmd(opts *rootOpts) *cobra.Command {
 		Short: "Check live TimeAccess SQL Server connectivity and local catch-up buffer status",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			h, err := opts.client().DBHealth(cmd.Context())
+			h, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (control.DBHealthResponse, error) {
+				return r.DBHealth(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}

@@ -59,7 +59,9 @@ func newRecordStatusCmd(opts *rootOpts) *cobra.Command {
 		Short: "Show raw I/O recorder status and storage usage",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := opts.client().RecordingStatus(cmd.Context())
+			st, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (recorder.Status, error) {
+				return r.RecordingStatus(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -150,7 +152,9 @@ func newRecordListCmd(opts *rootOpts) *cobra.Command {
 		Short:   "List rotated raw I/O recording segment files",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			files, err := opts.client().RecordingFiles(cmd.Context())
+			files, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]recorder.FileInfo, error) {
+				return r.RecordingFiles(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -192,7 +196,9 @@ func newRecordShowCmd(opts *rootOpts) *cobra.Command {
 		Short: "Display recorded raw UDP I/O entries (newest first by default)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			entries, err := opts.client().RecordingEntries(cmd.Context(), fileName, limit, dirFilter)
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]recorder.Entry, error) {
+				return r.RecordingEntries(cmd.Context(), fileName, limit, dirFilter)
+			})
 			if err != nil {
 				return err
 			}
@@ -281,7 +287,9 @@ func newAuditStatusCmd(opts *rootOpts) *cobra.Command {
 		Short: "Show runtime status of both audit trails",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := opts.client().AuditStatus(cmd.Context())
+			st, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (audit.Status, error) {
+				return r.AuditStatus(cmd.Context())
+			})
 			if err != nil {
 				return err
 			}
@@ -406,7 +414,9 @@ func newAuditListCmd(opts *rootOpts) *cobra.Command {
 			if strings.EqualFold(filter, "all") {
 				filter = ""
 			}
-			files, err := opts.client().AuditFiles(cmd.Context(), filter)
+			files, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.FileInfo, error) {
+				return r.AuditFiles(cmd.Context(), filter)
+			})
 			if err != nil {
 				return err
 			}
@@ -527,7 +537,9 @@ func newAuditBookingsCmd(opts *rootOpts) *cobra.Command {
 }
 
 func showConfigAudit(cmd *cobra.Command, opts *rootOpts, fileName string, limit int, terminal, badge, changeType string, tf tableFlags) error {
-	entries, err := opts.client().AuditConfigEntries(cmd.Context(), fileName, limit, terminal, badge, changeType)
+	entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.ConfigEntry, error) {
+		return r.AuditConfigEntries(cmd.Context(), fileName, limit, terminal, badge, changeType)
+	})
 	if err != nil {
 		return err
 	}
@@ -562,7 +574,9 @@ func showConfigAudit(cmd *cobra.Command, opts *rootOpts, fileName string, limit 
 }
 
 func showTerminalAudit(cmd *cobra.Command, opts *rootOpts, fileName string, limit int, terminal, badge, eventType string, tf tableFlags) error {
-	entries, err := opts.client().AuditTerminalEntries(cmd.Context(), fileName, limit, terminal, badge, eventType)
+	entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.TerminalEntry, error) {
+		return r.AuditTerminalEntries(cmd.Context(), fileName, limit, terminal, badge, eventType)
+	})
 	if err != nil {
 		return err
 	}

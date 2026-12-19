@@ -1,7 +1,7 @@
-// Package seki provides a composable, pure-Go library for running a unified
-// TermProto terminal server and Helper (UDP TermProto :30464, TCP :3001
-// Helper XML, TCP :3005 booking push, order staging, and Prometheus/healthz
-// observability) inside any Go application.
+// Package seki provides a composable, pure-Go library for managing door
+// access-control and time-attendance terminals over a TermProto-compatible UDP
+// protocol (:30464), with optional Helper XML (:3001), booking push (:3005),
+// order staging, and InfluxDB v2 metrics export.
 package seki
 
 import (
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"path/filepath"
 	"runtime/debug"
 	"sync"
@@ -21,7 +20,7 @@ import (
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/helperxml"
-	"github.com/otuschhoff/seki/observability"
+	"github.com/otuschhoff/seki/influx"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
 )
@@ -49,7 +48,7 @@ type daemonOpts struct {
 	extraSinks      []TermProto.BookingSink
 	appPushEnabled  *bool
 	helperEnabled   *bool
-	obsEnabled      *bool
+	influxEnabled   *bool
 	shutdownTimeout time.Duration
 }
 
@@ -99,12 +98,10 @@ func WithHelperServer(enabled bool) Option {
 	}
 }
 
-// WithObservability enables or disables the standalone HTTP /healthz + /metrics
-// listener. Even when disabled, Daemon.HTTPHandler() remains usable for mounting
-// onto an existing application HTTP router.
-func WithObservability(enabled bool) Option {
+// WithInfluxDB enables or disables the optional InfluxDB v2 Line Protocol metrics sender.
+func WithInfluxDB(enabled bool) Option {
 	return func(o *daemonOpts) {
-		o.obsEnabled = &enabled
+		o.influxEnabled = &enabled
 	}
 }
 
@@ -119,22 +116,21 @@ func WithShutdownTimeout(d time.Duration) Option {
 }
 
 // Daemon composes the TermProto UDP engine, order manager, optional Helper XML
-// TCP server, optional LegacyBridge booking push client, and observability
-// endpoints into a single lifecycle-managed service.
+// TCP server, optional LegacyBridge booking push client, and optional InfluxDB v2
+// metrics sender into a single lifecycle-managed service.
 type Daemon struct {
 	cfg             config.Config
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
 	helperEnabled   bool
-	obsEnabled      bool
 
-	pushClient *apppush.Client
-	engine     *TermProto.Engine
-	manager    *orders.Manager
-	rec        *recorder.Recorder
-	auditTrail *audit.Trail
-	helperSrv  *helperxml.Server
-	obsSrv     *observability.Server
+	pushClient   *apppush.Client
+	engine       *TermProto.Engine
+	manager      *orders.Manager
+	rec          *recorder.Recorder
+	auditTrail   *audit.Trail
+	helperSrv    *helperxml.Server
+	influxSender *influx.Sender
 
 	mu      sync.Mutex
 	started bool
@@ -168,12 +164,9 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		return nil, errors.New("seki: WithHelperServer(true) requires non-empty config.HelperListen")
 	}
 
-	obsEnabled := cfg.MetricsAddr != ""
-	if o.obsEnabled != nil {
-		obsEnabled = *o.obsEnabled
-	}
-	if obsEnabled && cfg.MetricsAddr == "" {
-		return nil, errors.New("seki: WithObservability(true) requires non-empty config.MetricsAddr")
+	influxEnabled := cfg.InfluxDB.Enabled
+	if o.influxEnabled != nil {
+		influxEnabled = *o.influxEnabled
 	}
 
 	appPushEnabled := true
@@ -256,23 +249,33 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 	if helperEnabled {
 		helperSrv = helperxml.NewServer(cfg.HelperListen, mgr, mgr, o.logger)
 	}
-	var pushMetrics observability.PushMetrics
+	var pushMetrics influx.PushMetrics
 	if pushClient != nil {
 		pushMetrics = pushClient
 	}
-	obsSrv := observability.NewServer(cfg.MetricsAddr, mgr, mgr, pushMetrics, o.logger)
+	var influxSender *influx.Sender
+	if influxEnabled {
+		influxSender, err = influx.NewSender(cfg.InfluxDB, cfg.ClientName, cfg.StreamName, mgr, mgr, pushMetrics, o.logger)
+		if err != nil {
+			_ = auditTrail.Close()
+			_ = rec.Close()
+			if pushClient != nil {
+				pushClient.Stop()
+			}
+			return nil, fmt.Errorf("init influxdb sender: %w", err)
+		}
+	}
 
 	return &Daemon{
 		cfg:             cfg,
 		logger:          o.logger,
 		shutdownTimeout: o.shutdownTimeout,
 		helperEnabled:   helperEnabled,
-		obsEnabled:      obsEnabled,
 		pushClient:      pushClient,
 		engine:          engine,
 		manager:         mgr,
 		helperSrv:       helperSrv,
-		obsSrv:          obsSrv,
+		influxSender:    influxSender,
 		rec:             rec,
 		auditTrail:      auditTrail,
 	}, nil
@@ -337,11 +340,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 			return err
 		}
 	}
-	if d.obsEnabled && d.obsSrv != nil {
-		if err := d.obsSrv.Start(ctx); err != nil {
-			d.rollbackStartLocked()
-			return err
-		}
+	if d.influxSender != nil {
+		d.influxSender.Start(ctx)
 	}
 	d.started = true
 	return nil
@@ -351,6 +351,9 @@ func (d *Daemon) rollbackStartLocked() {
 	d.stopped = true
 	shutCtx, cancel := context.WithTimeout(context.Background(), d.shutdownTimeout)
 	defer cancel()
+	if d.influxSender != nil {
+		d.influxSender.Stop()
+	}
 	if d.helperSrv != nil {
 		_ = d.helperSrv.Stop()
 	}
@@ -398,10 +401,8 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 
 	var errs []error
-	if d.obsEnabled && d.obsSrv != nil {
-		if err := d.obsSrv.Stop(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("observability stop: %w", err))
-		}
+	if d.influxSender != nil {
+		d.influxSender.Stop()
 	}
 	if d.helperEnabled && d.helperSrv != nil {
 		if err := d.helperSrv.Stop(); err != nil {
@@ -510,12 +511,6 @@ func (d *Daemon) Health() []TermProto.TerminalHealth {
 // DroppedPackets returns the total inbound UDP packets dropped due to full queues.
 func (d *Daemon) DroppedPackets() uint64 {
 	return d.engine.DroppedPackets()
-}
-
-// HTTPHandler returns an http.Handler serving GET /healthz and GET /metrics for
-// mounting onto an embedding application's HTTP server.
-func (d *Daemon) HTTPHandler() http.Handler {
-	return d.obsSrv.Handler()
 }
 
 // UDPAddr returns the bound TermProto UDP socket address (nil before Start).

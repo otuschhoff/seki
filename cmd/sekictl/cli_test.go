@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
@@ -245,5 +247,101 @@ func TestParseByteSizeOverflow(t *testing.T) {
 	}
 	if _, err := parseByteSize("10000000000000000GB"); err == nil {
 		t.Fatal("expected overflow error for huge GB value")
+	}
+}
+
+func TestSekictlOfflineInspection(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmp
+	cfgPath := filepath.Join(tmp, "seki.json")
+	rawCfg, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal cfg: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatalf("write cfg: %v", err)
+	}
+
+	accCfg := TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+	accCfg.Seki = &cfg
+	accCfg.SQLDSN = "sqlserver://TimeAccess:secret@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true"
+	accCfgPath := filepath.Join(tmp, "TimeAccess.json")
+	rawAcc, err := json.Marshal(accCfg)
+	if err != nil {
+		t.Fatalf("marshal accCfg: %v", err)
+	}
+	if err := os.WriteFile(accCfgPath, rawAcc, 0o600); err != nil {
+		t.Fatalf("write accCfg: %v", err)
+	}
+
+	// Seed persistent recording, audit, and orders files on disk (with NO sekid running).
+	rec, err := recorder.New(filepath.Join(tmp, "recordings"), true, 256*1024, 64*1024, logger)
+	if err != nil {
+		t.Fatalf("recorder.New: %v", err)
+	}
+	rec.Record(recorder.DirectionTX, netip.MustParseAddrPort("192.0.2.101:30464"), 0x0011, 3, []byte{0xCA, 0xFE})
+	_ = rec.Close()
+
+	aud, err := audit.New(filepath.Join(tmp, "audit"), true, true, audit.DefaultMaxBytes, logger)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	aud.RecordConfigChange("0000", "SiteA", "@@", "@@ Y100402", "ok", nil)
+	aud.RecordTerminalEvent(time.Now().UTC(), "0000", "192.0.2.101", 5, "@@ A0 2612190900000000010000402")
+	_ = aud.Close()
+
+	ordStore, err := orders.NewStore(filepath.Join(tmp, "orders.json"))
+	if err != nil {
+		t.Fatalf("orders.NewStore: %v", err)
+	}
+	if err := ordStore.Put(orders.Order{
+		ID:        "ORDER_20261219090000000",
+		Client:    cfg.ClientName,
+		Stream:    cfg.StreamName,
+		OrderType: "MasterRecordDownload",
+		State:     orders.StateFinishedOK,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("ordStore.Put: %v", err)
+	}
+
+	deadSock := filepath.Join(tmp, "nonexistent.sock")
+
+	// 1. Explicit --offline: terminals list shows daemon-stopped.
+	out, _, err := execCLI(t, "--offline", "--config", cfgPath, "terminals", "list")
+	if err != nil || !strings.Contains(out, "daemon-stopped") || !strings.Contains(out, cfg.Terminals[0].Name) {
+		t.Fatalf("offline terminals list: err=%v out=%s", err, out)
+	}
+
+	// 2. Automatic fallback when sekid socket is unreachable and --config is supplied.
+	out, stderr, err := execCLI(t, "--socket", deadSock, "--config", cfgPath, "record", "show")
+	if err != nil || !strings.Contains(out, "cafe") || !strings.Contains(stderr, "falling back to offline") {
+		t.Fatalf("fallback record show: err=%v stderr=%s out=%s", err, stderr, out)
+	}
+
+	// 3. Offline audit changes & bookings.
+	out, _, err = execCLI(t, "--offline", "--config", cfgPath, "audit", "changes", "--badge", "402")
+	if err != nil || !strings.Contains(out, "badge_revoke") {
+		t.Fatalf("offline audit changes: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--offline", "--config", cfgPath, "audit", "bookings", "--badge", "402")
+	if err != nil || !strings.Contains(out, "access_booking") {
+		t.Fatalf("offline audit bookings: err=%v out=%s", err, out)
+	}
+
+	// 4. Offline orders.
+	out, _, err = execCLI(t, "--offline", "--config", cfgPath, "orders")
+	if err != nil || !strings.Contains(out, "ORDER_20261219090000000") {
+		t.Fatalf("offline orders: err=%v out=%s", err, out)
+	}
+
+	// 5. Offline db config (password redacted).
+	out, _, err = execCLI(t, "--offline", "--config", cfgPath, "--bridge-config", accCfgPath, "db", "config")
+	if err != nil || !strings.Contains(out, "TimeAccess") || strings.Contains(out, "secret") {
+		t.Fatalf("offline db config: err=%v out=%s", err, out)
 	}
 }

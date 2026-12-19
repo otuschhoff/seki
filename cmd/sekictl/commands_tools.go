@@ -40,14 +40,17 @@ func newInitConfigCmd() *cobra.Command {
 	return cmd
 }
 
-func newValidateConfigCmd() *cobra.Command {
-	var cfgPath string
+func newValidateConfigCmd(opts *rootOpts) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "validate-config",
 		Short:   "Validate a seki JSON configuration file",
 		GroupID: groupConfig,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfgPath := opts.configPath
+			if cfgPath == "" {
+				cfgPath = "seki.json"
+			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
 				return err
@@ -56,7 +59,6 @@ func newValidateConfigCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVarP(&cfgPath, "config", "c", "seki.json", "Path to JSON config file")
 	return cmd
 }
 

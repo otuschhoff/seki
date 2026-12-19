@@ -171,7 +171,7 @@ func (c *Client) Stop() {
 	c.spoolMu.Unlock()
 }
 
-// Metrics returns counters for Prometheus /metrics.
+// Metrics returns counters for monitoring / InfluxDB export.
 func (c *Client) Metrics() (spooled, pushed, filtered, pushErrors uint64) {
 	return c.spooledTotal.Load(), c.pushedTotal.Load(), c.filteredTotal.Load(), c.pushErrorTotal.Load()
 }

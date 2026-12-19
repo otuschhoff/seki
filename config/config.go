@@ -93,7 +93,6 @@ type Config struct {
 	Timezone      string             `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
 	UDPListen     string             `json:"udp_listen"`
 	HelperListen  string             `json:"helper_listen"`
-	MetricsAddr   string             `json:"metrics_addr"`
 	ControlSocket string             `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
 	DataDir       string             `json:"data_dir"`
 	StagingDir    string             `json:"staging_dir"`
@@ -101,11 +100,26 @@ type Config struct {
 	ShutdownMode  string             `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
 	BackupTime    string             `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
 	Logging       LoggingConfig      `json:"logging,omitempty"`
+	InfluxDB      InfluxDBConfig     `json:"influxdb,omitempty"`
 	Recording     RawRecordingConfig `json:"recording,omitempty"`
 	Audit         AuditConfig        `json:"audit,omitempty"`
 	AppPush       AppPushConfig      `json:"app_push"`
 	Timings       TimingConfig       `json:"timings"`
 	Terminals     []TerminalConfig   `json:"terminals"`
+}
+
+// InfluxDBConfig configures an optional InfluxDB v2 Line Protocol HTTP sender
+// (POST <url>/api/v2/write?org=<org>&bucket=<bucket>&precision=ns).
+type InfluxDBConfig struct {
+	Enabled            bool     `json:"enabled,omitempty"`
+	URL                string   `json:"url,omitempty"`                  // e.g. "https://influx.example.com:8086"
+	Org                string   `json:"org,omitempty"`                  // InfluxDB v2 organization
+	Bucket             string   `json:"bucket,omitempty"`               // InfluxDB v2 bucket
+	Token              string   `json:"token,omitempty"`                // API token (or set SEKI_INFLUX_TOKEN env var)
+	MeasurementPrefix  string   `json:"measurement_prefix,omitempty"`   // default "seki"
+	Interval           Duration `json:"interval,omitempty"`             // push interval (default 30s)
+	Timeout            Duration `json:"timeout,omitempty"`              // HTTP write timeout (default 10s)
+	InsecureSkipVerify bool     `json:"insecure_skip_verify,omitempty"` // skip TLS certificate verification (dev/self-signed only)
 }
 
 // RawRecordingConfig configures rotating raw UDP I/O recording for post-mortem
@@ -272,6 +286,12 @@ func (c *Config) applyDefaults() {
 	if c.AppPush.ResponseTimeout == 0 {
 		c.AppPush.ResponseTimeout = Duration(10 * time.Second)
 	}
+	if c.InfluxDB.Interval == 0 {
+		c.InfluxDB.Interval = Duration(30 * time.Second)
+	}
+	if c.InfluxDB.Timeout == 0 {
+		c.InfluxDB.Timeout = Duration(10 * time.Second)
+	}
 	if c.Timings.AckTimeout == 0 {
 		c.Timings.AckTimeout = Duration(3 * time.Second)
 	}
@@ -317,12 +337,25 @@ func (c Config) Validate() error {
 	for name, addr := range map[string]string{
 		"udp_listen":    c.UDPListen,
 		"helper_listen": c.HelperListen,
-		"metrics_addr":  c.MetricsAddr,
 	} {
 		if addr != "" {
 			if _, _, err := net.SplitHostPort(addr); err != nil {
 				return fmt.Errorf("invalid %s %q: %w", name, addr, err)
 			}
+		}
+	}
+	if c.InfluxDB.Enabled {
+		if strings.TrimSpace(c.InfluxDB.URL) == "" {
+			return errors.New("influxdb.url is required when influxdb is enabled")
+		}
+		if strings.TrimSpace(c.InfluxDB.Org) == "" || strings.TrimSpace(c.InfluxDB.Bucket) == "" {
+			return errors.New("influxdb.org and influxdb.bucket are required when influxdb is enabled")
+		}
+		if c.InfluxDB.Interval < 0 {
+			return errors.New("influxdb.interval must be >= 0")
+		}
+		if c.InfluxDB.Timeout < 0 {
+			return errors.New("influxdb.timeout must be >= 0")
 		}
 	}
 	if c.AppPush.Enabled && c.AppPush.TargetAddr != "" {

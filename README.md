@@ -8,14 +8,16 @@ See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :
 
 - **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `TermProto.Engine`).
 - **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`ping`, `terminals [list|show]`, `orders`, `db [config|health|sync]`, plus config/pcap/sim tools). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
-- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithObservability`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
+- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
   - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
   - `adapters/timeaccess` — Adapter for TimeAccess `TimeAccess`: SQL store, crash-safe local `BufferedStore` catch-up spool, direct native `InMemoryTransport` (`DirectProvisioner`), and LegacyBridge-compatible `NetworkTransport` (TCP `:3001`/`:3005` + `SEND.REC`/`PARA.rec`/`ZUTRITT.*`).
-  - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows).
+  - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows) + live NDJSON event streaming (`sekictl monitor`).
+  - `recorder`, `audit` — Rotating, storage-bounded raw UDP I/O recording and persistent daily UTC audit trails (`config-YYYY-MM-DD.ndjson`, `terminal-YYYY-MM-DD.ndjson`).
   - `logging` — Console/journald, Windows Event Log, and separate RFC 5424 syslog `slog.Handler`.
+  - `influx` — Optional pure-Go InfluxDB v2 Line Protocol HTTP sender (`/api/v2/write`, token via `influxdb.token` or `SEKI_INFLUX_TOKEN`).
   - `orders`, `helperxml`, `apppush` — LegacyBridge-compatible staging and stream protocols (`TCP :3001` UTF-16BE Helper XML, `TCP :3005` UTF-16BE booking push + spool, `SEND.REC`/`PARA.rec`/`ZUTRITT.*` splitter & order store) for network interoperability.
-  - `observability`, `config`, `charset`, `pcapverify`, `sim` — `/healthz` + Prometheus `/metrics`, config/INI import, ISO-8859-1/DIN 66003/UTF-16 codecs, `.pcap`/`.pcapng` verifier, and UDP terminal simulator.
+  - `config`, `charset`, `pcapverify`, `sim` — Config/INI import, ISO-8859-1/DIN 66003/UTF-16 codecs, `.pcap`/`.pcapng` verifier, and UDP terminal simulator.
 
 ## Embedding as a Go Library
 
@@ -26,7 +28,7 @@ daemon, err := seki.New(cfg,
     seki.WithLogger(logger),
     seki.WithAppPush(false),       // direct Go BookingSink without TCP :3005 or stream*.booking spool
     seki.WithHelperServer(false),  // direct Go SendBatches/SyncDateTime/SyncDST without TCP :3001
-    seki.WithObservability(false), // mount daemon.HTTPHandler() on your own mux
+    seki.WithInfluxDB(false),      // optional InfluxDB v2 metrics push (controlled via cfg.InfluxDB)
     seki.WithBookingSink(func(ctx context.Context, ev TermProto.BookingEvent) error {
         // Persist live terminal swipes in-process before DataEightAck
         return myStore.SaveBooking(ctx, ev)

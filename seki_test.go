@@ -248,8 +248,8 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 }
 
 // TestDaemonEmbeddedComposition verifies embedding seki into a host Go app
-// without binding TCP :3001 or standalone :9100: receiving swipes via
-// WithBookingSink, submitting orders in-process, and mounting HTTPHandler().
+// without binding TCP :3001: receiving swipes via WithBookingSink, submitting
+// orders in-process, and pushing metrics to an optional InfluxDB v2 endpoint.
 func TestDaemonEmbeddedComposition(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -258,12 +258,33 @@ func TestDaemonEmbeddedComposition(t *testing.T) {
 	tmpDir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
+	influxCh := make(chan string, 4)
+	influxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case influxCh <- string(body):
+		default:
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer influxSrv.Close()
+
+	cfg := testConfig(tmpDir, "")
+	cfg.InfluxDB = config.InfluxDBConfig{
+		Enabled:  true,
+		URL:      influxSrv.URL,
+		Org:      "example-org",
+		Bucket:   "seki",
+		Token:    "test-token",
+		Interval: config.Duration(50 * time.Millisecond),
+		Timeout:  config.Duration(2 * time.Second),
+	}
+
 	inProcCh := make(chan TermProto.BookingEvent, 4)
 	d, err := seki.New(
-		testConfig(tmpDir, ""),
+		cfg,
 		seki.WithLogger(logger),
 		seki.WithHelperServer(false),
-		seki.WithObservability(false),
 		seki.WithBookingSink(func(_ context.Context, ev TermProto.BookingEvent) error {
 			inProcCh <- ev
 			return nil
@@ -317,11 +338,14 @@ func TestDaemonEmbeddedComposition(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// Verify mountable HTTPHandler() serves /healthz and /metrics.
-	rec := httptest.NewRecorder()
-	d.HTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Sim-Term-0000"`) {
-		t.Fatalf("unexpected /healthz response: code=%d body=%s", rec.Code, rec.Body.String())
+	// Verify optional InfluxDB v2 sender pushed terminal & daemon Line Protocol metrics.
+	select {
+	case lp := <-influxCh:
+		if !strings.Contains(lp, "seki_terminal,") || !strings.Contains(lp, "Sim-Term-0000") {
+			t.Fatalf("unexpected InfluxDB Line Protocol payload:\n%s", lp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for InfluxDB v2 metric push")
 	}
 
 	// Stop daemon before simulated terminal so Offline shutdown completes immediately.
@@ -335,16 +359,15 @@ func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
 	tmpDir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	// 1. Enabling Helper or Observability with empty listen addr must fail fast.
+	// 1. Enabling Helper or InfluxDB with missing required config must fail fast.
 	cfgNoHelper := testConfig(tmpDir, "")
 	cfgNoHelper.HelperListen = ""
 	if _, err := seki.New(cfgNoHelper, seki.WithHelperServer(true)); err == nil {
 		t.Fatal("expected error when WithHelperServer(true) and HelperListen is empty")
 	}
-	cfgNoObs := testConfig(tmpDir, "")
-	cfgNoObs.MetricsAddr = ""
-	if _, err := seki.New(cfgNoObs, seki.WithObservability(true)); err == nil {
-		t.Fatal("expected error when WithObservability(true) and MetricsAddr is empty")
+	cfgNoInflux := testConfig(tmpDir, "")
+	if _, err := seki.New(cfgNoInflux, seki.WithInfluxDB(true)); err == nil {
+		t.Fatal("expected error when WithInfluxDB(true) and InfluxDB config is empty")
 	}
 
 	// 2. Start() after Stop() must return ErrDaemonStopped.
@@ -369,7 +392,7 @@ func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
 		testConfig(spoolDir, ""),
 		seki.WithLogger(logger),
 		seki.WithHelperServer(false),
-		seki.WithObservability(false),
+		seki.WithInfluxDB(false),
 		seki.WithBookingSink(func(context.Context, TermProto.BookingEvent) error {
 			panic("host sink boom")
 		}),

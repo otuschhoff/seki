@@ -1,0 +1,122 @@
+package influx
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/config"
+)
+
+type fakeHealth struct {
+	items   []TermProto.TerminalHealth
+	dropped uint64
+}
+
+func (f fakeHealth) StreamHealth() []TermProto.TerminalHealth { return f.items }
+func (f fakeHealth) DroppedPackets() uint64                 { return f.dropped }
+
+type fakeOrders struct{ total, failed uint64 }
+
+func (f fakeOrders) Metrics() (uint64, uint64) { return f.total, f.failed }
+
+type fakePush struct{ spooled, pushed, filtered, errs uint64 }
+
+func (f fakePush) Metrics() (uint64, uint64, uint64, uint64) {
+	return f.spooled, f.pushed, f.filtered, f.errs
+}
+
+func TestSenderWriteAndLineProtocol(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu       sync.Mutex
+		gotAuth  string
+		gotQuery string
+		gotBody  string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotQuery = r.URL.RawQuery
+		gotBody = string(body)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sender, err := NewSender(
+		config.InfluxDBConfig{
+			Enabled:  true,
+			URL:      srv.URL,
+			Org:      "example-org",
+			Bucket:   "seki",
+			Token:    "  secret-token\n", // verify whitespace/newline trimming
+			Interval: config.Duration(50 * time.Millisecond),
+			Timeout:  config.Duration(2 * time.Second),
+		},
+		"EXAMPLE",
+		"STREAM01",
+		fakeHealth{
+			items: []TermProto.TerminalHealth{
+				{
+					Name:          "SiteA AC 0000",
+					TerminalID:    "0000",
+					IP:            "192.0.2.101",
+					Configured:    true,
+					Online:        true,
+					PacketsIn:     42,
+					PacketsOut:    40,
+					Retransmits:   1,
+					BookingsTotal: 7,
+				},
+			},
+			dropped: 3,
+		},
+		fakeOrders{total: 5, failed: 1},
+		fakePush{spooled: 9, pushed: 8, filtered: 2, errs: 1},
+		logger,
+	)
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+
+	ts := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	if err := sender.SendOnce(context.Background(), ts); err != nil {
+		t.Fatalf("SendOnce: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotAuth != "Token secret-token" {
+		t.Fatalf("unexpected Authorization header: %q", gotAuth)
+	}
+	if !strings.Contains(gotQuery, "org=example-org") || !strings.Contains(gotQuery, "bucket=seki") || !strings.Contains(gotQuery, "precision=ns") {
+		t.Fatalf("unexpected query: %q", gotQuery)
+	}
+	for _, want := range []string{
+		`seki_terminal,client=EXAMPLE,stream=STREAM01,terminal=SiteA\ AC\ 0000,tid=0000,ip=192.0.2.101 online=1i,configured=1i,packets_in=42u,packets_out=40u,retransmits=1u,bookings_total=7u`,
+		`seki_daemon,client=EXAMPLE,stream=STREAM01 udp_dropped_packets=3u,orders_total=5u,orders_failed=1u,bookings_spooled=9u,bookings_pushed=8u,bookings_filtered=2u,bookings_push_errors=1u`,
+	} {
+		if !strings.Contains(gotBody, want) {
+			t.Fatalf("missing expected line protocol %q in:\n%s", want, gotBody)
+		}
+	}
+}
+
+func TestSenderEnvTokenFallback(t *testing.T) {
+	t.Setenv(EnvToken, "env-secret-tok\r\n")
+	tok := ResolveToken(config.InfluxDBConfig{})
+	if tok != "env-secret-tok" {
+		t.Fatalf("expected trimmed env token, got %q", tok)
+	}
+}

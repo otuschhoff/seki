@@ -3,6 +3,18 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.2] - 2026-12-19
+
+### Added
+- **Offline inspection mode in `sekictl` (`cmd/sekictl`):**
+  - Added global `--offline`, `-c`/`--config`, and `--bridge-config` flags with a shared `stateReader` interface so `terminals list|show`, `orders`, `record status|list|show`, `audit status|list|show|changes|bookings`, and `db config|health` work directly from disk/SQL when `sekid` is stopped.
+  - Added automatic offline fallback (with stderr notice) when `--config` or `--bridge-config` is supplied and the `sekid` IPC socket is unreachable.
+- **Optional InfluxDB v2 Line Protocol telemetry (`influx/`, `config`, `seki`, `deploy/systemd/sekid.service`):**
+  - Added pure-Go `influx.Sender` pushing periodic `_terminal` and `_daemon` measurements to `<url>/api/v2/write` (with `SEKI_INFLUX_TOKEN` env override, `InsecureSkipVerify` warning, and cloned `http.DefaultTransport`), disabled by default unless `influx.url` is configured.
+
+### Removed
+- **Built-in HTTP observability listener (`observability/`):** Removed the `:9100` HTTP `/healthz` and `/metrics` listener so `sekid` exposes only UDP `:30464` and its local IPC socket/pipe (plus optional legacy TCP `:3001`).
+
 ## [0.5.1] - 2026-12-19
 
 ### Fixed

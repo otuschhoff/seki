@@ -36,7 +36,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sekid
 
-# Hardening (all bound ports are >1024: UDP 30464, TCP 3001, TCP 9100)
+# Hardening (all bound ports are >1024: UDP 30464, optional TCP 3001)
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -18,7 +18,6 @@ func TestRunDaemonWithControlIPC(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.UDPListen = "127.0.0.1:0"
 	cfg.HelperListen = "127.0.0.1:0"
-	cfg.MetricsAddr = ""
 	cfg.AppPush.Enabled = false
 	cfg.DataDir = tmp
 	cfg.StagingDir = tmp
