@@ -2,8 +2,10 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -12,6 +14,18 @@ import (
 )
 
 const maxConfigReqBytes = 64 * 1024
+
+func parseLimitParam(q url.Values) (int, error) {
+	raw := strings.TrimSpace(q.Get("limit"))
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid limit %q (want non-negative integer)", raw)
+	}
+	return n, nil
+}
 
 func (s *Server) getRecorder() *recorder.Recorder {
 	if rp, ok := s.daemon.(RecorderProvider); ok {
@@ -83,7 +97,11 @@ func (s *Server) handleRecordingEntries(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	limit, err := parseLimitParam(q)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	entries, err := rec.ReadEntries(strings.TrimSpace(q.Get("file")), limit, strings.TrimSpace(q.Get("dir")))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -154,7 +172,11 @@ func (s *Server) handleAuditConfigEntries(w http.ResponseWriter, r *http.Request
 		return
 	}
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	limit, err := parseLimitParam(q)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	entries, err := tr.ReadConfigEntries(
 		strings.TrimSpace(q.Get("file")),
 		limit,
@@ -176,7 +198,11 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	limit, err := parseLimitParam(q)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	entries, err := tr.ReadTerminalEntries(
 		strings.TrimSpace(q.Get("file")),
 		limit,

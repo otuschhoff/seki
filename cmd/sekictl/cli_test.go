@@ -237,3 +237,13 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		t.Fatalf("audit disable: %v", err)
 	}
 }
+
+func TestParseByteSizeOverflow(t *testing.T) {
+	t.Parallel()
+	if got, err := parseByteSize("256MB"); err != nil || got != 256<<20 {
+		t.Fatalf("parseByteSize(256MB) = %d, %v", got, err)
+	}
+	if _, err := parseByteSize("10000000000000000GB"); err == nil {
+		t.Fatal("expected overflow error for huge GB value")
+	}
+}

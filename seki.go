@@ -380,16 +380,21 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.mu.Unlock()
 
 	if !started {
+		var errs []error
 		if d.pushClient != nil {
 			d.pushClient.Stop()
 		}
 		if d.rec != nil {
-			_ = d.rec.Close()
+			if err := d.rec.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("recorder close: %w", err))
+			}
 		}
 		if d.auditTrail != nil {
-			_ = d.auditTrail.Close()
+			if err := d.auditTrail.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("audit trail close: %w", err))
+			}
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 
 	var errs []error

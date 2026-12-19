@@ -106,7 +106,16 @@ func (dw *dailyWriter) close() error {
 	return nil
 }
 
-func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, error) {
+func (dw *dailyWriter) activeFileName() string {
+	dw.mu.Lock()
+	defer dw.mu.Unlock()
+	if dw.file == nil || dw.day == "" {
+		return ""
+	}
+	return dw.prefix + dw.day + fileSuffix
+}
+
+func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (name string, rotated bool, err error) {
 	dw.mu.Lock()
 	defer dw.mu.Unlock()
 	day := ts.UTC().Format(dayLayout)
@@ -116,23 +125,24 @@ func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, err
 			dw.file = nil
 		}
 		if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
-			return "", err
+			return "", false, err
 		}
-		name := dw.prefix + day + fileSuffix
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+		fname := dw.prefix + day + fileSuffix
+		f, err := os.OpenFile(filepath.Join(dir, fname), os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		dw.file = f
 		dw.day = day
+		rotated = true
 	}
 	if _, err := dw.file.Write(line); err != nil {
 		_ = dw.file.Close()
 		dw.file = nil
 		dw.day = ""
-		return "", err
+		return "", rotated, err
 	}
-	return dw.prefix + day + fileSuffix, nil
+	return dw.prefix + day + fileSuffix, rotated, nil
 }
 
 // Trail manages the persistent config-change and terminal-event audit streams.
@@ -214,14 +224,14 @@ func (t *Trail) SetTerminalEnabled(on bool) error {
 }
 
 // SetMaxBytes updates the combined audit storage cap (0 = unlimited) and immediately
-// enforces retention if needed.
+// enforces retention if needed without unlinking currently open daily files.
 func (t *Trail) SetMaxBytes(maxBytes int64) error {
 	if maxBytes < 0 {
 		return errors.New("max_bytes must be >= 0")
 	}
 	t.retMu.Lock()
 	t.maxBytes = maxBytes
-	t.enforceRetentionLocked("", "")
+	t.enforceRetentionLocked(t.cfgWriter.activeFileName(), t.termWriter.activeFileName())
 	t.retMu.Unlock()
 	t.logger.Info("audit trail max storage updated", "max_bytes", maxBytes)
 	return nil
@@ -257,13 +267,15 @@ func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackSt
 		return
 	}
 	raw = append(raw, '\n')
-	activeFile, err := t.cfgWriter.write(t.dir, ev.Timestamp, raw)
+	activeFile, rotated, err := t.cfgWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing config audit entry", "err", err)
 		return
 	}
 	t.configCount.Add(1)
-	t.maybeEnforceRetention(activeFile, "")
+	if rotated {
+		t.maybeEnforceRetention(activeFile, t.termWriter.activeFileName())
+	}
 }
 
 // RecordTerminalEvent parses and persists an inbound terminal-originated swipe/event
@@ -294,13 +306,15 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 		return
 	}
 	raw = append(raw, '\n')
-	activeFile, err := t.termWriter.write(t.dir, ev.Timestamp, raw)
+	activeFile, rotated, err := t.termWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing terminal audit entry", "err", err)
 		return
 	}
 	t.terminalCount.Add(1)
-	t.maybeEnforceRetention("", activeFile)
+	if rotated {
+		t.maybeEnforceRetention(t.cfgWriter.activeFileName(), activeFile)
+	}
 }
 
 // Status returns live toggle state, file counts, and storage utilization.
@@ -385,64 +399,25 @@ func (t *Trail) ReadConfigEntries(fileName string, limit int, terminal, badge, c
 	if err != nil {
 		return nil, err
 	}
-	limit = clampLimit(limit)
 	terminal = strings.ToLower(strings.TrimSpace(terminal))
 	badge = strings.TrimLeft(strings.TrimSpace(badge), "0")
 	changeType = strings.ToLower(strings.TrimSpace(changeType))
 
-	var out []ConfigEntry
-	for _, path := range targets {
-		f, err := os.Open(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, err
+	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e ConfigEntry) bool {
+		if terminal != "" &&
+			!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
+			!strings.Contains(strings.ToLower(e.TerminalName), terminal) &&
+			!strings.EqualFold(e.Address, terminal) {
+			return false
 		}
-		var fileEntries []ConfigEntry
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			var e ConfigEntry
-			if err := json.Unmarshal([]byte(line), &e); err != nil {
-				continue
-			}
-			if terminal != "" &&
-				!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
-				!strings.Contains(strings.ToLower(e.TerminalName), terminal) &&
-				!strings.EqualFold(e.Address, terminal) {
-				continue
-			}
-			if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
-				continue
-			}
-			if changeType != "" && !strings.EqualFold(e.ChangeType, changeType) {
-				continue
-			}
-			fileEntries = append(fileEntries, e)
+		if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
+			return false
 		}
-		_ = f.Close()
-		if fileName != "" {
-			if len(fileEntries) > limit {
-				fileEntries = fileEntries[len(fileEntries)-limit:]
-			}
-			return fileEntries, nil
+		if changeType != "" && !strings.EqualFold(e.ChangeType, changeType) {
+			return false
 		}
-		for i := len(fileEntries) - 1; i >= 0 && len(out) < limit; i-- {
-			out = append(out, fileEntries[i])
-		}
-		if len(out) >= limit {
-			break
-		}
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
+		return true
+	})
 }
 
 // ReadTerminalEntries reads up to limit terminal-originated swipe/event audit entries matching filters.
@@ -451,12 +426,29 @@ func (t *Trail) ReadTerminalEntries(fileName string, limit int, terminal, badge,
 	if err != nil {
 		return nil, err
 	}
-	limit = clampLimit(limit)
 	terminal = strings.ToLower(strings.TrimSpace(terminal))
 	badge = strings.TrimLeft(strings.TrimSpace(badge), "0")
 	eventType = strings.ToLower(strings.TrimSpace(eventType))
 
-	var out []TerminalEntry
+	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e TerminalEntry) bool {
+		if terminal != "" &&
+			!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
+			!strings.Contains(strings.ToLower(e.TerminalIP), terminal) &&
+			!strings.EqualFold(e.Address, terminal) {
+			return false
+		}
+		if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
+			return false
+		}
+		if eventType != "" && !strings.EqualFold(e.EventType, eventType) {
+			return false
+		}
+		return true
+	})
+}
+
+func readAuditEntries[T any](targets []string, singleFile bool, limit int, match func(T) bool) ([]T, error) {
+	var out []T
 	for _, path := range targets {
 		f, err := os.Open(path)
 		if err != nil {
@@ -465,7 +457,7 @@ func (t *Trail) ReadTerminalEntries(fileName string, limit int, terminal, badge,
 			}
 			return nil, err
 		}
-		var fileEntries []TerminalEntry
+		var fileEntries []T
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
 		for sc.Scan() {
@@ -473,26 +465,21 @@ func (t *Trail) ReadTerminalEntries(fileName string, limit int, terminal, badge,
 			if line == "" {
 				continue
 			}
-			var e TerminalEntry
+			var e T
 			if err := json.Unmarshal([]byte(line), &e); err != nil {
 				continue
 			}
-			if terminal != "" &&
-				!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
-				!strings.Contains(strings.ToLower(e.TerminalIP), terminal) &&
-				!strings.EqualFold(e.Address, terminal) {
-				continue
-			}
-			if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
-				continue
-			}
-			if eventType != "" && !strings.EqualFold(e.EventType, eventType) {
+			if !match(e) {
 				continue
 			}
 			fileEntries = append(fileEntries, e)
 		}
+		scanErr := sc.Err()
 		_ = f.Close()
-		if fileName != "" {
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan audit file %q: %w", filepath.Base(path), scanErr)
+		}
+		if singleFile {
 			if len(fileEntries) > limit {
 				fileEntries = fileEntries[len(fileEntries)-limit:]
 			}

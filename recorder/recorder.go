@@ -204,6 +204,7 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 			r.logger.Warn("raw I/O recorder rotate failed", "err", err)
 			return
 		}
+		r.enforceRetentionLocked()
 	}
 	n, err := r.curFile.Write(line)
 	if err != nil {
@@ -216,7 +217,6 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 	}
 	r.curSize += int64(n)
 	r.entriesTotal.Add(1)
-	r.enforceRetentionLocked()
 }
 
 // Close flushes and closes the active segment file.
@@ -344,7 +344,11 @@ func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]
 			}
 			fileEntries = append(fileEntries, e)
 		}
+		scanErr := sc.Err()
 		_ = f.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan recording %q: %w", filepath.Base(path), scanErr)
+		}
 		if fileName != "" {
 			if len(fileEntries) > limit {
 				fileEntries = fileEntries[len(fileEntries)-limit:]

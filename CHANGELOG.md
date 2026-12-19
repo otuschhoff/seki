@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.1] - 2026-12-19
+
+### Fixed
+- **Recorder & audit hot-path performance, safety & error handling (`recorder`, `audit`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+  - Moved retention scans in `recorder.Recorder` and `audit.Trail` from every packet/write to rotation boundaries and `SetMaxBytes` (eliminating O(N) directory scans on the hot path).
+  - Protected actively open daily audit files from unlinking during `audit.Trail.SetMaxBytes`, checked `bufio.Scanner.Err()` in recording and audit readers, and extracted generic `readAuditEntries[T]` to deduplicate config/terminal audit reads.
+  - Wrapped `TermProto.Engine` `RawIOHook` and `ConfigAuditHook` calls in `recover()` helpers (`invokeRawIOHook`/`invokeConfigAuditHook`) and deduplicated 4-byte TermProto header parsing.
+  - Validated `?limit=` query parameters on IPC entry endpoints, added `int64` overflow protection in `parseByteSize`, and propagated `rec.Close()`/`auditTrail.Close()` errors in `Daemon.Stop`.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added
