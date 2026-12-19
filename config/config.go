@@ -272,14 +272,14 @@ func (t TerminalConfig) TerminalID() string {
 	return fmt.Sprintf("%02d%02d", t.GID, t.DID)
 }
 
-// Load reads and validates a JSON configuration file.
+// Load reads and validates a JSON or YAML configuration file.
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
 	}
 	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if err := UnmarshalConfig(path, raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	cfg.applyDefaults()

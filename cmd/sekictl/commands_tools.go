@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,19 +17,44 @@ import (
 	"github.com/otuschhoff/seki/sim"
 )
 
+func marshalConfigOutput(v any, format, outPath string) ([]byte, error) {
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "" {
+		if config.IsYAMLPath(outPath) {
+			f = "yaml"
+		} else {
+			f = "json"
+		}
+	}
+	switch f {
+	case "yaml", "yml":
+		return config.MarshalYAML(v)
+	case "json":
+		raw, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return append(raw, '\n'), nil
+	default:
+		return nil, fmt.Errorf("unsupported config format %q (want json or yaml)", format)
+	}
+}
+
 func newInitConfigCmd() *cobra.Command {
-	var outPath string
+	var (
+		outPath string
+		format  string
+	)
 	cmd := &cobra.Command{
 		Use:     "init-config",
-		Short:   "Write default STREAM01 JSON config to stdout or --out",
+		Short:   "Write default STREAM01 config (JSON or YAML) to stdout or --out",
 		GroupID: groupConfig,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, err := json.MarshalIndent(config.DefaultConfig(), "", "  ")
+			raw, err := marshalConfigOutput(config.DefaultConfig(), format, outPath)
 			if err != nil {
 				return err
 			}
-			raw = append(raw, '\n')
 			if outPath == "" {
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
@@ -36,14 +62,15 @@ func newInitConfigCmd() *cobra.Command {
 			return fsutil.AtomicWriteFile(outPath, raw, fsutil.FilePerm)
 		},
 	}
-	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Write config to file (default stdout)")
+	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Write config to file (default stdout; .yaml/.yml selects YAML automatically)")
+	cmd.Flags().StringVar(&format, "format", "", "Output format: json or yaml (default: inferred from --out or json)")
 	return cmd
 }
 
 func newValidateConfigCmd(opts *rootOpts) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "validate-config",
-		Short:   "Validate a seki JSON configuration file",
+		Short:   "Validate a seki JSON or YAML configuration file",
 		GroupID: groupConfig,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -67,10 +94,12 @@ func newImportINICmd() *cobra.Command {
 		iniPath string
 		client  string
 		stream  string
+		format  string
+		outPath string
 	)
 	cmd := &cobra.Command{
 		Use:     "import-ini",
-		Short:   "Convert a stream*.ini stream file into JSON config (strips passwords)",
+		Short:   "Convert a stream*.ini stream file into JSON or YAML config (strips passwords)",
 		GroupID: groupConfig,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -78,17 +107,22 @@ func newImportINICmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			raw, err := json.MarshalIndent(cfg, "", "  ")
+			raw, err := marshalConfigOutput(cfg, format, outPath)
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(raw))
-			return err
+			if outPath == "" {
+				_, err = cmd.OutOrStdout().Write(raw)
+				return err
+			}
+			return fsutil.AtomicWriteFile(outPath, raw, fsutil.FilePerm)
 		},
 	}
 	cmd.Flags().StringVar(&iniPath, "ini", "", "Path to legacy stream*.ini file")
 	cmd.Flags().StringVar(&client, "client", "EXAMPLE", "Client name")
 	cmd.Flags().StringVar(&stream, "stream", "STREAM01", "Stream name")
+	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Write converted config to file (default stdout; .yaml/.yml selects YAML automatically)")
+	cmd.Flags().StringVar(&format, "format", "", "Output format: json or yaml (default: inferred from --out or json)")
 	_ = cmd.MarkFlagRequired("ini")
 	return cmd
 }

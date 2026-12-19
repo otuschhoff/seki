@@ -344,4 +344,14 @@ func TestSekictlOfflineInspection(t *testing.T) {
 	if err != nil || !strings.Contains(out, "TimeAccess") || strings.Contains(out, "secret") {
 		t.Fatalf("offline db config: err=%v out=%s", err, out)
 	}
+
+	// 6. YAML init-config + validate-config round-trip.
+	yamlPath := filepath.Join(tmp, "seki.yaml")
+	if _, _, err = execCLI(t, "init-config", "--out", yamlPath); err != nil {
+		t.Fatalf("init-config yaml: %v", err)
+	}
+	out, _, err = execCLI(t, "validate-config", "--config", yamlPath)
+	if err != nil || !strings.Contains(out, "OK:") {
+		t.Fatalf("validate-config yaml: err=%v out=%s", err, out)
+	}
 }

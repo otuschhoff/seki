@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.5"
+var version = "0.5.6"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -40,9 +40,9 @@ type daemonFlags struct {
 func main() {
 	var f daemonFlags
 	fs := flag.NewFlagSet("sekid", flag.ExitOnError)
-	fs.StringVar(&f.cfgPath, "config", "seki.json", "Path to seki JSON configuration file")
-	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON configuration file (shorthand)")
-	fs.StringVar(&f.TimeAccessCfgPath, "TimeAccess-config", "", "Optional path to TimeAccess-seki.json for integrated TimeAccess SQL bridge & DB health/buffering")
+	fs.StringVar(&f.cfgPath, "config", "seki.json", "Path to seki JSON or YAML configuration file")
+	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON or YAML configuration file (shorthand)")
+	fs.StringVar(&f.TimeAccessCfgPath, "TimeAccess-config", "", "Optional path to TimeAccess JSON/YAML config for integrated TimeAccess SQL bridge & DB health/buffering")
 	fs.StringVar(&f.controlSocket, "control-socket", "", "Local management IPC path (Unix socket or Windows named pipe)")
 	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
 	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")

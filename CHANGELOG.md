@@ -3,6 +3,14 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.6] - 2026-12-19
+
+### Added
+- **YAML 1.2 configuration support with strict quoting validation (`config`, `adapters/timeaccess`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `gopkg.in/yaml.v3` and `config.UnmarshalConfig` / `config.MarshalYAML` so `seki.json` / `seki.yaml` / `seki.yml` and `TimeAccess.json` / `bridge.yaml` / `TimeAccess.yml` are all supported transparently (including `#` comments).
+  - Enforced AST-level quoting checks on YAML load rejecting unquoted scalars for notorious fields (`program_number`, `nightly_backup_time`, `sync_times`, `ip`, `host_ip`, `client_name`, `stream_name`, `streams`, `encoding`, `wire_encoding`, `line_separator`, `shutdown_operating_mode`, `blacklist`), duplicate YAML keys, and unknown fields.
+  - Added `--format json|yaml` and `--out` auto-detection to `sekictl init-config` and `sekictl import-ini`, automatically double-quoting all notorious string fields in emitted YAML.
+
 ## [0.5.5] - 2026-12-19
 
 ### Fixed

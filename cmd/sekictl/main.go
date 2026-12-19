@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.5"
+var version = "0.5.6"
 
 const (
 	groupDaemon = "daemon"
@@ -75,8 +75,8 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	}
 
 	root.PersistentFlags().StringVarP(&opts.socket, "socket", "s", control.DefaultEndpoint(), "sekid control socket / Windows named pipe (env: SEKI_CONTROL_SOCKET)")
-	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.json (enables offline fallback & used by validate-config)")
-	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to TimeAccess.json (enables offline db config/health inspection)")
+	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.json / seki.yaml (enables offline fallback & used by validate-config)")
+	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to TimeAccess.json / bridge.yaml (enables offline db config/health inspection)")
 	root.PersistentFlags().BoolVar(&opts.offlineMode, "offline", false, "Inspect local files/config/DB directly without contacting sekid")
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
