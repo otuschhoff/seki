@@ -27,6 +27,11 @@ const (
 	ipcIdleTimeout       = 60 * time.Second
 )
 
+type probeFlight struct {
+	done    chan struct{}
+	results []TerminalProbeResult
+}
+
 // Server exposes the sekid local management HTTP+JSON API over a Unix socket
 // or Windows Named Pipe.
 type Server struct {
@@ -37,6 +42,9 @@ type Server struct {
 	db        DBProvider
 	events    *EventHub
 	logger    *slog.Logger
+
+	probeMu      sync.Mutex
+	probeFlights map[string]*probeFlight
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -54,14 +62,15 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 		logger = slog.Default()
 	}
 	return &Server{
-		endpoint:  endpoint,
-		version:   version,
-		startedAt: time.Now().UTC(),
-		daemon:    daemon,
-		db:        db,
-		events:    NewEventHub(defaultEventHistoryCap),
-		logger:    logger.With("component", "control-ipc"),
-		stopCh:    make(chan struct{}),
+		endpoint:     endpoint,
+		version:      version,
+		startedAt:    time.Now().UTC(),
+		daemon:       daemon,
+		db:           db,
+		events:       NewEventHub(defaultEventHistoryCap),
+		logger:       logger.With("component", "control-ipc"),
+		probeFlights: make(map[string]*probeFlight),
+		stopCh:       make(chan struct{}),
 	}
 }
 
@@ -229,6 +238,9 @@ func TerminalInfoFromConfig(tc config.TerminalConfig, h *TermProto.TerminalHealt
 	if h != nil {
 		ti.Configured = h.Configured
 		ti.Online = h.Online
+		if h.ObservedProgram != "" {
+			ti.ProgramNumber = h.ObservedProgram
+		}
 		ti.LastSeen = h.LastSeen
 		ti.LastRecvSeq = h.LastRecvSeq
 		ti.LastSentSeq = h.LastSentSeq
@@ -291,16 +303,14 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
 }
 
-const terminalProbeTimeout = 5 * time.Second
+const (
+	terminalProbeTimeout = 5 * time.Second
+	maxProbeConcurrency  = 32
+)
 
 func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	want := strings.TrimSpace(r.URL.Query().Get("id"))
 	cfg := s.daemon.Config()
-	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
-	for _, h := range s.daemon.Health() {
-		healthByTID[h.TerminalID] = h
-	}
-	prober, canProbe := s.daemon.(TerminalProber)
 
 	var targets []config.TerminalConfig
 	for _, tc := range cfg.Terminals {
@@ -314,11 +324,60 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Coalesce concurrent probe waves for the same query key so overlapping
+	// CLI / monitoring checks do not contend on per-terminal UDP send queues.
+	key := strings.ToLower(want)
+	s.probeMu.Lock()
+	if existing, ok := s.probeFlights[key]; ok {
+		s.probeMu.Unlock()
+		select {
+		case <-existing.done:
+			cp := append([]TerminalProbeResult(nil), existing.results...)
+			writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
+		case <-r.Context().Done():
+			writeJSON(w, http.StatusRequestTimeout, map[string]string{"error": r.Context().Err().Error()})
+		}
+		return
+	}
+	flight := &probeFlight{done: make(chan struct{})}
+	s.probeFlights[key] = flight
+	s.probeMu.Unlock()
+
+	// Detach from the first caller's cancel so a disconnected leader does not
+	// abort a shared probe wave for other coalesced waiters; bound by timeout.
+	waveCtx, waveCancel := context.WithTimeout(context.WithoutCancel(r.Context()), terminalProbeTimeout)
+	defer func() {
+		waveCancel()
+		s.probeMu.Lock()
+		delete(s.probeFlights, key)
+		s.probeMu.Unlock()
+		close(flight.done)
+	}()
+
+	results := s.executeProbeWave(waveCtx, cfg, targets)
+	flight.results = results
+
+	cp := append([]TerminalProbeResult(nil), results...)
+	writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
+}
+
+func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, targets []config.TerminalConfig) []TerminalProbeResult {
+	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
+	for _, h := range s.daemon.Health() {
+		healthByTID[h.TerminalID] = h
+	}
+	prober, canProbe := s.daemon.(TerminalProber)
+
 	results := make([]TerminalProbeResult, len(targets))
+	sem := make(chan struct{}, maxProbeConcurrency)
 	var wg sync.WaitGroup
 	for i, tc := range targets {
 		i, tc := i, tc
 		h := healthByTID[tc.TerminalID()]
+		prog := tc.ProgramNumber
+		if h.ObservedProgram != "" {
+			prog = h.ObservedProgram
+		}
 		res := TerminalProbeResult{
 			TerminalID:    tc.TerminalID(),
 			Address:       tc.TermProtoAddress(),
@@ -327,7 +386,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 			Disabled:      tc.Disabled,
 			ReadOnly:      cfg.ReadOnly,
 			Online:        h.Online,
-			ProgramNumber: tc.ProgramNumber,
+			ProgramNumber: prog,
 			LastSeen:      h.LastSeen,
 		}
 		if tc.Disabled {
@@ -342,10 +401,30 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 			results[i] = res
 			continue
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			res.Error = ctx.Err().Error()
+			results[i] = res
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pCtx, cancel := context.WithTimeout(r.Context(), terminalProbeTimeout)
+			defer func() { <-sem }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					s.logger.Error("panic recovered during terminal probe",
+						"terminal", tc.Name,
+						"addr", tc.TermProtoAddress(),
+						"panic", rec,
+						"stack", string(debug.Stack()),
+					)
+					res.Error = fmt.Sprintf("internal probe panic: %v", rec)
+					results[i] = res
+				}
+			}()
+			pCtx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
 			defer cancel()
 			start := time.Now()
 			ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
@@ -362,7 +441,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
-	writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: results})
+	return results
 }
 
 func (s *Server) handleDBConfig(w http.ResponseWriter, _ *http.Request) {

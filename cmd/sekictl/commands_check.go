@@ -14,6 +14,14 @@ import (
 	"github.com/otuschhoff/seki/influx"
 )
 
+const (
+	checkStatusOK        = "OK"
+	checkStatusFail      = "FAIL"
+	checkStatusSkip      = "SKIP"
+	checkStatusDisabled  = "DISABLED"
+	checkStatusPassiveOK = "PASSIVE-OK"
+)
+
 func newCheckCmd(opts *rootOpts) *cobra.Command {
 	preflightCmd := newCheckPreflightCmd(opts)
 	parent := &cobra.Command{
@@ -53,15 +61,15 @@ func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
 			rows := make([]tblx.Row, 0, len(results))
 			failed := 0
 			for _, r := range results {
-				status := "OK"
+				status := checkStatusOK
 				switch {
 				case r.Disabled:
-					status = "DISABLED"
+					status = checkStatusDisabled
 				case !r.Reachable:
-					status = "FAIL"
+					status = checkStatusFail
 					failed++
 				case r.ReadOnly:
-					status = "PASSIVE-OK"
+					status = checkStatusPassiveOK
 				}
 				ackStr := ""
 				if r.AckStatus != 0 {
@@ -137,9 +145,9 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 			rows := make([]tblx.Row, 0, len(checks))
 			failed := 0
 			for _, tc := range checks {
-				status := "OK"
+				status := checkStatusOK
 				if !tc.OK {
-					status = "FAIL"
+					status = checkStatusFail
 					failed++
 				}
 				rows = append(rows, tblx.Row{
@@ -195,9 +203,9 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 				return errors.New("influxdb is not configured in " + cfgPath)
 			}
 			res, checkErr := influx.CheckHealth(cmd.Context(), cfg.InfluxDB)
-			status := "OK"
+			status := checkStatusOK
 			if checkErr != nil {
-				status = "FAIL"
+				status = checkStatusFail
 			}
 			model := tblx.Table{
 				Title:   "InfluxDB v2 Verification",
@@ -237,7 +245,7 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 			var rows []tblx.Row
 			failed := 0
 			addRow := func(component, status, detail string) {
-				if status == "FAIL" {
+				if status == checkStatusFail {
 					failed++
 				}
 				rows = append(rows, tblx.Row{component, status, detail})
@@ -246,37 +254,37 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 			// 1. seki config validation.
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
-				addRow("config", "FAIL", err.Error())
+				addRow("config", checkStatusFail, err.Error())
 			} else {
-				addRow("config", "OK", fmt.Sprintf("%s/%s (%d terminal(s)) from %s", cfg.ClientName, cfg.StreamName, len(cfg.Terminals), cfgPath))
+				addRow("config", checkStatusOK, fmt.Sprintf("%s/%s (%d terminal(s)) from %s", cfg.ClientName, cfg.StreamName, len(cfg.Terminals), cfgPath))
 			}
 
 			// 2. InfluxDB v2 check (when enabled).
 			if err == nil && cfg.InfluxDB.Enabled {
 				res, ierr := influx.CheckHealth(cmd.Context(), cfg.InfluxDB)
 				if ierr != nil {
-					addRow("influx", "FAIL", ierr.Error())
+					addRow("influx", checkStatusFail, ierr.Error())
 				} else {
-					addRow("influx", "OK", fmt.Sprintf("%s org=%s bucket=%s (%.1f ms)", res.URL, res.Org, res.Bucket, res.LatencyMS))
+					addRow("influx", checkStatusOK, fmt.Sprintf("%s org=%s bucket=%s (%.1f ms)", res.URL, res.Org, res.Bucket, res.LatencyMS))
 				}
 			} else {
-				addRow("influx", "SKIP", "disabled")
+				addRow("influx", checkStatusSkip, "disabled")
 			}
 
 			// 3. TimeAccess SQL connectivity & schema check (when --bridge-config supplied).
 			if accPath := strings.TrimSpace(opts.TimeAccessConfigPath); accPath != "" {
 				accCfg, aerr := TimeAccess.LoadConfig(accPath)
 				if aerr != nil {
-					addRow("db", "FAIL", aerr.Error())
+					addRow("db", checkStatusFail, aerr.Error())
 				} else {
 					store, serr := TimeAccess.OpenMSSQLStore(cmd.Context(), accCfg.SQLDSN)
 					if serr != nil {
-						addRow("db", "FAIL", serr.Error())
+						addRow("db", checkStatusFail, serr.Error())
 					} else {
 						checks, verr := store.VerifySchema(cmd.Context())
 						_ = store.Close()
 						if verr != nil {
-							addRow("db", "FAIL", verr.Error())
+							addRow("db", checkStatusFail, verr.Error())
 						} else {
 							bad := 0
 							for _, c := range checks {
@@ -285,27 +293,27 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 								}
 							}
 							if bad > 0 {
-								addRow("db", "FAIL", fmt.Sprintf("%d/%d table/permission check(s) failed", bad, len(checks)))
+								addRow("db", checkStatusFail, fmt.Sprintf("%d/%d table/permission check(s) failed", bad, len(checks)))
 							} else {
-								addRow("db", "OK", fmt.Sprintf("all %d TimeAccess tables & permissions verified", len(checks)))
+								addRow("db", checkStatusOK, fmt.Sprintf("all %d TimeAccess tables & permissions verified", len(checks)))
 							}
 						}
 					}
 				}
 			} else {
-				addRow("db", "SKIP", "no --bridge-config specified")
+				addRow("db", checkStatusSkip, "no --bridge-config specified")
 			}
 
 			// 4. Live sekid IPC & terminal reachability (skipped if --offline).
 			if opts.offlineMode {
-				addRow("terminals", "SKIP", "--offline mode")
+				addRow("terminals", checkStatusSkip, "--offline mode")
 			} else {
 				cl := opts.client()
 				defer cl.Close()
 				start := time.Now()
 				results, perr := cl.ProbeTerminals(cmd.Context(), "")
 				if perr != nil {
-					addRow("terminals", "SKIP", fmt.Sprintf("sekid unreachable (%v)", perr))
+					addRow("terminals", checkStatusSkip, fmt.Sprintf("sekid unreachable (%v)", perr))
 				} else {
 					okCount, enabledCount := 0, 0
 					for _, r := range results {
@@ -318,9 +326,9 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 						}
 					}
 					if okCount < enabledCount {
-						addRow("terminals", "FAIL", fmt.Sprintf("%d/%d enabled terminal(s) reachable (%.0f ms)", okCount, enabledCount, float64(time.Since(start).Milliseconds())))
+						addRow("terminals", checkStatusFail, fmt.Sprintf("%d/%d enabled terminal(s) reachable (%d ms)", okCount, enabledCount, time.Since(start).Milliseconds()))
 					} else {
-						addRow("terminals", "OK", fmt.Sprintf("%d/%d enabled terminal(s) reachable (%.0f ms)", okCount, enabledCount, float64(time.Since(start).Milliseconds())))
+						addRow("terminals", checkStatusOK, fmt.Sprintf("%d/%d enabled terminal(s) reachable (%d ms)", okCount, enabledCount, time.Since(start).Milliseconds()))
 					}
 				}
 			}

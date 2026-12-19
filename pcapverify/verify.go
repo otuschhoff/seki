@@ -16,24 +16,25 @@ import (
 )
 
 const (
-	pcapMagicLE        = 0xa1b2c3d4
-	pcapMagicLENano    = 0xa1b23c4d
-	pcapMagicBE        = 0xd4c3b2a1
-	pcapMagicBENano    = 0x4d3cb2a1
-	pcapngSHBMagic     = 0x0a0d0d0a
-	pcapngEPBType      = 0x00000006
-	pcapGlobalHdrLen   = 24
-	pcapPacketHdrLen   = 16
-	pcapngMinBlockLen  = 12
-	pcapngEPBHdrLen    = 28 // 8B block hdr + 4B iface + 8B ts + 4B caplen + 4B origlen
-	pcapngEPBMinLen    = pcapngEPBHdrLen + 4
-	ethHdrLen          = 14
-	ethVLANHdrLen      = 18
-	ipv4MinHdrLen      = 20
-	udpHdrLen          = 8
-	etherTypeIPv4      = 0x0800
-	etherTypeVLAN8021Q = 0x8100
-	ipProtoUDP         = 17
+	pcapMagicLE         = 0xa1b2c3d4
+	pcapMagicLENano     = 0xa1b23c4d
+	pcapMagicBE         = 0xd4c3b2a1
+	pcapMagicBENano     = 0x4d3cb2a1
+	pcapngSHBMagic      = 0x0a0d0d0a
+	pcapngEPBType       = 0x00000006
+	pcapGlobalHdrLen    = 24
+	pcapPacketHdrLen    = 16
+	pcapngMinBlockLen   = 12
+	pcapngEPBHdrLen     = 28 // 8B block hdr + 4B iface + 8B ts + 4B caplen + 4B origlen
+	pcapngEPBMinLen     = pcapngEPBHdrLen + 4
+	ethHdrLen           = 14
+	ethVLANHdrLen       = 18
+	ipv4MinHdrLen       = 20
+	udpHdrLen           = 8
+	etherTypeIPv4       = 0x0800
+	etherTypeVLAN8021Q  = 0x8100
+	ipProtoUDP          = 17
+	maxCaptureFileBytes = 512 << 20 // 512 MiB safety cap to prevent OOM on huge captures
 )
 
 // Report summarizes verification of all UDP packets matching targetPort in a capture.
@@ -59,11 +60,26 @@ type DecodedFrame struct {
 	Error      string            `json:"error,omitempty"`
 }
 
-// DecodeFile extracts and decodes up to limit UDP TermProto frames (0 = all) from path.
-func DecodeFile(path string, targetPort uint16, limit int) ([]DecodedFrame, error) {
+func readCaptureFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat capture %q: %w", path, err)
+	}
+	if info.Size() > maxCaptureFileBytes {
+		return nil, fmt.Errorf("capture %q size %d bytes exceeds limit %d bytes", path, info.Size(), maxCaptureFileBytes)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read capture %q: %w", path, err)
+	}
+	return raw, nil
+}
+
+// DecodeFile extracts and decodes up to limit UDP TermProto frames (0 = all) from path.
+func DecodeFile(path string, targetPort uint16, limit int) ([]DecodedFrame, error) {
+	raw, err := readCaptureFile(path)
+	if err != nil {
+		return nil, err
 	}
 	return DecodeBytes(raw, targetPort, limit)
 }
@@ -124,9 +140,9 @@ func readCaptureFrames(raw []byte) ([][]byte, error) {
 // VerifyFile reads a .pcap or .pcapng file and validates every UDP packet whose
 // source or destination port equals targetPort (e.g. 30464).
 func VerifyFile(path string, targetPort uint16) (Report, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readCaptureFile(path)
 	if err != nil {
-		return Report{}, fmt.Errorf("read capture %q: %w", path, err)
+		return Report{}, err
 	}
 	return VerifyBytes(raw, targetPort)
 }

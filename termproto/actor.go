@@ -38,18 +38,19 @@ type BookingEvent struct {
 
 // TerminalHealth is a thread-safe snapshot of one terminal's runtime state.
 type TerminalHealth struct {
-	Name          string    `json:"name"`
-	TerminalID    string    `json:"terminal_id"`
-	IP            string    `json:"ip"`
-	Configured    bool      `json:"configured"`
-	Online        bool      `json:"online"`
-	LastSeen      time.Time `json:"last_seen"`
-	LastRecvSeq   uint16    `json:"last_recv_seq"`
-	LastSentSeq   uint16    `json:"last_sent_seq"`
-	PacketsIn     uint64    `json:"packets_in"`
-	PacketsOut    uint64    `json:"packets_out"`
-	Retransmits   uint64    `json:"retransmits"`
-	BookingsTotal uint64    `json:"bookings_total"`
+	Name            string    `json:"name"`
+	TerminalID      string    `json:"terminal_id"`
+	IP              string    `json:"ip"`
+	Configured      bool      `json:"configured"`
+	Online          bool      `json:"online"`
+	ObservedProgram string    `json:"observed_program,omitempty"`
+	LastSeen        time.Time `json:"last_seen"`
+	LastRecvSeq     uint16    `json:"last_recv_seq"`
+	LastSentSeq     uint16    `json:"last_sent_seq"`
+	PacketsIn       uint64    `json:"packets_in"`
+	PacketsOut      uint64    `json:"packets_out"`
+	Retransmits     uint64    `json:"retransmits"`
+	BookingsTotal   uint64    `json:"bookings_total"`
 }
 
 // BookingSink persists/forwards an inbound terminal booking BEFORE the engine
@@ -174,22 +175,24 @@ func (a *terminalActor) health(now time.Time) TerminalHealth {
 	lastSeen := a.lastSeen
 	lastRecvSeq := a.lastRecvSeq
 	lastSentSeq := a.lastSentSeq
+	observedProgram := a.observedProgram
 	a.mu.RUnlock()
 
 	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= a.aliveTO
 	return TerminalHealth{
-		Name:          a.cfg.Name,
-		TerminalID:    a.cfg.TerminalID(),
-		IP:            a.cfg.IP,
-		Configured:    configured,
-		Online:        online,
-		LastSeen:      lastSeen,
-		LastRecvSeq:   lastRecvSeq,
-		LastSentSeq:   lastSentSeq,
-		PacketsIn:     a.packetsIn.Load(),
-		PacketsOut:    a.packetsOut.Load(),
-		Retransmits:   a.retransmits.Load(),
-		BookingsTotal: a.bookings.Load(),
+		Name:            a.cfg.Name,
+		TerminalID:      a.cfg.TerminalID(),
+		IP:              a.cfg.IP,
+		Configured:      configured,
+		Online:          online,
+		ObservedProgram: observedProgram,
+		LastSeen:        lastSeen,
+		LastRecvSeq:     lastRecvSeq,
+		LastSentSeq:     lastSentSeq,
+		PacketsIn:       a.packetsIn.Load(),
+		PacketsOut:      a.packetsOut.Load(),
+		Retransmits:     a.retransmits.Load(),
+		BookingsTotal:   a.bookings.Load(),
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -95,6 +96,61 @@ func ResolveToken(cfg config.InfluxDBConfig) string {
 	return strings.TrimSpace(os.Getenv(EnvToken))
 }
 
+type influxConnParams struct {
+	baseURL string
+	org     string
+	bucket  string
+	token   string
+	client  *http.Client
+}
+
+func buildInfluxClient(cfg config.InfluxDBConfig, logger *slog.Logger) (influxConnParams, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	if baseURL == "" {
+		return influxConnParams{}, errors.New("influx: url is required")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return influxConnParams{}, fmt.Errorf("influx: invalid url %q (want http:// or https://)", cfg.URL)
+	}
+	org := strings.TrimSpace(cfg.Org)
+	bucket := strings.TrimSpace(cfg.Bucket)
+	if org == "" || bucket == "" {
+		return influxConnParams{}, errors.New("influx: org and bucket are required")
+	}
+	token := ResolveToken(cfg)
+	if token == "" {
+		return influxConnParams{}, fmt.Errorf("influx: api token is required (set influxdb.token or %s)", EnvToken)
+	}
+
+	timeout := cfg.Timeout.Std()
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	var tr *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		tr = dt.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	if cfg.InsecureSkipVerify {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.InsecureSkipVerify = true
+		if logger != nil {
+			logger.Warn("influxdb TLS certificate verification disabled (insecure_skip_verify=true)")
+		}
+	}
+	return influxConnParams{
+		baseURL: baseURL,
+		org:     org,
+		bucket:  bucket,
+		token:   token,
+		client:  &http.Client{Transport: tr, Timeout: timeout},
+	}, nil
+}
+
 // NewSender validates cfg and constructs an InfluxDB v2 metrics sender.
 func NewSender(
 	cfg config.InfluxDBConfig,
@@ -107,31 +163,15 @@ func NewSender(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
-	if baseURL == "" {
-		return nil, errors.New("influx: url is required when influxdb is enabled")
-	}
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("influx: invalid url %q (want http:// or https://)", cfg.URL)
-	}
-	org := strings.TrimSpace(cfg.Org)
-	bucket := strings.TrimSpace(cfg.Bucket)
-	if org == "" || bucket == "" {
-		return nil, errors.New("influx: org and bucket are required when influxdb is enabled")
-	}
-	token := ResolveToken(cfg)
-	if token == "" {
-		return nil, fmt.Errorf("influx: api token is required (set influxdb.token or %s)", EnvToken)
+	compLogger := logger.With("component", "influxdb")
+	params, err := buildInfluxClient(cfg, compLogger)
+	if err != nil {
+		return nil, err
 	}
 
 	interval := cfg.Interval.Std()
 	if interval <= 0 {
 		interval = defaultInterval
-	}
-	timeout := cfg.Timeout.Std()
-	if timeout <= 0 {
-		timeout = defaultTimeout
 	}
 	prefix := strings.TrimSpace(cfg.MeasurementPrefix)
 	if prefix == "" {
@@ -139,41 +179,23 @@ func NewSender(
 	}
 
 	q := url.Values{}
-	q.Set("org", org)
-	q.Set("bucket", bucket)
+	q.Set("org", params.org)
+	q.Set("bucket", params.bucket)
 	q.Set("precision", "ns")
-	writeURL := baseURL + "/api/v2/write?" + q.Encode()
-
-	compLogger := logger.With("component", "influxdb")
-	var tr *http.Transport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		tr = dt.Clone()
-	} else {
-		tr = &http.Transport{}
-	}
-	if cfg.InsecureSkipVerify {
-		if tr.TLSClientConfig == nil {
-			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-		}
-		tr.TLSClientConfig.InsecureSkipVerify = true
-		compLogger.Warn("influxdb TLS certificate verification disabled (insecure_skip_verify=true)")
-	}
+	writeURL := params.baseURL + "/api/v2/write?" + q.Encode()
 
 	return &Sender{
 		clientTag:  escapeTagValue(clientName),
 		streamTag:  escapeTagValue(streamName),
 		measPrefix: measEscaper.Replace(prefix),
 		writeURL:   writeURL,
-		token:      token,
+		token:      params.token,
 		interval:   interval,
 		health:     health,
 		orders:     ord,
 		push:       push,
 		logger:     compLogger,
-		http: &http.Client{
-			Transport: tr,
-			Timeout:   timeout,
-		},
+		http:       params.client,
 	}, nil
 }
 
@@ -410,85 +432,76 @@ type HealthCheckResult struct {
 }
 
 // CheckHealth validates cfg (including SEKI_INFLUX_TOKEN resolution), probes
-// GET <url>/health, and verifies token authorization against /api/v2/buckets.
+// GET <url>/health, and verifies token authorization and bucket existence via
+// GET <url>/api/v2/buckets?org=...&name=...
 func CheckHealth(ctx context.Context, cfg config.InfluxDBConfig) (HealthCheckResult, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
 	res := HealthCheckResult{
-		URL:    baseURL,
+		URL:    strings.TrimRight(strings.TrimSpace(cfg.URL), "/"),
 		Org:    strings.TrimSpace(cfg.Org),
 		Bucket: strings.TrimSpace(cfg.Bucket),
 	}
-	if baseURL == "" {
-		return res, errors.New("influx: url is required")
+	params, err := buildInfluxClient(cfg, nil)
+	if err != nil {
+		res.Error = err.Error()
+		return res, err
 	}
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return res, fmt.Errorf("influx: invalid url %q (want http:// or https://)", cfg.URL)
-	}
-	if res.Org == "" || res.Bucket == "" {
-		return res, errors.New("influx: org and bucket are required")
-	}
-	token := ResolveToken(cfg)
-	if token == "" {
-		return res, fmt.Errorf("influx: api token is required (set influxdb.token or %s)", EnvToken)
-	}
-
-	timeout := cfg.Timeout.Std()
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-	var tr *http.Transport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		tr = dt.Clone()
-	} else {
-		tr = &http.Transport{}
-	}
-	if cfg.InsecureSkipVerify {
-		if tr.TLSClientConfig == nil {
-			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-		}
-		tr.TLSClientConfig.InsecureSkipVerify = true
-	}
-	client := &http.Client{Transport: tr, Timeout: timeout}
-	defer client.CloseIdleConnections()
+	defer params.client.CloseIdleConnections()
 
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, params.baseURL+"/health", nil)
 	if err != nil {
 		return res, err
 	}
-	resp, err := client.Do(req)
+	resp, err := params.client.Do(req)
 	res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 	if err != nil {
 		res.Error = err.Error()
 		return res, fmt.Errorf("influx /health: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrBodyBytes))
+	hBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyBytes))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		res.Error = fmt.Sprintf("/health HTTP %d", resp.StatusCode)
+		res.Error = fmt.Sprintf("/health HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(hBody)))
 		return res, errors.New(res.Error)
 	}
 	res.Healthy = true
 
 	// Verify token + org/bucket visibility via /api/v2/buckets.
 	q := url.Values{}
-	q.Set("org", res.Org)
-	q.Set("name", res.Bucket)
-	bReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v2/buckets?"+q.Encode(), nil)
+	q.Set("org", params.org)
+	q.Set("name", params.bucket)
+	bReq, err := http.NewRequestWithContext(ctx, http.MethodGet, params.baseURL+"/api/v2/buckets?"+q.Encode(), nil)
 	if err != nil {
 		return res, err
 	}
-	bReq.Header.Set("Authorization", "Token "+token)
-	bResp, err := client.Do(bReq)
+	bReq.Header.Set("Authorization", "Token "+params.token)
+	bResp, err := params.client.Do(bReq)
 	if err != nil {
 		res.Error = err.Error()
 		return res, fmt.Errorf("influx /api/v2/buckets: %w", err)
 	}
-	body, _ := io.ReadAll(io.LimitReader(bResp.Body, maxErrBodyBytes))
+	const maxBucketsBodyBytes = 64 << 10
+	body, _ := io.ReadAll(io.LimitReader(bResp.Body, maxBucketsBodyBytes))
 	_ = bResp.Body.Close()
 	if bResp.StatusCode < 200 || bResp.StatusCode >= 300 {
-		res.Error = fmt.Sprintf("auth/bucket check HTTP %d: %s", bResp.StatusCode, strings.TrimSpace(string(body)))
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > maxErrBodyBytes {
+			snippet = snippet[:maxErrBodyBytes]
+		}
+		res.Error = fmt.Sprintf("auth/bucket check HTTP %d: %s", bResp.StatusCode, snippet)
+		return res, errors.New(res.Error)
+	}
+	var bucketList struct {
+		Buckets []struct {
+			Name string `json:"name"`
+		} `json:"buckets"`
+	}
+	if err := json.Unmarshal(body, &bucketList); err != nil {
+		res.Error = fmt.Sprintf("decode /api/v2/buckets response: %v", err)
+		return res, errors.New(res.Error)
+	}
+	if len(bucketList.Buckets) == 0 {
+		res.Error = fmt.Sprintf("bucket %q not found in org %q", params.bucket, params.org)
 		return res, errors.New(res.Error)
 	}
 	res.AuthOK = true

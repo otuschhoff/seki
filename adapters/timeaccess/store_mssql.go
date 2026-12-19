@@ -416,8 +416,9 @@ var requiredTimeAccessTables = []struct {
 	{"dbo.EREIGNIS", []string{"INSERT"}},
 }
 
-// VerifySchema performs a read-only check that every TimeAccess table
-// required by seki exists and that the SQL login holds the required privileges.
+// VerifySchema performs a single read-only SQL round-trip verifying that every
+// TimeAccess table required by seki exists and that the SQL login holds
+// the required privileges.
 func (s *MSSQLStore) VerifySchema(ctx context.Context) ([]TableCheck, error) {
 	if s.db == nil {
 		return nil, errors.New("TimeAccess: sql.DB is nil")
@@ -425,41 +426,65 @@ func (s *MSSQLStore) VerifySchema(ctx context.Context) ([]TableCheck, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
-	out := make([]TableCheck, 0, len(requiredTimeAccessTables))
-	for _, spec := range requiredTimeAccessTables {
-		tc := TableCheck{
+	const q = `
+SELECT
+	v.tbl,
+	v.perm,
+	CASE WHEN OBJECT_ID(v.tbl, 'U') IS NOT NULL THEN 1 ELSE 0 END AS tbl_exists,
+	COALESCE(HAS_PERMS_BY_NAME(v.tbl, 'OBJECT', v.perm), 0) AS has_perm
+FROM (VALUES
+	('dbo.TERMINALS',            'SELECT'),
+	('dbo.PEAUSWEIS',            'SELECT'),
+	('dbo.PEZUTRITT',            'SELECT'),
+	('dbo.BUCHUNGSDATEI',        'INSERT'),
+	('dbo.ZUTRITTSDATEN',        'INSERT'),
+	('dbo.FLAGS',                'SELECT'),
+	('dbo.FLAGS',                'DELETE'),
+	('dbo.AUSWEISWARTESCHLANGE', 'SELECT'),
+	('dbo.AUSWEISWARTESCHLANGE', 'DELETE'),
+	('dbo.EREIGNIS',             'INSERT')
+) AS v(tbl, perm)`
+
+	rows, err := s.db.QueryContext(checkCtx, q)
+	if err != nil {
+		return nil, fmt.Errorf("verify TimeAccess schema: %w", err)
+	}
+	defer rows.Close()
+
+	byTable := make(map[string]*TableCheck, len(requiredTimeAccessTables))
+	out := make([]TableCheck, len(requiredTimeAccessTables))
+	for i, spec := range requiredTimeAccessTables {
+		out[i] = TableCheck{
 			Table:    spec.table,
 			Required: append([]string(nil), spec.perms...),
 		}
-		var objID sql.NullInt64
-		if err := s.db.QueryRowContext(checkCtx, `SELECT OBJECT_ID(@tbl, 'U')`, sql.Named("tbl", spec.table)).Scan(&objID); err != nil {
-			tc.Error = err.Error()
-			out = append(out, tc)
+		byTable[spec.table] = &out[i]
+	}
+
+	for rows.Next() {
+		var tbl, perm string
+		var existsInt, permInt int
+		if err := rows.Scan(&tbl, &perm, &existsInt, &permInt); err != nil {
+			return nil, fmt.Errorf("scan schema check: %w", err)
+		}
+		tc, ok := byTable[tbl]
+		if !ok {
 			continue
 		}
-		if !objID.Valid {
+		if existsInt != 0 {
+			tc.Exists = true
+		}
+		if existsInt == 0 {
 			tc.Error = "table not found"
-			out = append(out, tc)
-			continue
+		} else if permInt == 0 {
+			tc.Missing = append(tc.Missing, perm)
 		}
-		tc.Exists = true
-		for _, perm := range spec.perms {
-			var granted sql.NullInt64
-			err := s.db.QueryRowContext(checkCtx,
-				`SELECT HAS_PERMS_BY_NAME(@tbl, 'OBJECT', @perm)`,
-				sql.Named("tbl", spec.table),
-				sql.Named("perm", perm),
-			).Scan(&granted)
-			if err != nil {
-				tc.Error = err.Error()
-				break
-			}
-			if !granted.Valid || granted.Int64 == 0 {
-				tc.Missing = append(tc.Missing, perm)
-			}
-		}
-		tc.OK = tc.Exists && len(tc.Missing) == 0 && tc.Error == ""
-		out = append(out, tc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate schema checks: %w", err)
+	}
+	for i := range out {
+		out[i].OK = out[i].Exists && len(out[i].Missing) == 0 && out[i].Error == ""
 	}
 	return out, nil
 }

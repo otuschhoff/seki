@@ -130,3 +130,38 @@ func TestSenderLineProtocolEscapesBackslash(t *testing.T) {
 		t.Fatalf("measEscaper = %q", got)
 	}
 }
+
+func TestCheckHealthMissingBucket(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"pass"}`))
+		case "/api/v2/buckets":
+			w.WriteHeader(http.StatusOK)
+			if r.URL.Query().Get("name") == "seki" {
+				_, _ = w.Write([]byte(`{"buckets":[{"name":"seki"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"buckets":[]}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	okRes, err := CheckHealth(context.Background(), config.InfluxDBConfig{
+		Enabled: true, URL: srv.URL, Org: "example-org", Bucket: "seki", Token: "tok",
+	})
+	if err != nil || !okRes.Healthy || !okRes.AuthOK {
+		t.Fatalf("expected healthy+auth OK, got %+v err=%v", okRes, err)
+	}
+
+	missRes, err := CheckHealth(context.Background(), config.InfluxDBConfig{
+		Enabled: true, URL: srv.URL, Org: "example-org", Bucket: "typo-bucket", Token: "tok",
+	})
+	if err == nil || !missRes.Healthy || missRes.AuthOK || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected bucket not found error, got %+v err=%v", missRes, err)
+	}
+}

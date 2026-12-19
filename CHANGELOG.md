@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.8] - 2026-12-19
+
+### Fixed
+- **Probe coalescing, panic safety, single-trip SQL check & capture limits (`control`, `TermProto`, `influx`, `adapters/timeaccess`, `pcapverify`, `cmd/sekictl`):**
+  - Added singleflight coalescing (`probeFlights`, detached via `context.WithoutCancel` + `terminalProbeTimeout`), per-goroutine panic recovery, and bounded concurrency (`maxProbeConcurrency = 32`) in `control.Server.handleProbeTerminals`.
+  - Surfaced live hardware `ObservedProgram` from `SV` replies on `TermProto.TerminalHealth` and preferred it in `TerminalInfoFromConfig` and terminal probe results.
+  - Verified InfluxDB v2 bucket existence by decoding `/api/v2/buckets` JSON in `influx.CheckHealth` (preventing false positives on empty bucket lists) and deduplicated client construction via `buildInfluxClient`.
+  - Consolidated `MSSQLStore.VerifySchema` from 18 sequential SQL queries into a single `VALUES` round-trip, added a 512 MiB safety cap (`maxCaptureFileBytes`) in `pcapverify`, and extracted named status constants in `cmd/sekictl/commands_check.go`.
+
 ## [0.5.7] - 2026-12-19
 
 ### Changed
