@@ -49,12 +49,12 @@ make test
 # Build static Linux & Windows binaries (sekid + sekictl)
 make build
 
-# Generate & validate default STREAM01 config
-./bin/sekictl init-config --out seki.json
-./bin/sekictl validate-config --config seki.json
+# Generate & validate default STREAM01 config (JSON or YAML)
+./bin/sekictl config init --out seki.yaml
+./bin/sekictl config validate --config seki.yaml
 
 # Verify captured UDP 30464 traffic byte-for-byte
-./bin/sekictl verify-pcap --file capture.pcapng --port 30464
+./bin/sekictl debug pcap re-encode --file capture.pcapng --port 30464
 
 # Run daemon standalone in foreground (no systemd / Windows Service required)
 ./bin/sekid -f --config seki.json --bridge-config TimeAccess.json --read-only-terminals
@@ -80,7 +80,7 @@ sudo install -m 0755 bin/sekictl /usr/local/bin/sekictl
 sudo install -d -o seki -g seki -m 0750 /etc/seki /var/lib/seki
 
 # 2. Generate and customize /etc/seki/seki.json (set data_dir="/var/lib/seki")
-sudo /usr/local/bin/sekictl init-config --out /etc/seki/seki.json
+sudo /usr/local/bin/sekictl config init --out /etc/seki/seki.json
 sudo chown seki:seki /etc/seki/seki.json
 sudo chmod 0640 /etc/seki/seki.json
 

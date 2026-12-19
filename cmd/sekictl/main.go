@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.6"
+var version = "0.5.7"
 
 const (
 	groupDaemon = "daemon"
@@ -75,8 +75,8 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	}
 
 	root.PersistentFlags().StringVarP(&opts.socket, "socket", "s", control.DefaultEndpoint(), "sekid control socket / Windows named pipe (env: SEKI_CONTROL_SOCKET)")
-	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.json / seki.yaml (enables offline fallback & used by validate-config)")
-	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to TimeAccess.json / bridge.yaml (enables offline db config/health inspection)")
+	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.json / seki.yaml (enables offline fallback & used by config/check)")
+	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to TimeAccess.json / bridge.yaml (enables offline db & check db/preflight)")
 	root.PersistentFlags().BoolVar(&opts.offlineMode, "offline", false, "Inspect local files/config/DB directly without contacting sekid")
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
@@ -91,7 +91,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 		&cobra.Group{ID: groupDaemon, Title: "Daemon & Monitoring Commands:"},
 		&cobra.Group{ID: groupDB, Title: "TimeAccess Database Commands:"},
 		&cobra.Group{ID: groupConfig, Title: "Configuration Commands:"},
-		&cobra.Group{ID: groupTools, Title: "Verification & Testing Commands:"},
+		&cobra.Group{ID: groupTools, Title: "Checks & Debugging Commands:"},
 		&cobra.Group{ID: groupMeta, Title: "Utility Commands:"},
 	)
 	root.SetHelpCommandGroupID(groupMeta)
@@ -105,11 +105,9 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 		newTerminalsCmd(opts),
 		newOrdersCmd(opts),
 		newDBCmd(opts),
-		newInitConfigCmd(),
-		newValidateConfigCmd(opts),
-		newImportINICmd(),
-		newVerifyPCAPCmd(),
-		newSimTerminalCmd(opts),
+		newConfigCmd(opts),
+		newCheckCmd(opts),
+		newDebugCmd(opts),
 		newVersionCmd(),
 	)
 	return root

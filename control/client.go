@@ -89,6 +89,18 @@ func (c *Client) GetTerminal(ctx context.Context, id string) (TerminalInfo, erro
 	return resp, err
 }
 
+// ProbeTerminals sends an active TermProto T8 reachability probe via sekid to
+// one terminal (when id != "") or all configured terminals (when id == "").
+func (c *Client) ProbeTerminals(ctx context.Context, id string) ([]TerminalProbeResult, error) {
+	path := "/v1/terminals/probe"
+	if id = strings.TrimSpace(id); id != "" {
+		path += "?id=" + url.QueryEscape(id)
+	}
+	var resp TerminalProbeResponse
+	err := c.doJSON(ctx, http.MethodPost, path, nil, &resp)
+	return resp.Results, err
+}
+
 // DBConfig returns the redacted TimeAccess SQL connection configuration.
 func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
 	var resp DBConfigResponse

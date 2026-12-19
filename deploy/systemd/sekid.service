@@ -21,7 +21,7 @@ RuntimeDirectory=seki
 RuntimeDirectoryMode=0750
 WorkingDirectory=/var/lib/seki
 
-ExecStartPre=/usr/local/bin/sekictl validate-config --config /etc/seki/seki.json
+ExecStartPre=/usr/local/bin/sekictl config validate --config /etc/seki/seki.json
 ExecStart=/usr/local/bin/sekid --config /etc/seki/seki.json --control-socket /run/seki/sekid.sock --log-format json --log-level info
 
 Restart=on-failure

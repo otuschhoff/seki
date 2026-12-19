@@ -106,6 +106,24 @@ typo_field: true
 `,
 			wantErr: `unknown field "typo_field"`,
 		},
+		{
+			name: "non-scalar key",
+			yaml: `
+[a, b]: "bad"
+`,
+			wantErr: `YAML mapping keys must be scalar strings`,
+		},
+		{
+			name: "alias bomb exceeds node budget",
+			yaml: `
+a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]
+b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+e: [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
+`,
+			wantErr: `exceeds maximum node budget`,
+		},
 	}
 
 	for _, tc := range cases {

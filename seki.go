@@ -447,6 +447,13 @@ func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) er
 	return d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record)
 }
 
+// ProbeTerminal sends a non-destructive TermProto T8 (program-number read) probe
+// to the terminal at addr and returns its DataAck status code.
+func (d *Daemon) ProbeTerminal(ctx context.Context, addr string) (uint16, error) {
+	ack, _, err := d.engine.SendRecord(ctx, addr, addr+TermProto.ProgramNumberReadCmd)
+	return ack, err
+}
+
 // SendBatches delivers per-address TermProto records directly to terminals via the
 // TermProto UDP engine (parallelized per physical controller, zero LegacyBridge serdes).
 func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) error {

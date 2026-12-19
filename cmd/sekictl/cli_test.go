@@ -345,13 +345,31 @@ func TestSekictlOfflineInspection(t *testing.T) {
 		t.Fatalf("offline db config: err=%v out=%s", err, out)
 	}
 
-	// 6. YAML init-config + validate-config round-trip.
+	// 6. YAML config init + config validate + config convert round-trip.
 	yamlPath := filepath.Join(tmp, "seki.yaml")
-	if _, _, err = execCLI(t, "init-config", "--out", yamlPath); err != nil {
-		t.Fatalf("init-config yaml: %v", err)
+	if _, _, err = execCLI(t, "config", "init", "--out", yamlPath); err != nil {
+		t.Fatalf("config init yaml: %v", err)
 	}
-	out, _, err = execCLI(t, "validate-config", "--config", yamlPath)
+	out, _, err = execCLI(t, "config", "validate", "--config", yamlPath)
 	if err != nil || !strings.Contains(out, "OK:") {
-		t.Fatalf("validate-config yaml: err=%v out=%s", err, out)
+		t.Fatalf("config validate yaml: err=%v out=%s", err, out)
+	}
+	convertedJSON := filepath.Join(tmp, "converted.json")
+	if _, _, err = execCLI(t, "config", "convert", "--in", yamlPath, "--out", convertedJSON); err != nil {
+		t.Fatalf("config convert: %v", err)
+	}
+	out, _, err = execCLI(t, "config", "validate", "--config", convertedJSON)
+	if err != nil || !strings.Contains(out, "OK:") {
+		t.Fatalf("config validate converted json: err=%v out=%s", err, out)
+	}
+
+	// 7. check preflight (offline mode) and debug pcap encode.
+	out, _, err = execCLI(t, "--offline", "--config", yamlPath, "check", "preflight")
+	if err != nil || !strings.Contains(out, "OK") {
+		t.Fatalf("check preflight: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "debug", "pcap", "encode", "--type", "data11", "--seq", "7", "--payload", "@@ T8")
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(out), "00070011") {
+		t.Fatalf("debug pcap encode: err=%v out=%s", err, out)
 	}
 }

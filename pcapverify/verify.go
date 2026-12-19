@@ -5,12 +5,14 @@ package pcapverify
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
 	"github.com/otuschhoff/seki/termproto"
+	"github.com/otuschhoff/seki/charset"
 )
 
 const (
@@ -45,6 +47,80 @@ type Report struct {
 	ByBlockType    map[TermProto.BlockType]int
 }
 
+// DecodedFrame represents one TermProto UDP frame extracted from a .pcap/.pcapng capture.
+type DecodedFrame struct {
+	FrameIndex int               `json:"frame"`
+	Seq        uint16            `json:"seq"`
+	BlockType  TermProto.BlockType `json:"block_type"`
+	AckStatus  uint16            `json:"ack_status,omitempty"`
+	PayloadLen int               `json:"payload_len"`
+	Payload    string            `json:"payload,omitempty"`
+	RawHex     string            `json:"raw_hex"`
+	Error      string            `json:"error,omitempty"`
+}
+
+// DecodeFile extracts and decodes up to limit UDP TermProto frames (0 = all) from path.
+func DecodeFile(path string, targetPort uint16, limit int) ([]DecodedFrame, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read capture %q: %w", path, err)
+	}
+	return DecodeBytes(raw, targetPort, limit)
+}
+
+// DecodeBytes extracts and decodes up to limit UDP TermProto frames (0 = all) from raw capture bytes.
+func DecodeBytes(raw []byte, targetPort uint16, limit int) ([]DecodedFrame, error) {
+	frames, err := readCaptureFrames(raw)
+	if err != nil {
+		return nil, err
+	}
+	var out []DecodedFrame
+	for i, frame := range frames {
+		payload, ok := extractUDPPayload(frame, targetPort)
+		if !ok {
+			continue
+		}
+		df := DecodedFrame{
+			FrameIndex: i + 1,
+			PayloadLen: len(payload),
+			RawHex:     hex.EncodeToString(payload),
+		}
+		pkt, err := TermProto.Decode(payload)
+		if err != nil {
+			df.Error = err.Error()
+		} else {
+			df.Seq = pkt.Seq
+			df.BlockType = pkt.Type
+			df.AckStatus = pkt.AckStatus
+			if len(pkt.RawPayload) > 0 {
+				df.Payload = pkt.PayloadString(charset.ISO88591)
+			}
+		}
+		out = append(out, df)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func readCaptureFrames(raw []byte) ([][]byte, error) {
+	if len(raw) < pcapGlobalHdrLen {
+		return nil, errors.New("capture file too short")
+	}
+	magic := binary.LittleEndian.Uint32(raw[0:4])
+	switch magic {
+	case pcapMagicLE, pcapMagicLENano:
+		return readPCAP(raw, binary.LittleEndian)
+	case pcapMagicBE, pcapMagicBENano:
+		return readPCAP(raw, binary.BigEndian)
+	case pcapngSHBMagic:
+		return readPCAPNG(raw)
+	default:
+		return nil, fmt.Errorf("unrecognized capture magic 0x%08x (want pcap or pcapng)", magic)
+	}
+}
+
 // VerifyFile reads a .pcap or .pcapng file and validates every UDP packet whose
 // source or destination port equals targetPort (e.g. 30464).
 func VerifyFile(path string, targetPort uint16) (Report, error) {
@@ -58,22 +134,7 @@ func VerifyFile(path string, targetPort uint16) (Report, error) {
 // VerifyBytes validates raw .pcap or .pcapng bytes.
 func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 	rep := Report{ByBlockType: make(map[TermProto.BlockType]int)}
-	if len(raw) < pcapGlobalHdrLen {
-		return rep, errors.New("capture file too short")
-	}
-	magic := binary.LittleEndian.Uint32(raw[0:4])
-	var frames [][]byte
-	var err error
-	switch magic {
-	case pcapMagicLE, pcapMagicLENano:
-		frames, err = readPCAP(raw, binary.LittleEndian)
-	case pcapMagicBE, pcapMagicBENano:
-		frames, err = readPCAP(raw, binary.BigEndian)
-	case pcapngSHBMagic:
-		frames, err = readPCAPNG(raw)
-	default:
-		return rep, fmt.Errorf("unrecognized capture magic 0x%08x (want pcap or pcapng)", magic)
-	}
+	frames, err := readCaptureFrames(raw)
 	if err != nil {
 		return rep, err
 	}

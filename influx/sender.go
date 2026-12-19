@@ -397,3 +397,100 @@ func escapeTagValue(s string) string {
 	}
 	return tagValEscaper.Replace(s)
 }
+
+// HealthCheckResult reports the outcome of a live InfluxDB v2 connectivity and auth probe.
+type HealthCheckResult struct {
+	URL       string  `json:"url"`
+	Org       string  `json:"org"`
+	Bucket    string  `json:"bucket"`
+	Healthy   bool    `json:"healthy"`
+	AuthOK    bool    `json:"auth_ok"`
+	LatencyMS float64 `json:"latency_ms"`
+	Error     string  `json:"error,omitempty"`
+}
+
+// CheckHealth validates cfg (including SEKI_INFLUX_TOKEN resolution), probes
+// GET <url>/health, and verifies token authorization against /api/v2/buckets.
+func CheckHealth(ctx context.Context, cfg config.InfluxDBConfig) (HealthCheckResult, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	res := HealthCheckResult{
+		URL:    baseURL,
+		Org:    strings.TrimSpace(cfg.Org),
+		Bucket: strings.TrimSpace(cfg.Bucket),
+	}
+	if baseURL == "" {
+		return res, errors.New("influx: url is required")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return res, fmt.Errorf("influx: invalid url %q (want http:// or https://)", cfg.URL)
+	}
+	if res.Org == "" || res.Bucket == "" {
+		return res, errors.New("influx: org and bucket are required")
+	}
+	token := ResolveToken(cfg)
+	if token == "" {
+		return res, fmt.Errorf("influx: api token is required (set influxdb.token or %s)", EnvToken)
+	}
+
+	timeout := cfg.Timeout.Std()
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	var tr *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		tr = dt.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	if cfg.InsecureSkipVerify {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.InsecureSkipVerify = true
+	}
+	client := &http.Client{Transport: tr, Timeout: timeout}
+	defer client.CloseIdleConnections()
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/health", nil)
+	if err != nil {
+		return res, err
+	}
+	resp, err := client.Do(req)
+	res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
+	if err != nil {
+		res.Error = err.Error()
+		return res, fmt.Errorf("influx /health: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrBodyBytes))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		res.Error = fmt.Sprintf("/health HTTP %d", resp.StatusCode)
+		return res, errors.New(res.Error)
+	}
+	res.Healthy = true
+
+	// Verify token + org/bucket visibility via /api/v2/buckets.
+	q := url.Values{}
+	q.Set("org", res.Org)
+	q.Set("name", res.Bucket)
+	bReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v2/buckets?"+q.Encode(), nil)
+	if err != nil {
+		return res, err
+	}
+	bReq.Header.Set("Authorization", "Token "+token)
+	bResp, err := client.Do(bReq)
+	if err != nil {
+		res.Error = err.Error()
+		return res, fmt.Errorf("influx /api/v2/buckets: %w", err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(bResp.Body, maxErrBodyBytes))
+	_ = bResp.Body.Close()
+	if bResp.StatusCode < 200 || bResp.StatusCode >= 300 {
+		res.Error = fmt.Sprintf("auth/bucket check HTTP %d: %s", bResp.StatusCode, strings.TrimSpace(string(body)))
+		return res, errors.New(res.Error)
+	}
+	res.AuthOK = true
+	return res, nil
+}

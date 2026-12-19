@@ -3,6 +3,20 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.7] - 2026-12-19
+
+### Changed
+- **Restructured `sekictl` CLI into `config`, `check`, and `debug` command trees (`cmd/sekictl`, `deploy/systemd/sekid.service`, `README.md`):**
+  - Replaced flat commands (`init-config`, `import-ini`, `validate-config`, `verify-pcap`, `sim-terminal`) with structured groups: `config {init, import, validate, convert}`, `check {preflight, terminal, db, influx}`, and `debug {pcap {decode, encode, re-encode}, terminal simulate}`.
+
+### Added
+- **Readiness & diagnostic checks (`seki`, `control`, `adapters/timeaccess`, `influx`, `pcapverify`, `cmd/sekictl`):**
+  - Added active non-destructive TermProto `T8` terminal reachability probing (`Daemon.ProbeTerminal`, `POST /v1/terminals/probe`, `sekictl check terminal [id]`) with passive fallback in read-only mode.
+  - Added read-only SQL Server schema & permission verification (`MSSQLStore.VerifySchema` via `OBJECT_ID` + `HAS_PERMS_BY_NAME`, `sekictl check db`), InfluxDB v2 `/health` + bucket auth verification (`influx.CheckHealth`, `sekictl check influx`), all-in-one `sekictl check preflight`, and `pcapverify.DecodeFile`/`DecodeBytes` for `debug pcap decode` and `debug pcap encode`.
+
+### Fixed
+- **YAML parser hardening (`config`):** Merged AST validation and conversion into a single-pass `convertYAMLNode` enforcing depth (`32`) and node-budget (`50,000`) DoS limits, rejecting non-scalar YAML mapping keys, and unifying `DisallowUnknownFields()` across both JSON and YAML configs.
+
 ## [0.5.6] - 2026-12-19
 
 ### Added

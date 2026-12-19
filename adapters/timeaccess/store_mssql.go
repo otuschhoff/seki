@@ -391,3 +391,75 @@ func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) erro
 	_, err := s.db.ExecContext(ctx, q, sql.Named("lvl", level), sql.Named("msg", msg))
 	return err
 }
+
+// TableCheck summarizes existence and permission verification for one TimeAccess table.
+type TableCheck struct {
+	Table    string   `json:"table"`
+	Required []string `json:"required"`
+	Exists   bool     `json:"exists"`
+	OK       bool     `json:"ok"`
+	Missing  []string `json:"missing,omitempty"`
+	Error    string   `json:"error,omitempty"`
+}
+
+var requiredTimeAccessTables = []struct {
+	table string
+	perms []string
+}{
+	{"dbo.TERMINALS", []string{"SELECT"}},
+	{"dbo.PEAUSWEIS", []string{"SELECT"}},
+	{"dbo.PEZUTRITT", []string{"SELECT"}},
+	{"dbo.BUCHUNGSDATEI", []string{"INSERT"}},
+	{"dbo.ZUTRITTSDATEN", []string{"INSERT"}},
+	{"dbo.FLAGS", []string{"SELECT", "DELETE"}},
+	{"dbo.AUSWEISWARTESCHLANGE", []string{"SELECT", "DELETE"}},
+	{"dbo.EREIGNIS", []string{"INSERT"}},
+}
+
+// VerifySchema performs a read-only check that every TimeAccess table
+// required by seki exists and that the SQL login holds the required privileges.
+func (s *MSSQLStore) VerifySchema(ctx context.Context) ([]TableCheck, error) {
+	if s.db == nil {
+		return nil, errors.New("TimeAccess: sql.DB is nil")
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
+	out := make([]TableCheck, 0, len(requiredTimeAccessTables))
+	for _, spec := range requiredTimeAccessTables {
+		tc := TableCheck{
+			Table:    spec.table,
+			Required: append([]string(nil), spec.perms...),
+		}
+		var objID sql.NullInt64
+		if err := s.db.QueryRowContext(checkCtx, `SELECT OBJECT_ID(@tbl, 'U')`, sql.Named("tbl", spec.table)).Scan(&objID); err != nil {
+			tc.Error = err.Error()
+			out = append(out, tc)
+			continue
+		}
+		if !objID.Valid {
+			tc.Error = "table not found"
+			out = append(out, tc)
+			continue
+		}
+		tc.Exists = true
+		for _, perm := range spec.perms {
+			var granted sql.NullInt64
+			err := s.db.QueryRowContext(checkCtx,
+				`SELECT HAS_PERMS_BY_NAME(@tbl, 'OBJECT', @perm)`,
+				sql.Named("tbl", spec.table),
+				sql.Named("perm", perm),
+			).Scan(&granted)
+			if err != nil {
+				tc.Error = err.Error()
+				break
+			}
+			if !granted.Valid || granted.Int64 == 0 {
+				tc.Missing = append(tc.Missing, perm)
+			}
+		}
+		tc.OK = tc.Exists && len(tc.Missing) == 0 && tc.Error == ""
+		out = append(out, tc)
+	}
+	return out, nil
+}

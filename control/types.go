@@ -67,6 +67,29 @@ type TerminalsResponse struct {
 	Terminals []TerminalInfo `json:"terminals"`
 }
 
+// TerminalProbeResult holds the outcome of probing one TermProto terminal via T8
+// (or passive status in read-only mode).
+type TerminalProbeResult struct {
+	TerminalID    string    `json:"terminal_id"`
+	Address       string    `json:"address"`
+	Name          string    `json:"name"`
+	IP            string    `json:"ip"`
+	Disabled      bool      `json:"disabled"`
+	ReadOnly      bool      `json:"read_only"`
+	Reachable     bool      `json:"reachable"`
+	Online        bool      `json:"online"`
+	AckStatus     uint16    `json:"ack_status,omitempty"`
+	LatencyMS     float64   `json:"latency_ms"`
+	ProgramNumber string    `json:"program_number,omitempty"`
+	LastSeen      time.Time `json:"last_seen,omitempty"`
+	Error         string    `json:"error,omitempty"`
+}
+
+// TerminalProbeResponse is returned by POST /v1/terminals/probe.
+type TerminalProbeResponse struct {
+	Results []TerminalProbeResult `json:"results"`
+}
+
 // DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
 type DBConfigResponse struct {
 	Configured    bool     `json:"configured"`
@@ -142,6 +165,12 @@ type AuditFilesResponse struct {
 // AuditConfigEntriesResponse is returned by GET /v1/audit/config-entries.
 type AuditConfigEntriesResponse struct {
 	Entries []audit.ConfigEntry `json:"entries"`
+}
+
+// TerminalProber is optionally implemented by DaemonProvider to send active
+// non-destructive TermProto T8 probes to terminals over the daemon's UDP socket.
+type TerminalProber interface {
+	ProbeTerminal(ctx context.Context, addr string) (ackStatus uint16, err error)
 }
 
 // AuditTerminalEntriesResponse is returned by GET /v1/audit/terminal-entries.

@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
 	mux.HandleFunc("GET /v1/terminals", s.handleListTerminals)
+	mux.HandleFunc("POST /v1/terminals/probe", s.handleProbeTerminals)
 	mux.HandleFunc("GET /v1/terminals/{id}", s.handleGetTerminal)
 	mux.HandleFunc("GET /v1/db/config", s.handleDBConfig)
 	mux.HandleFunc("GET /v1/db/health", s.handleDBHealth)
@@ -288,6 +289,80 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
+}
+
+const terminalProbeTimeout = 5 * time.Second
+
+func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
+	want := strings.TrimSpace(r.URL.Query().Get("id"))
+	cfg := s.daemon.Config()
+	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
+	for _, h := range s.daemon.Health() {
+		healthByTID[h.TerminalID] = h
+	}
+	prober, canProbe := s.daemon.(TerminalProber)
+
+	var targets []config.TerminalConfig
+	for _, tc := range cfg.Terminals {
+		if want != "" && !MatchTerminal(TerminalInfoFromConfig(tc, nil), want) {
+			continue
+		}
+		targets = append(targets, tc)
+	}
+	if want != "" && len(targets) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
+		return
+	}
+
+	results := make([]TerminalProbeResult, len(targets))
+	var wg sync.WaitGroup
+	for i, tc := range targets {
+		i, tc := i, tc
+		h := healthByTID[tc.TerminalID()]
+		res := TerminalProbeResult{
+			TerminalID:    tc.TerminalID(),
+			Address:       tc.TermProtoAddress(),
+			Name:          tc.Name,
+			IP:            tc.IP,
+			Disabled:      tc.Disabled,
+			ReadOnly:      cfg.ReadOnly,
+			Online:        h.Online,
+			ProgramNumber: tc.ProgramNumber,
+			LastSeen:      h.LastSeen,
+		}
+		if tc.Disabled {
+			results[i] = res
+			continue
+		}
+		if cfg.ReadOnly || !canProbe {
+			res.Reachable = h.Online
+			if !h.Online {
+				res.Error = "offline (passive check; read-only mode)"
+			}
+			results[i] = res
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(r.Context(), terminalProbeTimeout)
+			defer cancel()
+			start := time.Now()
+			ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
+			res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
+			res.AckStatus = ack
+			if err != nil {
+				res.Error = err.Error()
+			} else if !TermProto.IsAckOK(ack) {
+				res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
+			} else {
+				res.Reachable = true
+			}
+			results[i] = res
+		}()
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: results})
 }
 
 func (s *Server) handleDBConfig(w http.ResponseWriter, _ *http.Request) {
