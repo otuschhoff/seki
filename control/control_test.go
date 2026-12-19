@@ -5,6 +5,8 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +92,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 	defer func() { _ = srv.Stop(context.Background()) }()
 
 	cli := NewClient(sock)
+	defer cli.Close()
 
 	ping, err := cli.Ping(ctx)
 	if err != nil {
@@ -179,5 +182,97 @@ func TestEventHubRingWraparound(t *testing.T) {
 	}
 	if replay[0].Seq != 3 || replay[1].Seq != 4 || replay[2].Seq != 5 {
 		t.Fatalf("expected seqs 3,4,5 in FIFO order, got %d,%d,%d", replay[0].Seq, replay[1].Seq, replay[2].Seq)
+	}
+}
+
+type probeDaemon struct {
+	fakeDaemon
+	calls atomic.Int32
+	gate  chan struct{}
+}
+
+func (p *probeDaemon) ProbeTerminal(ctx context.Context, _ string) (uint16, error) {
+	p.calls.Add(1)
+	select {
+	case <-p.gate:
+		return TermProto.AckStatusOK, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cfg := config.DefaultConfig()
+	cfg.ReadOnly = false
+	cfg.Terminals = []config.TerminalConfig{
+		{Name: "Upper-A", IP: "10.0.0.1", Port: 30464, GID: 1, DID: 0},  // TermProto addr "A@"
+		{Name: "Lower-a", IP: "10.0.0.2", Port: 30464, GID: 33, DID: 0}, // TermProto addr "a@"
+	}
+	pd := &probeDaemon{
+		fakeDaemon: fakeDaemon{
+			cfg: cfg,
+			health: []TermProto.TerminalHealth{
+				{TerminalID: "0100", ObservedProgram: "751-LIVE", Online: true},
+				{TerminalID: "3300", ObservedProgram: "660-LIVE", Online: true},
+			},
+		},
+		gate: make(chan struct{}),
+	}
+
+	sock := filepath.Join(t.TempDir(), "sekid.sock")
+	srv := NewServer(sock, "0.5.9-test", pd, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() { _ = srv.Stop(context.Background()) }()
+
+	cli := NewClient(sock)
+	defer cli.Close()
+
+	// Fire two concurrent probes for the same terminal via different aliases ("A@" and "0100"),
+	// plus one for the case-distinct TermProto address "a@" ("3300").
+	var wg sync.WaitGroup
+	res := make([][]TerminalProbeResult, 3)
+	errs := make([]error, 3)
+	queries := []string{"A@", "0100", "a@"}
+	for i, q := range queries {
+		i, q := i, q
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res[i], errs[i] = cli.ProbeTerminals(ctx, q)
+		}()
+	}
+
+	// Wait briefly so all three HTTP handlers register before releasing the gate.
+	time.Sleep(60 * time.Millisecond)
+	close(pd.gate)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("probe[%d] (%q) failed: %v", i, queries[i], err)
+		}
+		if len(res[i]) != 1 || !res[i][0].Reachable {
+			t.Fatalf("probe[%d] (%q) unexpected result: %+v", i, queries[i], res[i])
+		}
+	}
+	// "A@" and "0100" must resolve to 0100 (751-LIVE); "a@" must resolve to 3300 (660-LIVE).
+	if res[0][0].TerminalID != "0100" || res[0][0].ProgramNumber != "751-LIVE" {
+		t.Fatalf("A@ returned wrong terminal: %+v", res[0][0])
+	}
+	if res[1][0].TerminalID != "0100" {
+		t.Fatalf("0100 returned wrong terminal: %+v", res[1][0])
+	}
+	if res[2][0].TerminalID != "3300" || res[2][0].ProgramNumber != "660-LIVE" {
+		t.Fatalf("a@ collided with A@: %+v", res[2][0])
+	}
+	// 2 distinct terminals -> at most 2 wire probes (A@ + 0100 coalesced into 1).
+	if got := pd.calls.Load(); got != 2 {
+		t.Fatalf("expected 2 wire probes (A@ and 0100 coalesced), got %d", got)
 	}
 }

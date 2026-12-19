@@ -3,6 +3,13 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.9] - 2026-12-19
+
+### Fixed
+- **Canonical probe singleflight key & wave timeout (`control`):**
+  - Keyed `handleProbeTerminals` singleflight by canonical resolved `TerminalID`(s) (or `"*"` for all) via `probeFlightKey`, preventing case-sensitive TermProto address collisions (`"A@"` vs `"a@"`) and coalescing different aliases for the same terminal.
+  - Added `probeWaveTimeout` (`25s`, canceled on `s.stopCh`) so `> 32`-terminal probe batches are not starved by `terminalProbeTimeout` (`5s`), unified leader/follower waiting on the panic-safe flight goroutine, and added `TestProbeTerminalsCoalescingAndCaseSensitiveAddr`.
+
 ## [0.5.8] - 2026-12-19
 
 ### Fixed

@@ -305,8 +305,26 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 
 const (
 	terminalProbeTimeout = 5 * time.Second
+	probeWaveTimeout     = 25 * time.Second // below ipcWriteTimeout (30s) so >32-terminal batches do not starve
 	maxProbeConcurrency  = 32
 )
+
+func probeFlightKey(want string, targets []config.TerminalConfig) string {
+	if want == "" {
+		return "*"
+	}
+	if len(targets) == 1 {
+		return targets[0].TerminalID()
+	}
+	var b strings.Builder
+	for i, tc := range targets {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(tc.TerminalID())
+	}
+	return b.String()
+}
 
 func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	want := strings.TrimSpace(r.URL.Query().Get("id"))
@@ -324,41 +342,51 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Coalesce concurrent probe waves for the same query key so overlapping
-	// CLI / monitoring checks do not contend on per-terminal UDP send queues.
-	key := strings.ToLower(want)
+	// Coalesce concurrent probe waves by canonical target TerminalID(s) so
+	// case-sensitive TermProto addresses ('A@' vs 'a@') never collide and
+	// different aliases for the same terminal share one wire probe.
+	key := probeFlightKey(want, targets)
 	s.probeMu.Lock()
-	if existing, ok := s.probeFlights[key]; ok {
-		s.probeMu.Unlock()
-		select {
-		case <-existing.done:
-			cp := append([]TerminalProbeResult(nil), existing.results...)
-			writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
-		case <-r.Context().Done():
-			writeJSON(w, http.StatusRequestTimeout, map[string]string{"error": r.Context().Err().Error()})
-		}
-		return
+	flight, joined := s.probeFlights[key]
+	if !joined {
+		flight = &probeFlight{done: make(chan struct{})}
+		s.probeFlights[key] = flight
 	}
-	flight := &probeFlight{done: make(chan struct{})}
-	s.probeFlights[key] = flight
 	s.probeMu.Unlock()
 
-	// Detach from the first caller's cancel so a disconnected leader does not
-	// abort a shared probe wave for other coalesced waiters; bound by timeout.
-	waveCtx, waveCancel := context.WithTimeout(context.WithoutCancel(r.Context()), terminalProbeTimeout)
-	defer func() {
-		waveCancel()
-		s.probeMu.Lock()
-		delete(s.probeFlights, key)
-		s.probeMu.Unlock()
-		close(flight.done)
-	}()
+	if !joined {
+		go func() {
+			waveCtx, waveCancel := context.WithTimeout(context.Background(), probeWaveTimeout)
+			stopCancel := make(chan struct{})
+			go func() {
+				select {
+				case <-s.stopCh:
+					waveCancel()
+				case <-stopCancel:
+				}
+			}()
+			defer func() {
+				close(stopCancel)
+				waveCancel()
+				if rec := recover(); rec != nil {
+					s.logger.Error("panic recovered in terminal probe wave", "key", key, "panic", rec, "stack", string(debug.Stack()))
+				}
+				s.probeMu.Lock()
+				delete(s.probeFlights, key)
+				s.probeMu.Unlock()
+				close(flight.done)
+			}()
+			flight.results = s.executeProbeWave(waveCtx, cfg, targets)
+		}()
+	}
 
-	results := s.executeProbeWave(waveCtx, cfg, targets)
-	flight.results = results
-
-	cp := append([]TerminalProbeResult(nil), results...)
-	writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
+	select {
+	case <-flight.done:
+		cp := append([]TerminalProbeResult(nil), flight.results...)
+		writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
+	case <-r.Context().Done():
+		writeJSON(w, http.StatusRequestTimeout, map[string]string{"error": r.Context().Err().Error()})
+	}
 }
 
 func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, targets []config.TerminalConfig) []TerminalProbeResult {
