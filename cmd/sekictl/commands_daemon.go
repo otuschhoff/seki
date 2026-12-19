@@ -25,7 +25,9 @@ func newPingCmd(opts *rootOpts) *cobra.Command {
 		GroupID: groupDaemon,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			resp, err := opts.client().Ping(cmd.Context())
+			cl := opts.client()
+			defer cl.Close()
+			resp, err := cl.Ping(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -34,7 +36,7 @@ func newPingCmd(opts *rootOpts) *cobra.Command {
 				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
 				Rows: []tblx.Row{
 					{"Status", resp.Status},
-					{"Endpoint", opts.client().Endpoint()},
+					{"Endpoint", cl.Endpoint()},
 					{"Version", resp.Version},
 					{"PID", resp.PID},
 					{"Platform", resp.OS + "/" + resp.Arch},
@@ -332,7 +334,9 @@ func newDBSyncCmd(opts *rootOpts) *cobra.Command {
 		Short: "Trigger an immediate TimeAccess provisioning provisioning sync on sekid",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := opts.client().TriggerDBSync(cmd.Context()); err != nil {
+			cl := opts.client()
+			defer cl.Close()
+			if err := cl.TriggerDBSync(cmd.Context()); err != nil {
 				return err
 			}
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), "TimeAccess terminal sync completed OK")
@@ -363,14 +367,17 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
+			cl := opts.client()
+			defer cl.Close()
+
 			out := cmd.OutOrStdout()
 			if !jsonOut {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "monitoring sekid at %s (level=%s, history=%d) — press Ctrl-C to stop\n",
-					opts.client().Endpoint(), level, history)
+					cl.Endpoint(), level, history)
 			}
 
 			var keysBuf []string
-			err := opts.client().StreamEvents(ctx, control.EventStreamOptions{
+			err := cl.StreamEvents(ctx, control.EventStreamOptions{
 				History:   history,
 				MinLevel:  level,
 				Component: component,

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/config"
@@ -22,11 +23,12 @@ import (
 const (
 	// flagRegenerateAndSend (5555) and flagSendOnly (5556) are TimeAccess LegacyBridge's
 	// dbo.FLAGS.FLNR trigger codes for on-demand terminal provisioning.
-	flagRegenerateAndSend = 5555
-	flagSendOnly          = 5556
-	eventLevelInfo        = 3
-	schedTickInterval     = 30 * time.Second
-	logPrefixRunes        = 4
+	flagRegenerateAndSend  = 5555
+	flagSendOnly           = 5556
+	eventLevelInfo         = 3
+	schedTickInterval      = 30 * time.Second
+	logPrefixRunes         = 4
+	bookingAuditDateLayout = "20060102"
 )
 
 // Bridge synchronizes TimeAccess TimeAccess with TermProto-compatible terminals:
@@ -180,9 +182,13 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 }
 
 func safePrefix(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) > maxRunes {
-		return string(r[:maxRunes])
+	for n, i := 0, 0; i < len(s); {
+		if n == maxRunes {
+			return s[:i]
+		}
+		_, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+		n++
 	}
 	return s
 }
@@ -190,7 +196,7 @@ func safePrefix(s string, maxRunes int) string {
 func (b *Bridge) appendAuditLine(line string) {
 	b.auditMu.Lock()
 	defer b.auditMu.Unlock()
-	day := time.Now().In(b.loc).Format("20060102")
+	day := time.Now().In(b.loc).Format(bookingAuditDateLayout)
 	if b.auditFile == nil || b.auditDay != day {
 		if b.auditFile != nil {
 			if err := b.auditFile.Close(); err != nil {
@@ -207,12 +213,8 @@ func (b *Bridge) appendAuditLine(line string) {
 		b.auditFile = f
 		b.auditDay = day
 	}
-	if _, err := b.auditFile.WriteString(line); err != nil {
+	if _, err := b.auditFile.WriteString(line + "\r\n"); err != nil {
 		b.logger.Warn("failed writing booking audit log", "day", day, "err", err)
-		return
-	}
-	if _, err := b.auditFile.WriteString("\r\n"); err != nil {
-		b.logger.Warn("failed writing booking audit log newline", "day", day, "err", err)
 	}
 }
 

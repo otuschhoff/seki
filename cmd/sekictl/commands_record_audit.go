@@ -91,7 +91,9 @@ func newRecordEnableCmd(opts *rootOpts) *cobra.Command {
 				}
 				req.MaxBytes = &b
 			}
-			st, err := opts.client().SetRecordingConfig(cmd.Context(), req)
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetRecordingConfig(cmd.Context(), req)
 			if err != nil {
 				return err
 			}
@@ -111,7 +113,9 @@ func newRecordDisableCmd(opts *rootOpts) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			off := false
-			st, err := opts.client().SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{Enabled: &off})
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{Enabled: &off})
 			if err != nil {
 				return err
 			}
@@ -133,7 +137,9 @@ func newRecordSetMaxSizeCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := opts.client().SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{MaxBytes: &b})
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{MaxBytes: &b})
 			if err != nil {
 				return err
 			}
@@ -338,7 +344,9 @@ func newAuditEnableCmd(opts *rootOpts) *cobra.Command {
 				}
 				req.MaxBytes = &b
 			}
-			st, err := opts.client().SetAuditConfig(cmd.Context(), req)
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetAuditConfig(cmd.Context(), req)
 			if err != nil {
 				return err
 			}
@@ -365,7 +373,9 @@ func newAuditDisableCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := opts.client().SetAuditConfig(cmd.Context(), req)
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetAuditConfig(cmd.Context(), req)
 			if err != nil {
 				return err
 			}
@@ -388,7 +398,9 @@ func newAuditSetMaxSizeCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := opts.client().SetAuditConfig(cmd.Context(), control.AuditConfigRequest{MaxBytes: &b})
+			cl := opts.client()
+			defer cl.Close()
+			st, err := cl.SetAuditConfig(cmd.Context(), control.AuditConfigRequest{MaxBytes: &b})
 			if err != nil {
 				return err
 			}

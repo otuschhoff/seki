@@ -3,6 +3,14 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.5] - 2026-12-19
+
+### Fixed
+- **Minor polish & resource cleanup (`adapters/timeaccess`, `cmd/sekictl`, `TermProto`, `sim`):**
+  - Combined `bookings_*.dat` audit line + CRLF into a single `WriteString` call with named `bookingAuditDateLayout`, and made `safePrefix` zero-allocation via `utf8.DecodeRuneInString`.
+  - Closed IPC client transports (`defer cl.Close()`) and reused a single client instance across all mutating/streaming `sekictl` subcommands (`ping`, `db sync`, `monitor`, `record`, `audit`), and reused `defaultConfigFile` in `validate-config`.
+  - Clarified `TermProto.Engine.SyncDST` doc comment on `T8` / `IsDSTExtended` and logged UDP ACK write errors in `sim.Terminal`.
+
 ## [0.5.4] - 2026-12-19
 
 ### Fixed

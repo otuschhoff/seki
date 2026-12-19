@@ -190,7 +190,9 @@ func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
 		t.mu.Unlock()
 		ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
 		if err == nil {
-			_, _ = t.conn.WriteToUDP(ack, from)
+			if _, werr := t.conn.WriteToUDP(ack, from); werr != nil {
+				t.logger.Warn("sim-terminal ACK write failed", "peer", from.String(), "seq", pkt.Seq, "err", werr)
+			}
 		}
 	default:
 		t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)

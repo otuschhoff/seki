@@ -538,8 +538,8 @@ func (e *Engine) SyncDateTime(ctx context.Context, now time.Time) error {
 }
 
 // SyncDST sends the 3-step DST schedule (T8 -> >3E01... -> >9) directly to every configured terminal.
-// T8 is sent before calling IsDSTExtended(addr) so a fresh SV status reply can update observedProgram
-// before formatting the 14-byte vs 23-byte >3E01 record.
+// T8 triggers a status read on the terminal; IsDSTExtended(addr) selects the 14-byte vs 23-byte
+// >3E01 record format from the terminal's observed SV program number (or configured program_number).
 func (e *Engine) SyncDST(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now()

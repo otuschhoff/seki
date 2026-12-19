@@ -49,7 +49,7 @@ func newValidateConfigCmd(opts *rootOpts) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfgPath := opts.configPath
 			if cfgPath == "" {
-				cfgPath = "seki.json"
+				cfgPath = defaultConfigFile
 			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
