@@ -225,6 +225,7 @@ func (c *Client) HandleBooking(ctx context.Context, ev TermProto.BookingEvent) e
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
+		c.pushErrorTotal.Add(1)
 		c.logger.Warn("apppush memory queue full; dropping booking (configure spool_file for durability)", "tid", ev.TerminalID, "seq", ev.Seq)
 	}
 	return nil

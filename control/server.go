@@ -272,11 +272,20 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	want := strings.TrimSpace(r.PathValue("id"))
-	for _, ti := range s.collectTerminals() {
-		if MatchTerminal(ti, want) {
-			writeJSON(w, http.StatusOK, ti)
-			return
+	cfg := s.daemon.Config()
+	for _, tc := range cfg.Terminals {
+		ti := TerminalInfoFromConfig(tc, nil)
+		if !MatchTerminal(ti, want) {
+			continue
 		}
+		for _, h := range s.daemon.Health() {
+			if h.TerminalID == ti.TerminalID {
+				ti = TerminalInfoFromConfig(tc, &h)
+				break
+			}
+		}
+		writeJSON(w, http.StatusOK, ti)
+		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
 }

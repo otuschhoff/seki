@@ -60,6 +60,14 @@ func (c *Client) Endpoint() string {
 	return c.endpoint
 }
 
+// Close releases any idle IPC connections held by the client's transport.
+func (c *Client) Close() {
+	if c == nil || c.http == nil {
+		return
+	}
+	c.http.CloseIdleConnections()
+}
+
 // Ping checks whether sekid is reachable and returns runtime metadata.
 func (c *Client) Ping(ctx context.Context) (PingResponse, error) {
 	var resp PingResponse

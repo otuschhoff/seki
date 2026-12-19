@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.3"
+var version = "0.5.4"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -164,7 +164,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 			if dir == "" {
 				dir = cfg.DataDir
 			}
-			bufPath = filepath.Join(dir, "timeaccess_bookings.spool")
+			bufPath = filepath.Join(dir, TimeAccess.DefaultBufferFileName)
 		}
 		accStore, err = TimeAccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
 		if err != nil {
@@ -302,10 +302,19 @@ func (p *TimeAccessDBProvider) DBConfig() control.DBConfigResponse {
 	}
 }
 
+// defaultDBPingTimeout caps SQL health probes when the caller context has no deadline.
+const defaultDBPingTimeout = 10 * time.Second
+
 func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthResponse {
+	pingCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		pingCtx, cancel = context.WithTimeout(ctx, defaultDBPingTimeout)
+		defer cancel()
+	}
 	start := time.Now()
-	pingErr := p.store.Ping(ctx)
-	latMS := float64(time.Since(start).Microseconds()) / 1000.0
+	pingErr := p.store.Ping(pingCtx)
+	latMS := float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 	st := p.store.Stats()
 	recv, stored, syncOK, syncErr := p.bridge.Metrics()
 

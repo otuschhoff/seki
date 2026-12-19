@@ -21,10 +21,6 @@ import (
 const (
 	defaultConfigFile     = "seki.json"
 	defaultDataDir        = "./data"
-	ordersFileName        = "orders.json"
-	recordingsSubdir      = "recordings"
-	auditSubdir           = "audit"
-	TimeAccessSpoolFile      = "timeaccess_bookings.spool"
 	defaultDBPingTimeout  = 10 * time.Second
 	offlineTerminalStatus = "daemon-stopped"
 )
@@ -80,7 +76,9 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 		res, err = fn(o.offline())
 		return res, true, err
 	}
-	res, err = fn(o.client())
+	cl := o.client()
+	defer cl.Close()
+	res, err = fn(cl)
 	if err == nil {
 		return res, false, nil
 	}
@@ -135,7 +133,7 @@ func (r *offlineReader) ListOrders(_ context.Context) (control.OrdersResponse, e
 	if err != nil {
 		return control.OrdersResponse{}, err
 	}
-	store, err := orders.NewStore(filepath.Join(cfg.DataDir, ordersFileName))
+	store, err := orders.NewStore(cfg.OrdersPath())
 	if err != nil {
 		return control.OrdersResponse{}, err
 	}
@@ -144,23 +142,12 @@ func (r *offlineReader) ListOrders(_ context.Context) (control.OrdersResponse, e
 	}, nil
 }
 
-func (r *offlineReader) recordingDir() (config.Config, string, error) {
-	cfg, err := r.loadConfig()
-	if err != nil {
-		return config.Config{}, "", err
-	}
-	dir := cfg.Recording.Dir
-	if dir == "" {
-		dir = filepath.Join(cfg.DataDir, recordingsSubdir)
-	}
-	return cfg, dir, nil
-}
-
 func (r *offlineReader) RecordingStatus(_ context.Context) (recorder.Status, error) {
-	cfg, dir, err := r.recordingDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return recorder.Status{}, err
 	}
+	dir := cfg.RecordingDir()
 	files, err := recorder.ListFilesInDir(dir)
 	if err != nil {
 		return recorder.Status{}, err
@@ -188,38 +175,27 @@ func (r *offlineReader) RecordingStatus(_ context.Context) (recorder.Status, err
 }
 
 func (r *offlineReader) RecordingFiles(_ context.Context) ([]recorder.FileInfo, error) {
-	_, dir, err := r.recordingDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	return recorder.ListFilesInDir(dir)
+	return recorder.ListFilesInDir(cfg.RecordingDir())
 }
 
 func (r *offlineReader) RecordingEntries(_ context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error) {
-	_, dir, err := r.recordingDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	return recorder.ReadEntriesFromDir(dir, fileName, limit, dirFilter)
-}
-
-func (r *offlineReader) auditDir() (config.Config, string, error) {
-	cfg, err := r.loadConfig()
-	if err != nil {
-		return config.Config{}, "", err
-	}
-	dir := cfg.Audit.Dir
-	if dir == "" {
-		dir = filepath.Join(cfg.DataDir, auditSubdir)
-	}
-	return cfg, dir, nil
+	return recorder.ReadEntriesFromDir(cfg.RecordingDir(), fileName, limit, dirFilter)
 }
 
 func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
-	cfg, dir, err := r.auditDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return audit.Status{}, err
 	}
+	dir := cfg.AuditDir()
 	files, err := audit.ListFilesInDir(dir, "")
 	if err != nil {
 		return audit.Status{}, err
@@ -250,27 +226,27 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 }
 
 func (r *offlineReader) AuditFiles(_ context.Context, stream string) ([]audit.FileInfo, error) {
-	_, dir, err := r.auditDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	return audit.ListFilesInDir(dir, stream)
+	return audit.ListFilesInDir(cfg.AuditDir(), stream)
 }
 
 func (r *offlineReader) AuditConfigEntries(_ context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
-	_, dir, err := r.auditDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	return audit.ReadConfigEntriesFromDir(dir, fileName, limit, terminal, badge, changeType)
+	return audit.ReadConfigEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, changeType)
 }
 
 func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error) {
-	_, dir, err := r.auditDir()
+	cfg, err := r.loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	return audit.ReadTerminalEntriesFromDir(dir, fileName, limit, terminal, badge, eventType)
+	return audit.ReadTerminalEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, eventType)
 }
 
 func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) string {
@@ -285,7 +261,7 @@ func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) st
 			dir = defaultDataDir
 		}
 	}
-	return filepath.Join(dir, TimeAccessSpoolFile)
+	return filepath.Join(dir, TimeAccess.DefaultBufferFileName)
 }
 
 func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, error) {

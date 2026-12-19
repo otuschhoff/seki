@@ -14,8 +14,14 @@ import (
 )
 
 const (
-	syslogDialTimeout  = 3 * time.Second
-	syslogWriteTimeout = 2 * time.Second
+	syslogDialTimeout       = 3 * time.Second
+	syslogWriteTimeout      = 2 * time.Second
+	syslogReconnectCooldown = 5 * time.Second
+
+	defaultUnixSyslogAddr = "/dev/log"
+	defaultNetSyslogAddr  = "127.0.0.1:514"
+	defaultSyslogTag      = "sekid"
+	defaultSyslogFacility = "daemon"
 
 	syslogSeverityErr   = 3
 	syslogSeverityWarn  = 4
@@ -39,6 +45,12 @@ var syslogFacilities = map[string]int{
 	"local7": 23,
 }
 
+type syslogConnState struct {
+	mu           sync.Mutex
+	conn         net.Conn
+	lastDialFail time.Time
+}
+
 // SyslogHandler is a cross-platform pure-Go RFC 5424 slog.Handler supporting
 // UDP, TCP, and Unix domain socket syslog destinations.
 type SyslogHandler struct {
@@ -53,8 +65,7 @@ type SyslogHandler struct {
 	attrs []slog.Attr
 	group string
 
-	mu   *sync.Mutex
-	conn *net.Conn
+	state *syslogConnState
 }
 
 // NewSyslogHandler creates and dials a separate syslog sink.
@@ -71,18 +82,18 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 	addr := strings.TrimSpace(cfg.Address)
 	if addr == "" {
 		if network == "unix" || network == "unixgram" {
-			addr = "/dev/log"
+			addr = defaultUnixSyslogAddr
 		} else {
-			addr = "127.0.0.1:514"
+			addr = defaultNetSyslogAddr
 		}
 	}
 	tag := strings.TrimSpace(cfg.Tag)
 	if tag == "" {
-		tag = "sekid"
+		tag = defaultSyslogTag
 	}
 	facName := strings.ToLower(strings.TrimSpace(cfg.Facility))
 	if facName == "" {
-		facName = "daemon"
+		facName = defaultSyslogFacility
 	}
 	fac, ok := syslogFacilities[facName]
 	if !ok {
@@ -93,7 +104,6 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 		host = "-"
 	}
 
-	var connPtr net.Conn
 	h := &SyslogHandler{
 		network:  network,
 		address:  addr,
@@ -102,8 +112,7 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 		hostname: host,
 		pid:      os.Getpid(),
 		level:    level,
-		mu:       &sync.Mutex{},
-		conn:     &connPtr,
+		state:    &syslogConnState{},
 	}
 	if err := h.dialLocked(); err != nil {
 		return nil, err
@@ -112,21 +121,26 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 }
 
 func (h *SyslogHandler) dialLocked() error {
+	if !h.state.lastDialFail.IsZero() && time.Since(h.state.lastDialFail) < syslogReconnectCooldown {
+		return fmt.Errorf("syslog %s://%s reconnect cooling down", h.network, h.address)
+	}
 	c, err := net.DialTimeout(h.network, h.address, syslogDialTimeout)
 	if err != nil {
+		h.state.lastDialFail = time.Now()
 		return fmt.Errorf("dial syslog %s://%s: %w", h.network, h.address, err)
 	}
-	*h.conn = c
+	h.state.lastDialFail = time.Time{}
+	h.state.conn = c
 	return nil
 }
 
 // Close closes the underlying syslog socket.
 func (h *SyslogHandler) Close() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if *h.conn != nil {
-		err := (*h.conn).Close()
-		*h.conn = nil
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	if h.state.conn != nil {
+		err := h.state.conn.Close()
+		h.state.conn = nil
 		return err
 	}
 	return nil
@@ -168,22 +182,22 @@ func (h *SyslogHandler) Handle(_ context.Context, r slog.Record) error {
 	}
 	payload := []byte(b.String())
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if *h.conn == nil {
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	if h.state.conn == nil {
 		if err := h.dialLocked(); err != nil {
 			return err
 		}
 	}
-	_ = (*h.conn).SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
-	if _, err := (*h.conn).Write(payload); err != nil {
-		_ = (*h.conn).Close()
-		*h.conn = nil
+	_ = h.state.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
+	if _, err := h.state.conn.Write(payload); err != nil {
+		_ = h.state.conn.Close()
+		h.state.conn = nil
 		if derr := h.dialLocked(); derr != nil {
 			return err
 		}
-		_ = (*h.conn).SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
-		_, err = (*h.conn).Write(payload)
+		_ = h.state.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
+		_, err = h.state.conn.Write(payload)
 		return err
 	}
 	return nil

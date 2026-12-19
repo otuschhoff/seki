@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,12 +33,21 @@ const (
 	// DefaultSegmentBytes is the default per-file rotation threshold (16 MiB).
 	DefaultSegmentBytes int64 = 16 << 20
 
-	minMaxBytes     int64 = 64 * 1024 // 64 KiB minimum cap
-	minSegmentBytes int64 = 4096      // 4 KiB minimum per-file segment fallback
-	filePrefix            = "rawio-"
-	fileSuffix            = ".ndjson"
-	scanMaxLineSize       = 256 * 1024
+	minMaxBytes        int64 = 64 * 1024 // 64 KiB minimum cap
+	minSegmentBytes    int64 = 4096      // 4 KiB minimum per-file segment fallback
+	filePrefix               = "rawio-"
+	fileSuffix               = ".ndjson"
+	scanMaxLineSize          = 256 * 1024
+	initRecordLineCap        = 256
+	maxPooledRecordCap       = 16 << 10
 )
+
+var recordLinePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, initRecordLineCap)
+		return &b
+	},
+}
 
 // Entry is one raw UDP datagram captured in NDJSON format for inspection or replay.
 type Entry struct {
@@ -185,20 +195,40 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 	if !r.enabled.Load() {
 		return
 	}
-	ev := Entry{
-		Timestamp: time.Now().UTC(),
-		Direction: dir,
-		Peer:      peer.String(),
-		BlockType: blockType,
-		Seq:       seq,
-		Len:       len(raw),
-		RawHex:    hex.EncodeToString(raw),
+	now := time.Now().UTC()
+	bp := recordLinePool.Get().(*[]byte)
+	line := (*bp)[:0]
+	defer func() {
+		if cap(line) <= maxPooledRecordCap {
+			*bp = line[:0]
+			recordLinePool.Put(bp)
+		}
+	}()
+
+	// Format fixed 7-field Entry JSON without reflection or intermediate strings.
+	line = append(line, `{"ts_utc":"`...)
+	line = now.AppendFormat(line, time.RFC3339Nano)
+	line = append(line, `","dir":`...)
+	line = strconv.AppendQuote(line, dir)
+	line = append(line, `,"peer":"`...)
+	line = peer.AppendTo(line)
+	line = append(line, `","block_type":`...)
+	line = strconv.AppendUint(line, uint64(blockType), 10)
+	line = append(line, `,"seq":`...)
+	line = strconv.AppendUint(line, uint64(seq), 10)
+	line = append(line, `,"len":`...)
+	line = strconv.AppendInt(line, int64(len(raw)), 10)
+	line = append(line, `,"raw_hex":"`...)
+	hexStart := len(line)
+	hexLen := hex.EncodedLen(len(raw))
+	if cap(line)-hexStart < hexLen+3 {
+		grown := make([]byte, hexStart, hexStart+hexLen+3)
+		copy(grown, line)
+		line = grown
 	}
-	line, err := json.Marshal(ev)
-	if err != nil {
-		return
-	}
-	line = append(line, '\n')
+	line = line[:hexStart+hexLen]
+	hex.Encode(line[hexStart:], raw)
+	line = append(line, '"', '}', '\n')
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -206,7 +236,7 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 		return
 	}
 	if r.curFile == nil || (r.curSize > 0 && r.curSize+int64(len(line)) > r.segmentBytes) {
-		if err := r.rotateLocked(ev.Timestamp); err != nil {
+		if err := r.rotateLocked(now); err != nil {
 			r.logger.Warn("raw I/O recorder rotate failed", "err", err)
 			return
 		}
@@ -280,7 +310,7 @@ func ListFilesInDir(dir string) ([]FileInfo, error) {
 	}
 	out := make([]FileInfo, 0, len(entries))
 	for _, de := range entries {
-		if de.IsDir() {
+		if de.IsDir() || de.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := de.Name()
@@ -323,7 +353,11 @@ func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]En
 		if clean != fileName || !strings.HasPrefix(clean, filePrefix) || !strings.HasSuffix(clean, fileSuffix) {
 			return nil, fmt.Errorf("invalid recording file name %q", fileName)
 		}
-		targets = []string{filepath.Join(dir, clean)}
+		target := filepath.Join(dir, clean)
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to read symlink recording file %q", fileName)
+		}
+		targets = []string{target}
 	} else {
 		files, err := ListFilesInDir(dir)
 		if err != nil {

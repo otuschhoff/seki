@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.4] - 2026-12-19
+
+### Fixed
+- **Resilience, zero-reflection recording, symlink safety & lifecycle cleanup (`logging`, `recorder`, `audit`, `seki`, `config`, `control`, `apppush`, `adapters/timeaccess`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added a 5s reconnect cooldown (`syslogReconnectCooldown`) and shared connection state in `logging.SyslogHandler` so an unreachable TCP syslog sink cannot stall logging callers, plus named defaults.
+  - Replaced per-packet `json.Marshal`/`hex.EncodeToString` in `recorder.Recorder.Record` with pooled (`recordLinePool`) direct byte formatting, and rejected symlinks in both `recorder` and `audit` file listing and single-file reads.
+  - Added `Config.RecordingDir()`, `Config.AuditDir()`, `Config.OrdersPath()`, and `TimeAccess.DefaultBufferFileName` to deduplicate daemon/CLI path resolution, replaced repeated cleanup in `seki.New` with a `defer` rollback guard, and added a defensive `len(line) == 0` guard in `BufferedStore.readNextBufferedLine`.
+  - Added `control.Client.Close()`, direct single-terminal lookup in `control.Server.handleGetTerminal`, a 10s default SQL ping timeout in `sekid`'s `TimeAccessDBProvider.DBHealth`, and drop accounting in `apppush.Client.HandleBooking`.
+
 ## [0.5.3] - 2026-12-19
 
 ### Fixed

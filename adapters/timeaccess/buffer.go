@@ -22,8 +22,10 @@ import (
 )
 
 const (
+	// DefaultBufferFileName is the default filename for the local booking catch-up spool.
+	DefaultBufferFileName = "timeaccess_bookings.spool"
+
 	defaultBufferReplayInterval = 10 * time.Second
-	defaultBufferFileName       = "timeaccess_bookings.spool"
 	defaultMSSQLPort            = "1433"
 	bufferScannerMaxBytes       = 64 * 1024
 )
@@ -370,7 +372,7 @@ func (s *BufferedStore) readNextBufferedLine() (line []byte, nextOffset int64, d
 		return nil, 0, false, err
 	}
 	// If a trailing line lacks '\n', wait until complete.
-	if line[len(line)-1] != '\n' {
+	if len(line) == 0 || line[len(line)-1] != '\n' {
 		return nil, 0, true, nil
 	}
 	return line, s.offset + int64(len(line)), false, nil

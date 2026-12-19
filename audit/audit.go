@@ -359,7 +359,7 @@ func ListFilesInDir(dir, stream string) ([]FileInfo, error) {
 	stream = strings.ToLower(strings.TrimSpace(stream))
 	out := make([]FileInfo, 0, len(entries))
 	for _, de := range entries {
-		if de.IsDir() {
+		if de.IsDir() || de.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := de.Name()
@@ -514,7 +514,11 @@ func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error)
 		if clean != fileName || !strings.HasPrefix(clean, prefix) || !strings.HasSuffix(clean, fileSuffix) {
 			return nil, fmt.Errorf("invalid %s audit file name %q", stream, fileName)
 		}
-		return []string{filepath.Join(dir, clean)}, nil
+		target := filepath.Join(dir, clean)
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to read symlink %s audit file %q", stream, fileName)
+		}
+		return []string{target}, nil
 	}
 	files, err := ListFilesInDir(dir, stream)
 	if err != nil {

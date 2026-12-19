@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -28,7 +27,6 @@ import (
 const (
 	// DefaultShutdownTimeout is the default graceful shutdown deadline used by Daemon.Run.
 	DefaultShutdownTimeout = 15 * time.Second
-	defaultOrdersFile      = "orders.json"
 )
 
 var (
@@ -174,8 +172,28 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		appPushEnabled = *o.appPushEnabled
 	}
 
-	var pushClient *apppush.Client
-	var baseSink TermProto.BookingSink
+	var (
+		pushClient *apppush.Client
+		rec        *recorder.Recorder
+		auditTrail *audit.Trail
+		baseSink   TermProto.BookingSink
+		ok         bool
+	)
+	defer func() {
+		if ok {
+			return
+		}
+		if auditTrail != nil {
+			_ = auditTrail.Close()
+		}
+		if rec != nil {
+			_ = rec.Close()
+		}
+		if pushClient != nil {
+			pushClient.Stop()
+		}
+	}()
+
 	if appPushEnabled {
 		if cfg.AppPush.ClientName == "" {
 			cfg.AppPush.ClientName = cfg.ClientName
@@ -191,55 +209,31 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		baseSink = pushClient.HandleBooking
 	}
 
-	recDir := cfg.Recording.Dir
-	if recDir == "" {
-		recDir = filepath.Join(cfg.DataDir, "recordings")
-	}
-	rec, err := recorder.New(recDir, cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
+	var err error
+	rec, err = recorder.New(cfg.RecordingDir(), cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
 	if err != nil {
-		if pushClient != nil {
-			pushClient.Stop()
-		}
 		return nil, fmt.Errorf("init raw recorder: %w", err)
 	}
 
-	auditDir := cfg.Audit.Dir
-	if auditDir == "" {
-		auditDir = filepath.Join(cfg.DataDir, "audit")
-	}
 	auditMax := cfg.Audit.MaxBytes
 	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
 		auditMax = audit.DefaultMaxBytes
 	}
-	auditTrail, err := audit.New(auditDir, cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
+	auditTrail, err = audit.New(cfg.AuditDir(), cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
 	if err != nil {
-		_ = rec.Close()
-		if pushClient != nil {
-			pushClient.Stop()
-		}
 		return nil, fmt.Errorf("init audit trail: %w", err)
 	}
 
 	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, auditTrail)
 	engine, err := TermProto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
-		_ = auditTrail.Close()
-		_ = rec.Close()
-		if pushClient != nil {
-			pushClient.Stop()
-		}
 		return nil, err
 	}
 	engine.SetRawIOHook(rec.Record)
 	engine.SetConfigAuditHook(auditTrail.RecordConfigChange)
 
-	store, err := orders.NewStore(filepath.Join(cfg.DataDir, defaultOrdersFile))
+	store, err := orders.NewStore(cfg.OrdersPath())
 	if err != nil {
-		_ = auditTrail.Close()
-		_ = rec.Close()
-		if pushClient != nil {
-			pushClient.Stop()
-		}
 		return nil, err
 	}
 
@@ -257,15 +251,11 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 	if influxEnabled {
 		influxSender, err = influx.NewSender(cfg.InfluxDB, cfg.ClientName, cfg.StreamName, mgr, mgr, pushMetrics, o.logger)
 		if err != nil {
-			_ = auditTrail.Close()
-			_ = rec.Close()
-			if pushClient != nil {
-				pushClient.Stop()
-			}
 			return nil, fmt.Errorf("init influxdb sender: %w", err)
 		}
 	}
 
+	ok = true
 	return &Daemon{
 		cfg:             cfg,
 		logger:          o.logger,

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,6 +26,9 @@ const (
 	DefaultUDPPort         = 30464
 	DefaultBPS             = 9600
 	DefaultPollTimeoutMS   = 500
+	DefaultOrdersFileName  = "orders.json"
+	DefaultRecordingsDir   = "recordings"
+	DefaultAuditDir        = "audit"
 	DefaultTimezone        = "Europe/Berlin"
 	ShutdownModeOnline     = "Online"
 	ShutdownModeOffline    = "Offline"
@@ -106,6 +110,27 @@ type Config struct {
 	AppPush       AppPushConfig      `json:"app_push"`
 	Timings       TimingConfig       `json:"timings"`
 	Terminals     []TerminalConfig   `json:"terminals"`
+}
+
+// RecordingDir returns the resolved raw I/O recordings directory.
+func (c Config) RecordingDir() string {
+	if d := strings.TrimSpace(c.Recording.Dir); d != "" {
+		return d
+	}
+	return filepath.Join(c.DataDir, DefaultRecordingsDir)
+}
+
+// AuditDir returns the resolved audit trail directory.
+func (c Config) AuditDir() string {
+	if d := strings.TrimSpace(c.Audit.Dir); d != "" {
+		return d
+	}
+	return filepath.Join(c.DataDir, DefaultAuditDir)
+}
+
+// OrdersPath returns the path to the persistent orders store JSON file.
+func (c Config) OrdersPath() string {
+	return filepath.Join(c.DataDir, DefaultOrdersFileName)
 }
 
 // InfluxDBConfig configures an optional InfluxDB v2 Line Protocol HTTP sender
