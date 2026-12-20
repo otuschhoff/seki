@@ -13,7 +13,8 @@ type BadgeQueueItem struct {
 }
 
 // BadgeDirectoryEntry represents a badge-to-user mapping from TimeAccess
-// (dbo.PERSONAL optionally enriched with dbo.WEBBENUTZER, dbo.FIRMEN, and dbo.ZUTRITTSGRUPPEN).
+// (dbo.PERSONAL optionally enriched with dbo.WEBBENUTZER, dbo.FIRMEN,
+// dbo.ZUTRITTSGRUPPEN, and Active Directory sAMAccountName).
 type BadgeDirectoryEntry struct {
 	BadgeID         string `json:"badge_id"`
 	CompanyID       int    `json:"company_id"`
@@ -22,6 +23,7 @@ type BadgeDirectoryEntry struct {
 	DisplayName     string `json:"display_name"`
 	FirstName       string `json:"first_name,omitempty"`
 	LoginName       string `json:"login_name,omitempty"`
+	ADUsername      string `json:"ad_username,omitempty"`
 	Email           string `json:"email,omitempty"`
 	AccessGroup     string `json:"access_group,omitempty"`
 	AccessGroupName string `json:"access_group_name,omitempty"`

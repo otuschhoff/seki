@@ -29,6 +29,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 		groupFilter string
 		activeOnly  bool
 		showAll     bool
+		wide        bool
 		tf          tableFlags
 	)
 	cmd := &cobra.Command{
@@ -76,6 +77,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 				if wantSearch != "" &&
 					!strings.Contains(strings.ToLower(e.DisplayName), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.FirstName), wantSearch) &&
+					!strings.Contains(strings.ToLower(e.ADUsername), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.LoginName), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.Email), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.BadgeID), wantSearch) &&
@@ -90,6 +92,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 					e.EmployeeNo,
 					e.DisplayName,
 					e.FirstName,
+					e.ADUsername,
 					e.LoginName,
 					e.Email,
 					groupLabel,
@@ -97,9 +100,15 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 				}
 				if !e.Active {
 					muteRow(row)
+				} else if strings.TrimSpace(e.ADUsername) == "" {
+					toneRow(row, tblx.ToneWarning)
 				}
 				rows = append(rows, row)
 			}
+			loginCol := tblx.LeftColumn("Login")
+			loginCol.Hidden = !wide
+			emailCol := tblx.LeftColumn("Email")
+			emailCol.Hidden = !wide
 			model := tblx.Table{
 				Title: fmt.Sprintf("TimeAccess Badges & Users (%d)", len(rows)),
 				Columns: []tblx.Column{
@@ -108,8 +117,9 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 					tblx.RightColumn("EmpNo"),
 					tblx.LeftColumn("Name"),
 					tblx.LeftColumn("First Name"),
-					tblx.LeftColumn("Login"),
-					tblx.LeftColumn("Email"),
+					tblx.LeftColumn("sAMAccountName"),
+					loginCol,
+					emailCol,
 					tblx.LeftColumn("Access Group"),
 					tblx.LeftColumn("Active"),
 				},
@@ -123,6 +133,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&groupFilter, "group", "", "Filter by TimeAccess access group ID (PEZUTRITT) or name")
 	cmd.Flags().BoolVarP(&showAll, "all", "a", false, "Include employees without an assigned badge (badge ID 0)")
 	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "Only show employees with an assigned active badge")
+	cmd.Flags().BoolVarP(&wide, "wide", "w", false, "Show hidden Login and Email columns")
 	addTableFlags(cmd, &tf, "sekid-badge-list")
 	return cmd
 }

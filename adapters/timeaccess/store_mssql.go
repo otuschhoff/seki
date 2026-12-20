@@ -43,6 +43,8 @@ type MSSQLStore struct {
 	hasWebUser      bool
 	hasFirmen       bool
 	hasAccessGroups bool
+
+	adCache *adDirectoryCache
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -74,6 +76,7 @@ func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 	return &MSSQLStore{
 		db:         db,
 		badgeCache: make(map[string]badgeCacheEntry),
+		adCache:    newADDirectoryCacheFromDSN(dsn),
 	}, nil
 }
 

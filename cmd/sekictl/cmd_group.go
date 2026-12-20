@@ -110,6 +110,7 @@ func newGroupsListCmd(opts *rootOpts) *cobra.Command {
 func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 	var (
 		activeOnly bool
+		wide       bool
 		tf         tableFlags
 	)
 	cmd := &cobra.Command{
@@ -212,15 +213,22 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 					m.EmployeeNo,
 					m.DisplayName,
 					m.FirstName,
+					m.ADUsername,
 					m.LoginName,
 					m.Email,
 					m.Active,
 				}
 				if !m.Active {
 					muteRow(row)
+				} else if strings.TrimSpace(m.ADUsername) == "" {
+					toneRow(row, tblx.ToneWarning)
 				}
 				memberRows = append(memberRows, row)
 			}
+			loginCol := tblx.LeftColumn("Login")
+			loginCol.Hidden = !wide
+			emailCol := tblx.LeftColumn("Email")
+			emailCol.Hidden = !wide
 			membersTable := tblx.Table{
 				Title: fmt.Sprintf("Assigned Users & Badges (%d)", len(memberRows)),
 				Columns: []tblx.Column{
@@ -229,8 +237,9 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 					tblx.RightColumn("EmpNo"),
 					tblx.LeftColumn("Name"),
 					tblx.LeftColumn("First Name"),
-					tblx.LeftColumn("Login"),
-					tblx.LeftColumn("Email"),
+					tblx.LeftColumn("sAMAccountName"),
+					loginCol,
+					emailCol,
 					tblx.LeftColumn("Active"),
 				},
 				Rows: memberRows,
@@ -240,6 +249,7 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "Only list assigned users with an active badge")
+	cmd.Flags().BoolVarP(&wide, "wide", "w", false, "Show hidden Login and Email columns")
 	addTableFlags(cmd, &tf, "sekid-group-detail")
 	return cmd
 }

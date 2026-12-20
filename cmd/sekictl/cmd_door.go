@@ -218,6 +218,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 	var (
 		showUsers  bool
 		activeOnly bool
+		wide       bool
 		tf         tableFlags
 	)
 	cmd := &cobra.Command{
@@ -375,6 +376,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 						m.EmployeeNo,
 						m.DisplayName,
 						m.FirstName,
+						m.ADUsername,
 						m.LoginName,
 						m.Email,
 						groupLabel,
@@ -382,10 +384,16 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 					}
 					if !m.Active || !g.Active {
 						muteRow(row)
+					} else if strings.TrimSpace(m.ADUsername) == "" {
+						toneRow(row, tblx.ToneWarning)
 					}
 					userRows = append(userRows, row)
 				}
 			}
+			loginCol := tblx.LeftColumn("Login")
+			loginCol.Hidden = !wide
+			emailCol := tblx.LeftColumn("Email")
+			emailCol.Hidden = !wide
 			usersTable := tblx.Table{
 				Title: fmt.Sprintf("Users in Assigned Groups (%d)", len(userRows)),
 				Columns: []tblx.Column{
@@ -394,8 +402,9 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 					tblx.RightColumn("EmpNo"),
 					tblx.LeftColumn("Name"),
 					tblx.LeftColumn("First Name"),
-					tblx.LeftColumn("Login"),
-					tblx.LeftColumn("Email"),
+					tblx.LeftColumn("sAMAccountName"),
+					loginCol,
+					emailCol,
 					tblx.LeftColumn("Access Group"),
 					tblx.LeftColumn("Active"),
 				},
@@ -407,6 +416,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&showUsers, "show-users", false, "Also display all users/badges belonging to the assigned access groups")
 	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "Only show active access groups and active badges")
+	cmd.Flags().BoolVarP(&wide, "wide", "w", false, "Show hidden Login and Email columns")
 	addTableFlags(cmd, &tf, "sekid-door-detail")
 	return cmd
 }

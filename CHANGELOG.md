@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.24] - 2026-12-21
+
+### Added
+- **Active Directory `sAMAccountName` enrichment (`adapters/timeaccess`, `cmd/sekictl`):** Added automatic Kerberos LDAPS/StartTLS (`_ldap._tcp.<realm>` SRV discovery, 5m cached index, 30s error backoff) AD user correlation in `MSSQLStore.LoadBadgeDirectory` reusing the existing `sql_dsn` Kerberos credentials. Matches TimeAccess login (`WBNAME`), email (`PEMAIL`), employee number (`PENR`), or unambiguous `(givenName, sn)` to a lowercased AD `sAMAccountName` (`ADUsername`), displayed in `badge list`, `door show --show-users`, and `group show` and searchable via `--search`.
+- **Warning highlight & compact badge columns (`cmd/sekictl`):** Active badge rows with no matched AD `sAMAccountName` are highlighted yellow (`tblx.ToneWarning`); `Login` and `Email` columns are hidden by default and revealed with `-w, --wide`.
+
+### Fixed
+- **TimeAccess email column (`adapters/timeaccess`):** Read real email addresses from `dbo.PERSONAL.PEMAIL` (`varchar(255)`) instead of `dbo.WEBBENUTZER.WBEMAIL` (which is a `smallint` notification flag).
+
 ## [0.5.23] - 2026-12-21
 
 ### Changed

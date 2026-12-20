@@ -69,15 +69,19 @@ func formatTime(t time.Time) string {
 	return t.Local().Format(isoDateTimeFmt)
 }
 
-func muteRow(row tblx.Row) {
+func toneRow(row tblx.Row, tone tblx.Tone) {
 	for i, cell := range row {
 		if c, ok := cell.(tblx.Cell); ok {
-			c.Tone = tblx.ToneMuted
+			c.Tone = tone
 			row[i] = c
 		} else {
-			row[i] = tblx.Cell{Value: cell, Text: fmt.Sprint(cell), Tone: tblx.ToneMuted}
+			row[i] = tblx.Cell{Value: cell, Text: fmt.Sprint(cell), Tone: tone}
 		}
 	}
+}
+
+func muteRow(row tblx.Row) {
+	toneRow(row, tblx.ToneMuted)
 }
 
 func accessGroupStateCell(state string) tblx.Cell {

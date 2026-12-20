@@ -75,6 +75,7 @@ func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry
 			DisplayName:     "Mustermann",
 			FirstName:       "Max",
 			LoginName:       "mmuster",
+			ADUsername:      "mmustermann",
 			Email:           "max.mustermann@example.com",
 			AccessGroup:     "12",
 			AccessGroupName: "CORP IT with server room",
@@ -310,8 +311,12 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		t.Fatalf("badge list --all: err=%v out=%s", err, out)
 	}
 	out, _, err = execCLI(t, "--socket", sock, "badge", "list", "--badge", "113")
-	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmuster") || !strings.Contains(out, "Example Corp") || !strings.Contains(out, "CORP IT with server room") || strings.Contains(out, "Erika") {
-		t.Fatalf("badge list --badge 113: err=%v out=%s", err, out)
+	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmustermann") || strings.Contains(out, "mmuster ") || strings.Contains(out, "max.mustermann@example.com") || !strings.Contains(out, "Example Corp") || !strings.Contains(out, "CORP IT with server room") || strings.Contains(out, "Erika") {
+		t.Fatalf("badge list --badge 113 (default hides Login/Email): err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "badge", "list", "--badge", "113", "--wide")
+	if err != nil || !strings.Contains(out, "mmuster") || !strings.Contains(out, "max.mustermann@example.com") {
+		t.Fatalf("badge list --badge 113 --wide: err=%v out=%s", err, out)
 	}
 	out, _, err = execCLI(t, "--socket", sock, "door", "list", "--terminal", "0000")
 	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "192.0.2.101") || strings.Contains(out, "SiteA Serverraum") {

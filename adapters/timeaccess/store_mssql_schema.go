@@ -114,10 +114,7 @@ func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (hasVorname, hasEmail
 	var v, e, w, f, zg int
 	const probeQ = `SELECT
 		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEVNAME') IS NOT NULL THEN 1 ELSE 0 END,
-		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
-		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBEMAIL') IS NOT NULL
-		      AND HAS_PERMS_BY_NAME('dbo.WEBBENUTZER', 'OBJECT', 'SELECT') = 1
-		     THEN 1 ELSE 0 END,
+		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEMAIL') IS NOT NULL THEN 1 ELSE 0 END,
 		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
 		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBFINR') IS NOT NULL
 		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBPENR') IS NOT NULL
@@ -167,16 +164,14 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 		firstExpr = "COALESCE(P1.PEVNAME, '')"
 	}
 	emailExpr := "''"
+	if hasEmail {
+		emailExpr = "COALESCE(P1.PEMAIL, '')"
+	}
 	loginExpr := "''"
 	webJoin := ""
 	if hasWebUser {
 		loginExpr = "COALESCE(W.WBNAME, '')"
-		if hasEmail {
-			emailExpr = "COALESCE(W.WBEMAIL, '')"
-			webJoin = "OUTER APPLY (SELECT TOP 1 WBNAME, WBEMAIL FROM dbo.WEBBENUTZER W0 WHERE W0.WBFINR = P1.PEFINR AND W0.WBPENR = P1.PENR ORDER BY W0.WBAKTIV DESC, W0.WBNAME) W"
-		} else {
-			webJoin = "OUTER APPLY (SELECT TOP 1 WBNAME FROM dbo.WEBBENUTZER W0 WHERE W0.WBFINR = P1.PEFINR AND W0.WBPENR = P1.PENR ORDER BY W0.WBAKTIV DESC, W0.WBNAME) W"
-		}
+		webJoin = "OUTER APPLY (SELECT TOP 1 WBNAME FROM dbo.WEBBENUTZER W0 WHERE W0.WBFINR = P1.PEFINR AND W0.WBPENR = P1.PENR ORDER BY W0.WBAKTIV DESC, W0.WBNAME) W"
 	}
 	companyExpr := "''"
 	firmenJoin := ""
@@ -255,5 +250,13 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 		e.Active = e.BadgeID != "" && e.BadgeID != "0"
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if adIdx := s.adCache.getIndex(ctx); adIdx != nil {
+		for i := range out {
+			out[i].ADUsername = adIdx.Match(out[i])
+		}
+	}
+	return out, nil
 }
