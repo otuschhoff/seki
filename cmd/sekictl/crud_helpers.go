@@ -34,7 +34,13 @@ func saveEditedConfig(cmd *cobra.Command, cfg *config.Config, cfgPath string) er
 	return writeConfigOutput(cmd, *cfg, "", cfgPath)
 }
 
-func maybeReloadLive[R any](ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer, reload func(*control.Client) (R, error)) (*R, error) {
+func maybeReloadLive(
+	ctx context.Context,
+	opts *rootOpts,
+	noReload bool,
+	stderr io.Writer,
+	reload func(*control.Client, context.Context) (control.ReloadResponse, error),
+) (*control.ReloadResponse, error) {
 	if opts.offlineMode || noReload {
 		return nil, nil
 	}
@@ -44,29 +50,20 @@ func maybeReloadLive[R any](ctx context.Context, opts *rootOpts, noReload bool, 
 		_, _ = fmt.Fprintf(stderr, "Note: sekid is not reachable (%v); config saved to disk only.\n", pingErr)
 		return nil, nil
 	}
-	resp, err := reload(cl)
+	resp, err := reload(cl, ctx)
 	if err != nil {
 		return nil, fmt.Errorf("config saved, but live reload failed: %w", err)
 	}
 	return &resp, nil
 }
 
-func maybeReloadLiveDaemon(ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer) (*control.TerminalReloadResponse, error) {
-	return maybeReloadLive(ctx, opts, noReload, stderr, func(cl *control.Client) (control.TerminalReloadResponse, error) {
-		return cl.ReloadTerminals(ctx)
-	})
-}
-
-func maybeReloadLiveDoors(ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer) (*control.DoorReloadResponse, error) {
-	return maybeReloadLive(ctx, opts, noReload, stderr, func(cl *control.Client) (control.DoorReloadResponse, error) {
-		return cl.ReloadDoors(ctx)
-	})
-}
-
-func maybeReloadLiveGroups(ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer) (*control.GroupReloadResponse, error) {
-	return maybeReloadLive(ctx, opts, noReload, stderr, func(cl *control.Client) (control.GroupReloadResponse, error) {
-		return cl.ReloadGroups(ctx)
-	})
+func printCRUDResult(out io.Writer, summary string, reloaded *control.ReloadResponse) {
+	if reloaded != nil {
+		_, _ = fmt.Fprintf(out, "%s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
+			summary, reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "%s.\n", summary)
 }
 
 func newReloadCmd[R any](

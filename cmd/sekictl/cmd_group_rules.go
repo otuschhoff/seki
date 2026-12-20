@@ -101,7 +101,7 @@ func newGroupRuleListCmd(opts *rootOpts) *cobra.Command {
 					continue
 				}
 				for _, dr := range g.Doors {
-					if activeOnly && (dr.Disabled || dr.Days == "None") {
+					if activeOnly && (dr.Disabled || dr.Days == control.DayMaskNoneLabel) {
 						continue
 					}
 					if wantSource != "" && !strings.EqualFold(dr.Source, wantSource) {
@@ -139,7 +139,7 @@ func newGroupRuleListCmd(opts *rootOpts) *cobra.Command {
 						dr.ValidFrom,
 						dr.Source,
 					}
-					if !g.Active || dr.Disabled || dr.Days == "None" {
+					if !g.Active || dr.Disabled || dr.Days == control.DayMaskNoneLabel {
 						muteRow(row)
 					}
 					rows = append(rows, row)
@@ -336,18 +336,13 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			added := cfg.AccessRules[len(cfg.AccessRules)-1]
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added access rule %s (group %d -> door %s, %s-%s %s) to %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					added.EffectiveID(), added.GroupID, added.Door, added.FromHHMM, added.ToHHMM, control.FormatDayMask(added.DayMask), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added access rule %s (group %d -> door %s, %s-%s %s) to %s.\n",
-					added.EffectiveID(), added.GroupID, added.Door, added.FromHHMM, added.ToHHMM, control.FormatDayMask(added.DayMask), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Added access rule %s (group %d -> door %s, %s-%s %s) to %s", added.EffectiveID(), added.GroupID, added.Door, added.FromHHMM, added.ToHHMM, control.FormatDayMask(added.DayMask), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -449,18 +444,13 @@ func newGroupRuleModifyCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			updated := cfg.AccessRules[idx]
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified access rule %s (group %d -> door %s, %s-%s %s) in %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					updated.EffectiveID(), updated.GroupID, updated.Door, updated.FromHHMM, updated.ToHHMM, control.FormatDayMask(updated.DayMask), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified access rule %s (group %d -> door %s, %s-%s %s) in %s.\n",
-					updated.EffectiveID(), updated.GroupID, updated.Door, updated.FromHHMM, updated.ToHHMM, control.FormatDayMask(updated.DayMask), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Modified access rule %s (group %d -> door %s, %s-%s %s) in %s", updated.EffectiveID(), updated.GroupID, updated.Door, updated.FromHHMM, updated.ToHHMM, control.FormatDayMask(updated.DayMask), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -498,18 +488,13 @@ func newGroupRuleDeleteCmd(opts *rootOpts) *cobra.Command {
 			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted access rule %s from %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					removed.EffectiveID(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted access rule %s from %s.\n",
-					removed.EffectiveID(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Deleted access rule %s from %s", removed.EffectiveID(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}

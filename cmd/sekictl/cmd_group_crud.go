@@ -110,18 +110,13 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			added := cfg.AccessGroups[len(cfg.AccessGroups)-1]
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added access group %d (%s, code %s) to %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					added.ID, added.Name, added.Code, cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added access group %d (%s, code %s) to %s.\n",
-					added.ID, added.Name, added.Code, cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Added access group %d (%s, code %s) to %s", added.ID, added.Name, added.Code, cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -198,18 +193,13 @@ func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			updated := cfg.AccessGroups[idx]
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified access group %d (%s) in %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					updated.ID, updated.Name, cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified access group %d (%s) in %s.\n",
-					updated.ID, updated.Name, cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Modified access group %d (%s) in %s", updated.ID, updated.Name, cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -257,18 +247,13 @@ func newGroupsSetDisabledCmd(opts *rootOpts, disableVal bool) *cobra.Command {
 				return err
 			}
 			updated := cfg.AccessGroups[idx]
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s access group %d (%s) in %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					verb, updated.ID, updated.Name, cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s access group %d (%s) in %s.\n",
-					verb, updated.ID, updated.Name, cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("%s access group %d (%s) in %s", verb, updated.ID, updated.Name, cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -312,7 +297,7 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
-			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
 			if err != nil {
 				return err
 			}
@@ -320,14 +305,9 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 			if removedRules > 0 {
 				extra = fmt.Sprintf(" (also removed %d config rule(s))", removedRules)
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted access group %d (%s)%s from %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					removed.ID, removed.Name, extra, cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted access group %d (%s)%s from %s.\n",
-					removed.ID, removed.Name, extra, cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Deleted access group %d (%s)%s from %s", removed.ID, removed.Name, extra, cfgPath),
+				reloaded)
 			return nil
 		},
 	}

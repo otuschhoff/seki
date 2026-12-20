@@ -114,18 +114,13 @@ func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			addedTerm := cfg.Terminals[len(cfg.Terminals)-1]
-			reloaded, err := maybeReloadLiveDaemon(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadTerminals)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added terminal %s (%s, %s, addr %s) to %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					addedTerm.TerminalID(), addedTerm.Name, addedTerm.IP, addedTerm.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added terminal %s (%s, %s, addr %s) to %s.\n",
-					addedTerm.TerminalID(), addedTerm.Name, addedTerm.IP, addedTerm.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Added terminal %s (%s, %s, addr %s) to %s", addedTerm.TerminalID(), addedTerm.Name, addedTerm.IP, addedTerm.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -278,18 +273,13 @@ func newTerminalsModifyCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			updatedTerm := cfg.Terminals[idx]
-			reloaded, err := maybeReloadLiveDaemon(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadTerminals)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified terminal %s (%s, %s, addr %s) in %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					updatedTerm.TerminalID(), updatedTerm.Name, updatedTerm.IP, updatedTerm.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified terminal %s (%s, %s, addr %s) in %s.\n",
-					updatedTerm.TerminalID(), updatedTerm.Name, updatedTerm.IP, updatedTerm.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Modified terminal %s (%s, %s, addr %s) in %s", updatedTerm.TerminalID(), updatedTerm.Name, updatedTerm.IP, updatedTerm.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -336,18 +326,13 @@ func newTerminalsDeleteCmd(opts *rootOpts) *cobra.Command {
 			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
-			reloaded, err := maybeReloadLiveDaemon(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadTerminals)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted terminal %s (%s, %s, addr %s) from %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					removedTerm.TerminalID(), removedTerm.Name, removedTerm.IP, removedTerm.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted terminal %s (%s, %s, addr %s) from %s.\n",
-					removedTerm.TerminalID(), removedTerm.Name, removedTerm.IP, removedTerm.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Deleted terminal %s (%s, %s, addr %s) from %s", removedTerm.TerminalID(), removedTerm.Name, removedTerm.IP, removedTerm.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}

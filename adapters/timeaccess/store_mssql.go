@@ -77,6 +77,17 @@ func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 	}, nil
 }
 
+func (s *MSSQLStore) queryCtx(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if s.db == nil {
+		return nil, func() {}, errors.New("TimeAccess: sql.DB is nil")
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}, nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	return qCtx, cancel, nil
+}
+
 // Ping verifies live SQL Server connectivity within sqlPingTimeout.
 func (s *MSSQLStore) Ping(ctx context.Context) error {
 	if s.db == nil {
@@ -98,10 +109,10 @@ func (s *MSSQLStore) Close() error {
 }
 
 func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	const q = `SELECT TEINDEX, COALESCE(TEBEZ,''), COALESCE(TELINIE,''), COALESCE(TENR,''),
@@ -144,6 +155,12 @@ func (s *MSSQLStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueu
 }
 
 func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+
 	// Latest valid-from record per employee matching LegacyBridge's active-employee-query.
 	// Column names PEAUSWEIS and PEZUTRITT are verified against live sql01:TimeAccess dbo.PERSONAL.
 	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), CAST(P1.PEAUSWEIS AS bigint)), ''),
@@ -168,7 +185,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	}
 	q += " ORDER BY P1.PEFINR, P1.PENR"
 
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.db.QueryContext(qCtx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query PERSONAL: %w", err)
 	}
@@ -197,10 +214,10 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 }
 
 func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	const q = `SELECT COALESCE(Z.ZULFD, 0), Z.ZULNR, COALESCE(CONVERT(varchar(16), G.ZGBEZGR), ''), Z.ZUTERMINAL,
@@ -243,10 +260,10 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 
 // LoadAccessGroups queries dbo.ZUTRITTSGRUPPEN for all defined access groups.
 func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	const q = `SELECT ZGLNR, COALESCE(CONVERT(varchar(16), ZGBEZGR), ''), COALESCE(ZGNAME, ''), COALESCE(ZGLKZ, 0)
@@ -274,10 +291,10 @@ func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error
 // PopBadgeQueue atomically drains dbo.AUSWEISWARTESCHLANGE using SQL Server
 // DELETE ... OUTPUT DELETED so concurrently inserted badge updates are never lost.
 func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	rows, err := s.db.QueryContext(qCtx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`)
@@ -303,10 +320,10 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 }
 
 func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
-	if s.db == nil {
-		return false, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return false, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	res, err := s.db.ExecContext(qCtx,
@@ -327,7 +344,13 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if b.Kind == BookingKindStatus {
 		return nil
 	}
-	finr, penr, err := s.lookupEmployeeByBadge(ctx, b.CompanyID, b.BadgeID)
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
+	finr, penr, err := s.lookupEmployeeByBadge(qCtx, b.CompanyID, b.BadgeID)
 	if err != nil {
 		return err
 	}
@@ -339,7 +362,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		if b.Code == "a0" {
 			zdb = 0
 		}
-		_, err := s.db.ExecContext(ctx, q,
+		_, err := s.db.ExecContext(qCtx, q,
 			sql.Named("finr", finr),
 			sql.Named("penr", penr),
 			sql.Named("zeit", b.Timestamp),
@@ -358,7 +381,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	}
 	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
 		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
-	_, err = s.db.ExecContext(ctx, q,
+	_, err = s.db.ExecContext(qCtx, q,
 		sql.Named("finr", float64(finr)),
 		sql.Named("aus", badgeNum),
 		sql.Named("penr", float64(penr)),
@@ -389,9 +412,15 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 	}
 	s.cacheMu.RUnlock()
 
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer cancel()
+
 	var finr int
 	var penr float64
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(qCtx,
 		`SELECT TOP 1 PEFINR, PENR FROM dbo.PERSONAL
 		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), CAST(PEAUSWEIS AS bigint)))) IN (@b1, @b2)
 		 ORDER BY PEGUELTIG_AB DESC`,
@@ -459,7 +488,13 @@ func safeFloatToInt(v float64) (int, error) {
 }
 
 func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) error {
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
 	const q = `INSERT INTO dbo.EREIGNIS (Ebene, Datum, Benutzer, Nachricht) VALUES (@lvl, GETDATE(), 'Online', @msg)`
-	_, err := s.db.ExecContext(ctx, q, sql.Named("lvl", level), sql.Named("msg", msg))
+	_, err = s.db.ExecContext(qCtx, q, sql.Named("lvl", level), sql.Named("msg", msg))
 	return err
 }

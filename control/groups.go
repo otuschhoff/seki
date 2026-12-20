@@ -16,13 +16,14 @@ const (
 	ruleSourceConfig          = "config"
 )
 
-// Access group state constants.
+// Access group state and day-mask label constants.
 const (
 	AccessGroupStateActive     = "active"
 	AccessGroupStateDisabled   = "disabled"
 	AccessGroupStateDeleted    = "deleted"
 	AccessGroupStateNoRules    = "no-rules"
 	AccessGroupStateNoSchedule = "no-schedule"
+	DayMaskNoneLabel           = "None"
 )
 
 // FormatDayMask converts a 7-character Mon..Sun '0'/'1' bitmask into a compact
@@ -39,7 +40,7 @@ func FormatDayMask(mask string) string {
 	case config.DayMaskWeekend:
 		return "Sat-Sun"
 	case config.DayMaskNone, "":
-		return "None"
+		return DayMaskNoneLabel
 	}
 	dayNames := [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 	var active []string
@@ -49,7 +50,7 @@ func FormatDayMask(mask string) string {
 		}
 	}
 	if len(active) == 0 {
-		return "None"
+		return DayMaskNoneLabel
 	}
 	return strings.Join(active, ",")
 }
@@ -191,7 +192,7 @@ func BuildAccessGroups(
 
 		for _, r := range grules {
 			days := FormatDayMask(r.DayMask)
-			if days != "None" {
+			if days != DayMaskNoneLabel {
 				hasEnabledDays = true
 			}
 			if r.ValidFrom > latestValid {
@@ -272,9 +273,9 @@ func BuildAccessGroups(
 		for _, cr := range cgrules {
 			days := FormatDayMask(cr.DayMask)
 			if cr.Disabled {
-				days = "None"
+				days = DayMaskNoneLabel
 			}
-			if !cr.Disabled && days != "None" {
+			if !cr.Disabled && days != DayMaskNoneLabel {
 				hasEnabledDays = true
 			}
 			if cr.ValidFrom > latestValid {

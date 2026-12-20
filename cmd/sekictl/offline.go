@@ -547,11 +547,22 @@ func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupIn
 		tErr     error
 		wg       sync.WaitGroup
 	)
-	wg.Add(4)
-	go func() { defer wg.Done(); groups, gErr = rawStore.LoadAccessGroups(ctx) }()
-	go func() { defer wg.Done(); rules, rErr = rawStore.LoadAccessRules(ctx) }()
-	go func() { defer wg.Done(); badges, bErr = rawStore.LoadBadgeDirectory(ctx) }()
-	go func() { defer wg.Done(); sqlTerms, tErr = r.loadSQLTerminals(ctx) }()
+	runSafe := func(label string, errDst *error, fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					*errDst = fmt.Errorf("internal panic in %s: %v", label, rec)
+				}
+			}()
+			*errDst = fn()
+		}()
+	}
+	runSafe("LoadAccessGroups", &gErr, func() error { var e error; groups, e = rawStore.LoadAccessGroups(ctx); return e })
+	runSafe("LoadAccessRules", &rErr, func() error { var e error; rules, e = rawStore.LoadAccessRules(ctx); return e })
+	runSafe("LoadBadgeDirectory", &bErr, func() error { var e error; badges, e = rawStore.LoadBadgeDirectory(ctx); return e })
+	runSafe("loadSQLTerminals", &tErr, func() error { var e error; sqlTerms, e = r.loadSQLTerminals(ctx); return e })
 	wg.Wait()
 
 	if gErr != nil {

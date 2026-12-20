@@ -91,29 +91,22 @@ type TerminalProbeResponse struct {
 	Results []TerminalProbeResult `json:"results"`
 }
 
-// TerminalReloadResponse is returned by POST /v1/terminals/reload.
-type TerminalReloadResponse struct {
+// ReloadResponse summarizes a hot-reload operation across terminals, doors, or groups/rules.
+type ReloadResponse struct {
 	Added   int `json:"added"`
 	Updated int `json:"updated"`
 	Removed int `json:"removed"`
 	Total   int `json:"total"`
 }
+
+// TerminalReloadResponse is returned by POST /v1/terminals/reload.
+type TerminalReloadResponse = ReloadResponse
 
 // DoorReloadResponse is returned by POST /v1/doors/reload.
-type DoorReloadResponse struct {
-	Added   int `json:"added"`
-	Updated int `json:"updated"`
-	Removed int `json:"removed"`
-	Total   int `json:"total"`
-}
+type DoorReloadResponse = ReloadResponse
 
 // GroupReloadResponse is returned by POST /v1/groups/reload.
-type GroupReloadResponse struct {
-	Added   int `json:"added"`
-	Updated int `json:"updated"`
-	Removed int `json:"removed"`
-	Total   int `json:"total"`
-}
+type GroupReloadResponse = ReloadResponse
 
 // DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
 type DBConfigResponse struct {

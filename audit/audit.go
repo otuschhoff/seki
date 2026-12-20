@@ -7,6 +7,7 @@
 package audit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,6 +241,31 @@ func (t *Trail) Close() error {
 	return errors.Join(t.cfgWriter.close(), t.termWriter.close())
 }
 
+var auditBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 256))
+	},
+}
+
+const maxPooledAuditBufCap = 8 * 1024
+
+func encodeAuditLine(ev any) ([]byte, func(), error) {
+	buf := auditBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if err := json.NewEncoder(buf).Encode(ev); err != nil {
+		if buf.Cap() <= maxPooledAuditBufCap {
+			auditBufPool.Put(buf)
+		}
+		return nil, func() {}, err
+	}
+	release := func() {
+		if buf.Cap() <= maxPooledAuditBufCap {
+			auditBufPool.Put(buf)
+		}
+	}
+	return buf.Bytes(), release, nil
+}
+
 // RecordConfigChange parses and persists an outbound TermProto terminal command
 // when config auditing is enabled. Fast-path returns immediately when disabled.
 func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackStatus string, sendErr error) {
@@ -260,11 +286,11 @@ func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackSt
 	if sendErr != nil {
 		ev.Error = sendErr.Error()
 	}
-	raw, err := json.Marshal(ev)
+	raw, release, err := encodeAuditLine(ev)
 	if err != nil {
 		return
 	}
-	raw = append(raw, '\n')
+	defer release()
 	activeFile, rotated, err := t.cfgWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing config audit entry", "err", err)
@@ -301,11 +327,11 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 		Seq:        seq,
 		Raw:        record,
 	}
-	raw, err := json.Marshal(ev)
+	raw, release, err := encodeAuditLine(ev)
 	if err != nil {
 		return
 	}
-	raw = append(raw, '\n')
+	defer release()
 	activeFile, rotated, err := t.termWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing terminal audit entry", "err", err)

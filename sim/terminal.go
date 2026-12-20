@@ -136,6 +136,11 @@ func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []
 }
 
 func (t *Terminal) loop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.logger.Error("panic recovered in sim-terminal receive loop", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	buf := make([]byte, simUDPReadBufSize)
 	for {
 		n, from, err := t.conn.ReadFromUDP(buf)

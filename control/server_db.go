@@ -11,7 +11,12 @@ import (
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 )
 
-const dbReadFlightTimeout = 15 * time.Second
+const (
+	dbReadFlightTimeout  = 15 * time.Second
+	dbFlightBadges       = "badges"
+	dbFlightGroups       = "groups"
+	dbFlightSQLTerminals = "sql-terminals"
+)
 
 type dbReadFlight struct {
 	done chan struct{}
@@ -21,7 +26,8 @@ type dbReadFlight struct {
 
 // coalesceDBRead deduplicates concurrent identical read-only DB IPC calls so
 // multiple simultaneous sekictl operators share one SQL round-trip.
-func (s *Server) coalesceDBRead(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, error) {
+func coalesceDBRead[T any](s *Server, ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
 	s.dbReadMu.Lock()
 	flight, joined := s.dbReadFlights[key]
 	if !joined {
@@ -59,10 +65,31 @@ func (s *Server) coalesceDBRead(ctx context.Context, key string, fn func(context
 
 	select {
 	case <-flight.done:
-		return flight.val, flight.err
+		if flight.err != nil {
+			return zero, flight.err
+		}
+		typed, ok := flight.val.(T)
+		if !ok {
+			return zero, nil
+		}
+		return typed, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return zero, ctx.Err()
 	}
+}
+
+func (s *Server) runSafeDBRead(wg *sync.WaitGroup, label string, errDst *error, fn func() error) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("panic recovered in parallel DB read", "query", label, "panic", rec, "stack", string(debug.Stack()))
+				*errDst = fmt.Errorf("internal panic in %s: %v", label, rec)
+			}
+		}()
+		*errDst = fn()
+	}()
 }
 
 func (s *Server) handleDBConfig(w http.ResponseWriter, _ *http.Request) {
@@ -99,20 +126,18 @@ func (s *Server) handleDBBadges(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
 		return
 	}
-	val, err := s.coalesceDBRead(r.Context(), "badges", func(ctx context.Context) (any, error) {
-		return inv.ListBadges(ctx)
-	})
+	badges, err := coalesceDBRead(s, r.Context(), dbFlightBadges, inv.ListBadges)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, BadgesResponse{Badges: val.([]TimeAccess.BadgeDirectoryEntry)})
+	writeJSON(w, http.StatusOK, BadgesResponse{Badges: badges})
 }
 
 func (s *Server) handleDBDoors(w http.ResponseWriter, r *http.Request) {
 	cfg := s.daemon.Config()
 	if inv, ok := s.db.(DBInventoryProvider); ok && s.db != nil {
-		sqlTerms, err := inv.ListSQLTerminals(r.Context())
+		sqlTerms, err := coalesceDBRead(s, r.Context(), dbFlightSQLTerminals, inv.ListSQLTerminals)
 		if err != nil {
 			s.logger.Warn("failed loading SQL terminals for door mapping; falling back to config-only", "err", err)
 		} else {
@@ -135,25 +160,31 @@ func (s *Server) handleDBGroups(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
 		return
 	}
-	val, err := s.coalesceDBRead(r.Context(), "groups", func(ctx context.Context) (any, error) {
+	groups, err := coalesceDBRead(s, r.Context(), dbFlightGroups, func(ctx context.Context) ([]AccessGroupInfo, error) {
 		var (
-			groups   []TimeAccess.AccessGroup
-			rules    []TimeAccess.AccessRule
-			badges   []TimeAccess.BadgeDirectoryEntry
-			sqlTerms []TimeAccess.Terminal
-			gErr     error
-			rErr     error
-			bErr     error
-			tErr     error
-			wg       sync.WaitGroup
+			sqlGroups []TimeAccess.AccessGroup
+			rules     []TimeAccess.AccessRule
+			badges    []TimeAccess.BadgeDirectoryEntry
+			sqlTerms  []TimeAccess.Terminal
+			gErr      error
+			rErr      error
+			bErr      error
+			tErr      error
+			wg        sync.WaitGroup
 		)
-		wg.Add(2)
-		go func() { defer wg.Done(); groups, gErr = grpProv.ListAccessGroups(ctx) }()
-		go func() { defer wg.Done(); rules, rErr = grpProv.ListAccessRules(ctx) }()
+		s.runSafeDBRead(&wg, "ListAccessGroups", &gErr, func() error { var e error; sqlGroups, e = grpProv.ListAccessGroups(ctx); return e })
+		s.runSafeDBRead(&wg, "ListAccessRules", &rErr, func() error { var e error; rules, e = grpProv.ListAccessRules(ctx); return e })
 		if inv, hasInv := s.db.(DBInventoryProvider); hasInv {
-			wg.Add(2)
-			go func() { defer wg.Done(); badges, bErr = inv.ListBadges(ctx) }()
-			go func() { defer wg.Done(); sqlTerms, tErr = inv.ListSQLTerminals(ctx) }()
+			s.runSafeDBRead(&wg, "ListBadges", &bErr, func() error {
+				var e error
+				badges, e = coalesceDBRead(s, ctx, dbFlightBadges, inv.ListBadges)
+				return e
+			})
+			s.runSafeDBRead(&wg, "ListSQLTerminals", &tErr, func() error {
+				var e error
+				sqlTerms, e = coalesceDBRead(s, ctx, dbFlightSQLTerminals, inv.ListSQLTerminals)
+				return e
+			})
 		}
 		wg.Wait()
 
@@ -170,11 +201,11 @@ func (s *Server) handleDBGroups(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("failed loading SQL terminals for group summary", "err", tErr)
 		}
 		doors := BuildDoorMappings(cfg, sqlTerms)
-		return BuildAccessGroups(groups, rules, badges, doors, cfg.AccessGroups, cfg.AccessRules), nil
+		return BuildAccessGroups(sqlGroups, rules, badges, doors, cfg.AccessGroups, cfg.AccessRules), nil
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, GroupsResponse{Groups: val.([]AccessGroupInfo)})
+	writeJSON(w, http.StatusOK, GroupsResponse{Groups: groups})
 }

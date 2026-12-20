@@ -318,7 +318,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 					dr.Days,
 					dr.ValidFrom,
 				}
-				if !g.Active || dr.Days == "None" || g.UsersTotal == 0 {
+				if !g.Active || dr.Days == control.DayMaskNoneLabel || g.UsersTotal == 0 {
 					muteRow(row)
 					if g.UsersTotal == 0 {
 						row[doorGroupBadgesColIdx] = badgesCell

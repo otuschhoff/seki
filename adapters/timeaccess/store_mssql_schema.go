@@ -2,7 +2,6 @@ package TimeAccess
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -36,10 +35,10 @@ var requiredTimeAccessTables = []struct {
 // TimeAccess table required by seki exists and that the SQL login holds
 // the required privileges.
 func (s *MSSQLStore) VerifySchema(ctx context.Context) ([]TableCheck, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	checkCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	const q = `
@@ -152,10 +151,10 @@ func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (hasVorname, hasEmail
 // badge-to-user mappings including first name, email, portal login, company
 // name, and access-group name.
 func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error) {
-	if s.db == nil {
-		return nil, errors.New("TimeAccess: sql.DB is nil")
+	qCtx, cancel, err := s.queryCtx(ctx)
+	if err != nil {
+		return nil, err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
 	hasVorname, hasEmail, hasWebUser, hasFirmen, hasAccessGroups, err := s.probeBadgeSchema(qCtx)

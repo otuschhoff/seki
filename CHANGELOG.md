@@ -3,6 +3,18 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.18] - 2026-12-20
+
+### Fixed
+- **Panic safety, type-safe DB coalescing & uniform SQL query guards (`control`, `adapters/timeaccess`, `sim`, `cmd/sekictl`):**
+  - Made `coalesceDBRead[T any]` generic (eliminating unchecked type assertions), added panic-safe `runSafeDBRead` around all parallel SQL goroutines in `handleDBGroups` and `offlineReader.ListGroups`, coalesced `GET /v1/db/doors` via shared `dbFlightSQLTerminals`, and added outer panic recovery to `sim.Terminal.loop`.
+  - Unified `s.db == nil` checks and default `sqlPingTimeout` deadlines via `MSSQLStore.queryCtx(ctx)` across all read and write SQL methods.
+
+### Changed
+- **Audit buffer pooling & CRUD deduplication (`audit`, `control`, `cmd/sekictl`):**
+  - Pooled JSON encoder buffers (`auditBufPool`, 8 KiB cap) in `audit.Trail.RecordConfigChange` and `RecordTerminalEvent`.
+  - Unified `control.ReloadResponse` (aliasing `TerminalReloadResponse`, `DoorReloadResponse`, `GroupReloadResponse`), removed trivial `maybeReloadLive*` wrappers, extracted `printCRUDResult` across all 13 `sekictl` CRUD handlers, and exported `control.DayMaskNoneLabel`.
+
 ## [0.5.17] - 2026-12-20
 
 ### Fixed

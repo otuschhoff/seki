@@ -98,18 +98,13 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			addedDoor := cfg.Doors[len(cfg.Doors)-1]
-			reloaded, err := maybeReloadLiveDoors(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added door %s (%s, addr %s) to %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					addedDoor.DoorID(), addedDoor.Name, addedDoor.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added door %s (%s, addr %s) to %s.\n",
-					addedDoor.DoorID(), addedDoor.Name, addedDoor.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Added door %s (%s, addr %s) to %s", addedDoor.DoorID(), addedDoor.Name, addedDoor.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -255,18 +250,13 @@ func newDoorsModifyCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			updatedDoor := cfg.Doors[idx]
-			reloaded, err := maybeReloadLiveDoors(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified door %s (%s, addr %s) in %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					updatedDoor.DoorID(), updatedDoor.Name, updatedDoor.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Modified door %s (%s, addr %s) in %s.\n",
-					updatedDoor.DoorID(), updatedDoor.Name, updatedDoor.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Modified door %s (%s, addr %s) in %s", updatedDoor.DoorID(), updatedDoor.Name, updatedDoor.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}
@@ -305,18 +295,13 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
-			reloaded, err := maybeReloadLiveDoors(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
+			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
 			if err != nil {
 				return err
 			}
-			if reloaded != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted door %s (%s, addr %s) from %s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-					removedDoor.DoorID(), removedDoor.Name, removedDoor.TermProtoAddress(), cfgPath,
-					reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted door %s (%s, addr %s) from %s.\n",
-					removedDoor.DoorID(), removedDoor.Name, removedDoor.TermProtoAddress(), cfgPath)
-			}
+			printCRUDResult(cmd.OutOrStdout(),
+				fmt.Sprintf("Deleted door %s (%s, addr %s) from %s", removedDoor.DoorID(), removedDoor.Name, removedDoor.TermProtoAddress(), cfgPath),
+				reloaded)
 			return nil
 		},
 	}

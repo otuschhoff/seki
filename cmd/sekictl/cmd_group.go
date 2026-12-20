@@ -177,7 +177,7 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 					dr.Days,
 					dr.ValidFrom,
 				}
-				if dr.Days == "None" {
+				if dr.Days == control.DayMaskNoneLabel {
 					muteRow(row)
 				}
 				doorRows = append(doorRows, row)
