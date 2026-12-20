@@ -46,7 +46,8 @@ type Server struct {
 	probeMu      sync.Mutex
 	probeFlights map[string]*probeFlight
 
-	reloadFn func(ctx context.Context) (TerminalReloadResponse, error)
+	reloadFn     func(ctx context.Context) (TerminalReloadResponse, error)
+	doorReloadFn func(ctx context.Context) (DoorReloadResponse, error)
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -118,6 +119,30 @@ func (s *Server) handleReloadTerminals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// SetDoorReloader registers a callback invoked by POST /v1/doors/reload
+// to reload door and terminal definitions from the daemon's configuration file.
+func (s *Server) SetDoorReloader(fn func(ctx context.Context) (DoorReloadResponse, error)) {
+	s.mu.Lock()
+	s.doorReloadFn = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) handleReloadDoors(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.doorReloadFn
+	s.mu.Unlock()
+	if fn == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "door reload is not configured"})
+		return
+	}
+	resp, err := fn(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // Endpoint returns the configured socket or named pipe path.
 func (s *Server) Endpoint() string {
 	return s.endpoint
@@ -136,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/db/badges", s.handleDBBadges)
 	mux.HandleFunc("GET /v1/db/doors", s.handleDBDoors)
 	mux.HandleFunc("POST /v1/terminals/reload", s.handleReloadTerminals)
+	mux.HandleFunc("POST /v1/doors/reload", s.handleReloadDoors)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)

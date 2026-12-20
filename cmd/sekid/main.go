@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.13"
+var version = "0.5.14"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -218,11 +218,28 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		if reloadErr != nil {
 			return control.TerminalReloadResponse{}, reloadErr
 		}
+		daemon.ReloadDoors(newCfg.Doors)
 		return control.TerminalReloadResponse{
 			Added:   added,
 			Updated: updated,
 			Removed: removed,
 			Total:   len(newCfg.Terminals),
+		}, nil
+	})
+	ctrlSrv.SetDoorReloader(func(_ context.Context) (control.DoorReloadResponse, error) {
+		newCfg, loadErr := config.Load(f.cfgPath)
+		if loadErr != nil {
+			return control.DoorReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+		}
+		if _, _, _, reloadErr := daemon.ReloadTerminals(newCfg.Terminals); reloadErr != nil {
+			return control.DoorReloadResponse{}, reloadErr
+		}
+		added, updated, removed := daemon.ReloadDoors(newCfg.Doors)
+		return control.DoorReloadResponse{
+			Added:   added,
+			Updated: updated,
+			Removed: removed,
+			Total:   len(newCfg.Doors),
 		}, nil
 	})
 	if err := ctrlSrv.Start(ctx); err != nil {

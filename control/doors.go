@@ -41,9 +41,27 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 		}
 		return nil
 	}
+	findControllerByRef := func(ref string) *config.TerminalConfig {
+		q := strings.TrimSpace(ref)
+		if q == "" {
+			return nil
+		}
+		for i := range cfg.Terminals {
+			tc := &cfg.Terminals[i]
+			if tc.TerminalID() == q || tc.TermProtoAddress() == q || tc.IP == q || strings.EqualFold(tc.Name, q) {
+				return tc
+			}
+		}
+		return nil
+	}
 
-	seenAddr := make(map[string]struct{}, len(sqlTerms))
-	out := make([]DoorInfo, 0, len(sqlTerms)+len(cfg.Terminals))
+	doorOverrides := make(map[string]config.DoorConfig, len(cfg.Doors))
+	for _, dc := range cfg.Doors {
+		doorOverrides[dc.TermProtoAddress()] = dc
+	}
+
+	seenAddr := make(map[string]struct{}, len(sqlTerms)+len(cfg.Doors))
+	out := make([]DoorInfo, 0, len(sqlTerms)+len(cfg.Doors)+len(cfg.Terminals))
 
 	for _, st := range sqlTerms {
 		if strings.EqualFold(strings.TrimSpace(st.Type), "Gruppe") {
@@ -66,7 +84,15 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			AccessEnabled: st.AccessEnabled,
 			Source:        doorSourceSQLOnly,
 		}
-		if ctrl := findController(gid, did); ctrl != nil {
+		dc, hasOverride := doorOverrides[addr]
+		var ctrl *config.TerminalConfig
+		if hasOverride && dc.Controller != "" {
+			ctrl = findControllerByRef(dc.Controller)
+		}
+		if ctrl == nil {
+			ctrl = findController(gid, did)
+		}
+		if ctrl != nil {
 			di.Active = st.Active && !ctrl.Disabled
 			di.ControllerID = ctrl.TerminalID()
 			di.ControllerAddr = ctrl.TermProtoAddress()
@@ -74,6 +100,66 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			di.ControllerIP = ctrl.IP
 			di.ControllerModel = ctrl.Model
 			di.Source = doorSourceSQLAndConfig
+		}
+		if hasOverride {
+			if strings.TrimSpace(dc.Name) != "" {
+				di.Name = strings.TrimSpace(dc.Name)
+			}
+			if strings.TrimSpace(dc.Type) != "" {
+				di.Type = strings.TrimSpace(dc.Type)
+			}
+			if dc.AccessEnabled != nil {
+				di.AccessEnabled = *dc.AccessEnabled
+			}
+			if dc.Disabled {
+				di.Active = false
+			}
+			di.Source = doorSourceSQLAndConfig
+		}
+		out = append(out, di)
+	}
+
+	// Emit explicit config-defined doors not already covered by SQL.
+	for _, dc := range cfg.Doors {
+		addr, err := TermProto.FormatAddress(dc.GID, dc.DID)
+		if err != nil {
+			continue
+		}
+		if _, exists := seenAddr[addr]; exists {
+			continue
+		}
+		seenAddr[addr] = struct{}{}
+		ctrl := findControllerByRef(dc.Controller)
+		if ctrl == nil {
+			ctrl = findController(dc.GID, dc.DID)
+		}
+		accessEnabled := true
+		if dc.AccessEnabled != nil {
+			accessEnabled = *dc.AccessEnabled
+		}
+		active := !dc.Disabled
+		di := DoorInfo{
+			Index:         dc.GID*256 + dc.DID,
+			DoorID:        dc.DoorID(),
+			Address:       addr,
+			GID:           dc.GID,
+			DID:           dc.DID,
+			Name:          strings.TrimSpace(dc.Name),
+			Type:          strings.TrimSpace(dc.Type),
+			Active:        active,
+			AccessEnabled: accessEnabled,
+			Source:        doorSourceConfigOnly,
+		}
+		if ctrl != nil {
+			di.Active = active && !ctrl.Disabled
+			di.ControllerID = ctrl.TerminalID()
+			di.ControllerAddr = ctrl.TermProtoAddress()
+			di.ControllerName = ctrl.Name
+			di.ControllerIP = ctrl.IP
+			di.ControllerModel = ctrl.Model
+			if di.Name == "" {
+				di.Name = fmt.Sprintf("%s door %02d", ctrl.Name, dc.DID)
+			}
 		}
 		out = append(out, di)
 	}

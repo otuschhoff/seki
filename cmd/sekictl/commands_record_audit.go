@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -21,14 +22,11 @@ func newRecordCmd(opts *rootOpts) *cobra.Command {
 		Use:     "record",
 		Aliases: []string{"rec"},
 		Short:   "Manage and inspect rotating raw UDP I/O recordings for post-mortem / replay",
-		GroupID: groupDaemon,
 	}
 	parent.AddCommand(
 		newRecordStatusCmd(opts),
-		newRecordEnableCmd(opts),
-		newRecordDisableCmd(opts),
-		newRecordSetMaxSizeCmd(opts),
-		newRecordListCmd(opts),
+		newRecordConfigCmd(opts),
+		newRecordFilesCmd(opts),
 		newRecordShowCmd(opts),
 	)
 	return parent
@@ -72,24 +70,44 @@ func newRecordStatusCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
-func newRecordEnableCmd(opts *rootOpts) *cobra.Command {
+func newRecordConfigCmd(opts *rootOpts) *cobra.Command {
 	var (
+		enable  bool
+		disable bool
 		maxSize string
 		tf      tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:   "enable",
-		Short: "Enable raw UDP I/O recording at runtime",
-		Args:  cobra.NoArgs,
+		Use:     "config",
+		Aliases: []string{"set"},
+		Short:   "Configure raw UDP I/O recording at runtime (enable/disable, max storage)",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			on := true
-			req := control.RecordingConfigRequest{Enabled: &on}
-			if strings.TrimSpace(maxSize) != "" {
+			if enable && disable {
+				return errors.New("cannot specify both --enable and --disable")
+			}
+			var req control.RecordingConfigRequest
+			changed := false
+			if enable {
+				on := true
+				req.Enabled = &on
+				changed = true
+			}
+			if disable {
+				off := false
+				req.Enabled = &off
+				changed = true
+			}
+			if cmd.Flags().Changed("max-size") {
 				b, err := parseByteSize(maxSize)
 				if err != nil {
 					return err
 				}
 				req.MaxBytes = &b
+				changed = true
+			}
+			if !changed {
+				return errors.New("specify at least one of --enable, --disable, or --max-size")
 			}
 			cl := opts.client()
 			defer cl.Close()
@@ -100,61 +118,18 @@ func newRecordEnableCmd(opts *rootOpts) *cobra.Command {
 			return renderRecordStatus(cmd, st, tf)
 		},
 	}
-	cmd.Flags().StringVar(&maxSize, "max-size", "", "Optional max storage cap (e.g. 100MB, 1GB, 512KB)")
+	cmd.Flags().BoolVar(&enable, "enable", false, "Enable raw UDP I/O recording")
+	cmd.Flags().BoolVar(&disable, "disable", false, "Disable raw UDP I/O recording")
+	cmd.Flags().StringVar(&maxSize, "max-size", "", "Max storage cap (e.g. 100MB, 1GB, 512KB)")
 	addTableFlags(cmd, &tf, "sekid-record-status")
 	return cmd
 }
 
-func newRecordDisableCmd(opts *rootOpts) *cobra.Command {
+func newRecordFilesCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
-		Use:   "disable",
-		Short: "Disable raw UDP I/O recording at runtime",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			off := false
-			cl := opts.client()
-			defer cl.Close()
-			st, err := cl.SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{Enabled: &off})
-			if err != nil {
-				return err
-			}
-			return renderRecordStatus(cmd, st, tf)
-		},
-	}
-	addTableFlags(cmd, &tf, "sekid-record-status")
-	return cmd
-}
-
-func newRecordSetMaxSizeCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
-	cmd := &cobra.Command{
-		Use:   "set-max-size <size>",
-		Short: "Set max raw recording storage allowed (e.g. 128MB, 1GB) and retire oldest segments",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := parseByteSize(args[0])
-			if err != nil {
-				return err
-			}
-			cl := opts.client()
-			defer cl.Close()
-			st, err := cl.SetRecordingConfig(cmd.Context(), control.RecordingConfigRequest{MaxBytes: &b})
-			if err != nil {
-				return err
-			}
-			return renderRecordStatus(cmd, st, tf)
-		},
-	}
-	addTableFlags(cmd, &tf, "sekid-record-status")
-	return cmd
-}
-
-func newRecordListCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
-	cmd := &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
+		Use:     "files",
+		Aliases: []string{"list", "ls"},
 		Short:   "List rotated raw I/O recording segment files",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -247,15 +222,12 @@ func newAuditCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
 		Use:     "audit",
 		Short:   "Manage and inspect persistent authorization/config & terminal-event audit trails",
-		GroupID: groupDaemon,
+		GroupID: groupTools,
 	}
 	parent.AddCommand(
 		newAuditStatusCmd(opts),
-		newAuditEnableCmd(opts),
-		newAuditDisableCmd(opts),
-		newAuditSetMaxSizeCmd(opts),
-		newAuditListCmd(opts),
-		newAuditShowCmd(opts),
+		newAuditConfigCmd(opts),
+		newAuditFilesCmd(opts),
 		newAuditChangesCmd(opts),
 		newAuditBookingsCmd(opts),
 	)
@@ -322,27 +294,73 @@ func buildAuditToggleReq(stream string, on bool) (control.AuditConfigRequest, er
 	return req, nil
 }
 
-func newAuditEnableCmd(opts *rootOpts) *cobra.Command {
+func newAuditConfigCmd(opts *rootOpts) *cobra.Command {
 	var (
-		stream  string
-		maxSize string
-		tf      tableFlags
+		stream        string
+		enable        bool
+		disable       bool
+		configEnable  bool
+		configDisable bool
+		termEnable    bool
+		termDisable   bool
+		maxSize       string
+		tf            tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:   "enable",
-		Short: "Enable config and/or terminal audit trail at runtime",
-		Args:  cobra.NoArgs,
+		Use:     "config",
+		Aliases: []string{"set"},
+		Short:   "Configure audit trail streams and storage retention at runtime",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			req, err := buildAuditToggleReq(stream, true)
-			if err != nil {
-				return err
+			if enable && disable {
+				return errors.New("cannot specify both --enable and --disable")
 			}
-			if strings.TrimSpace(maxSize) != "" {
+			if configEnable && configDisable {
+				return errors.New("cannot specify both --config-enable and --config-disable")
+			}
+			if termEnable && termDisable {
+				return errors.New("cannot specify both --terminal-enable and --terminal-disable")
+			}
+			var req control.AuditConfigRequest
+			changed := false
+			if enable || disable {
+				r, err := buildAuditToggleReq(stream, enable)
+				if err != nil {
+					return err
+				}
+				req = r
+				changed = true
+			}
+			if configEnable {
+				on := true
+				req.ConfigEnabled = &on
+				changed = true
+			}
+			if configDisable {
+				off := false
+				req.ConfigEnabled = &off
+				changed = true
+			}
+			if termEnable {
+				on := true
+				req.TerminalEnabled = &on
+				changed = true
+			}
+			if termDisable {
+				off := false
+				req.TerminalEnabled = &off
+				changed = true
+			}
+			if cmd.Flags().Changed("max-size") {
 				b, err := parseByteSize(maxSize)
 				if err != nil {
 					return err
 				}
 				req.MaxBytes = &b
+				changed = true
+			}
+			if !changed {
+				return errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, or --max-size")
 			}
 			cl := opts.client()
 			defer cl.Close()
@@ -353,72 +371,26 @@ func newAuditEnableCmd(opts *rootOpts) *cobra.Command {
 			return renderAuditStatus(cmd, st, tf)
 		},
 	}
-	cmd.Flags().StringVar(&stream, "stream", "all", "Audit stream to enable: all, config, terminal")
-	cmd.Flags().StringVar(&maxSize, "max-size", "", "Optional max combined storage cap (e.g. 512MB, 0=unlimited)")
+	cmd.Flags().StringVar(&stream, "stream", "all", "Stream targeted by --enable/--disable: all, config, terminal")
+	cmd.Flags().BoolVar(&enable, "enable", false, "Enable the selected audit stream(s)")
+	cmd.Flags().BoolVar(&disable, "disable", false, "Disable the selected audit stream(s)")
+	cmd.Flags().BoolVar(&configEnable, "config-enable", false, "Enable the config/authorization audit stream")
+	cmd.Flags().BoolVar(&configDisable, "config-disable", false, "Disable the config/authorization audit stream")
+	cmd.Flags().BoolVar(&termEnable, "terminal-enable", false, "Enable the terminal-event audit stream")
+	cmd.Flags().BoolVar(&termDisable, "terminal-disable", false, "Disable the terminal-event audit stream")
+	cmd.Flags().StringVar(&maxSize, "max-size", "", "Max combined storage cap (e.g. 512MB, 1GB, or 0 for unlimited)")
 	addTableFlags(cmd, &tf, "sekid-audit-status")
 	return cmd
 }
 
-func newAuditDisableCmd(opts *rootOpts) *cobra.Command {
+func newAuditFilesCmd(opts *rootOpts) *cobra.Command {
 	var (
 		stream string
 		tf     tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:   "disable",
-		Short: "Disable config and/or terminal audit trail at runtime",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			req, err := buildAuditToggleReq(stream, false)
-			if err != nil {
-				return err
-			}
-			cl := opts.client()
-			defer cl.Close()
-			st, err := cl.SetAuditConfig(cmd.Context(), req)
-			if err != nil {
-				return err
-			}
-			return renderAuditStatus(cmd, st, tf)
-		},
-	}
-	cmd.Flags().StringVar(&stream, "stream", "all", "Audit stream to disable: all, config, terminal")
-	addTableFlags(cmd, &tf, "sekid-audit-status")
-	return cmd
-}
-
-func newAuditSetMaxSizeCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
-	cmd := &cobra.Command{
-		Use:   "set-max-size <size>",
-		Short: "Set max combined audit storage allowed (e.g. 512MB, 1GB, or 0 for unlimited)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := parseByteSize(args[0])
-			if err != nil {
-				return err
-			}
-			cl := opts.client()
-			defer cl.Close()
-			st, err := cl.SetAuditConfig(cmd.Context(), control.AuditConfigRequest{MaxBytes: &b})
-			if err != nil {
-				return err
-			}
-			return renderAuditStatus(cmd, st, tf)
-		},
-	}
-	addTableFlags(cmd, &tf, "sekid-audit-status")
-	return cmd
-}
-
-func newAuditListCmd(opts *rootOpts) *cobra.Command {
-	var (
-		stream string
-		tf     tableFlags
-	)
-	cmd := &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
+		Use:     "files",
+		Aliases: []string{"list", "ls"},
 		Short:   "List persistent daily audit NDJSON files",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -458,41 +430,6 @@ func newAuditListCmd(opts *rootOpts) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&stream, "stream", "all", "Filter by stream: all, config, terminal")
 	addTableFlags(cmd, &tf, "sekid-audit-files")
-	return cmd
-}
-
-func newAuditShowCmd(opts *rootOpts) *cobra.Command {
-	var (
-		stream     string
-		fileName   string
-		limit      int
-		terminal   string
-		badge      string
-		typeFilter string
-		tf         tableFlags
-	)
-	cmd := &cobra.Command{
-		Use:   "show",
-		Short: "Display persistent audit entries for config/auth changes or terminal events",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			switch strings.ToLower(strings.TrimSpace(stream)) {
-			case audit.StreamConfig, "":
-				return showConfigAudit(cmd, opts, fileName, limit, terminal, badge, typeFilter, tf)
-			case audit.StreamTerminal:
-				return showTerminalAudit(cmd, opts, fileName, limit, terminal, badge, typeFilter, tf)
-			default:
-				return fmt.Errorf("invalid --stream %q (want config or terminal)", stream)
-			}
-		},
-	}
-	cmd.Flags().StringVar(&stream, "stream", audit.StreamConfig, "Audit stream to show: config or terminal")
-	cmd.Flags().StringVar(&fileName, "file", "", "Specific audit file name (empty = latest files)")
-	cmd.Flags().IntVarP(&limit, "limit", "n", defaultShowLimit, "Maximum number of entries to show")
-	cmd.Flags().StringVar(&terminal, "terminal", "", "Filter by terminal ID, name, IP, or TermProto address")
-	cmd.Flags().StringVar(&badge, "badge", "", "Filter by badge ID")
-	cmd.Flags().StringVar(&typeFilter, "type", "", "Filter by change_type (config) or event_type (terminal)")
-	addTableFlags(cmd, &tf, "sekid-audit-entries")
 	return cmd
 }
 

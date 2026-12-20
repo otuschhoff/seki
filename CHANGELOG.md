@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.14] - 2026-12-20
+
+### Added
+- **Door CRUD & live hot-reload (`config`, `seki.go`, `control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `config.DoorConfig` (`doors` list in `seki.yaml`/`seki.json`) merged with TimeAccess SQL `dbo.TERMINALS` in `control.BuildDoorMappings` (supporting explicit doors and SQL metadata overrides).
+  - Added `seki.Daemon.ReloadDoors`, `POST /v1/doors/reload` (`control.DoorReloadResponse`, `Server.SetDoorReloader`, `Client.ReloadDoors`), and `sekid` wiring.
+  - Renamed `doors` to the `door` command group (aliases `doors`, `d`) with `list`, `show`, `by-terminal`, `add`, `modify`, `delete`, and `reload` subcommands matching `terminal`.
+
+### Changed
+- **CLI Checks & Debugging restructuring (`cmd/sekictl`, `README.md`):**
+  - Grouped `audit`, `check`, `debug`, and `monitor` under **Checks & Debugging Commands** and renamed `Daemon & Monitoring Commands` to **Daemon Commands**.
+  - Moved top-level `ping` to `check daemon` (aliases `ping`, `d`) and required an explicit subcommand under `check` (`preflight` [alias `all`], `daemon`, `terminal`, `db`, `influx`).
+  - Flattened `debug terminal simulate` → `debug simulate` (alias `sim`) and moved raw I/O recording under `debug record` (alias `rec`).
+  - Consolidated `enable`/`disable`/`set-max-size` into `debug record config` and `audit config`, renamed segment listing to `files` (aliases `list`, `ls`), and removed redundant `audit show` in favor of `audit changes` and `audit bookings`.
+
 ## [0.5.13] - 2026-12-20
 
 ### Added

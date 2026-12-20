@@ -7,7 +7,7 @@ See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :
 ## Architecture (Composable Library + `sekid` Service + `sekictl` CLI)
 
 - **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `TermProto.Engine`).
-- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`ping`, `terminals [list|show]`, `orders`, `db [config|health|sync]`, plus config/pcap/sim tools). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
+- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`terminal`, `door`, `orders`, `db`, `config`, `check [preflight|daemon|terminal|db|influx]`, `audit`, `monitor`, `debug [pcap|record|simulate]`). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
 - **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
   - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
@@ -60,7 +60,7 @@ make build
 ./bin/sekid -f --config seki.json --bridge-config TimeAccess.json --read-only-terminals
 
 # Inspect live daemon, terminals, TimeAccess DB health, and real-time events via sekictl
-./bin/sekictl ping
+./bin/sekictl check daemon
 ./bin/sekictl monitor --history 20 --level info
 ./bin/sekictl terminal list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
 ./bin/sekictl terminal show 0100
@@ -68,6 +68,12 @@ make build
 ./bin/sekictl terminal modify 0005 --disable
 ./bin/sekictl terminal delete 0005
 ./bin/sekictl terminal reload
+./bin/sekictl door list
+./bin/sekictl door show 0001
+./bin/sekictl door add --controller 0000 --did 5 --name "Server Room" --access
+./bin/sekictl door modify 0005 --disable
+./bin/sekictl door delete 0005
+./bin/sekictl door reload
 ./bin/sekictl db config
 ./bin/sekictl db health
 ```
@@ -95,7 +101,7 @@ sudo systemctl enable --now sekid.service
 
 # 4. Inspect status via systemd or sekictl
 sudo systemctl status sekid.service
-sudo -u seki sekictl ping
+sudo -u seki sekictl check daemon
 sudo -u seki sekictl terminal list
 ```
 

@@ -23,21 +23,56 @@ const (
 )
 
 func newCheckCmd(opts *rootOpts) *cobra.Command {
-	preflightCmd := newCheckPreflightCmd(opts)
 	parent := &cobra.Command{
 		Use:     "check",
-		Short:   "Run readiness and health verification checks (preflight, terminal, db, influx)",
+		Short:   "Run readiness and health verification checks (preflight, daemon, terminal, db, influx)",
 		GroupID: groupTools,
-		RunE:    preflightCmd.RunE,
 	}
-	parent.Flags().AddFlagSet(preflightCmd.Flags())
 	parent.AddCommand(
-		preflightCmd,
+		newCheckPreflightCmd(opts),
+		newCheckDaemonCmd(opts),
 		newCheckTerminalCmd(opts),
 		newCheckDBCmd(opts),
 		newCheckInfluxCmd(opts),
 	)
 	return parent
+}
+
+func newCheckDaemonCmd(opts *rootOpts) *cobra.Command {
+	var tf tableFlags
+	cmd := &cobra.Command{
+		Use:     "daemon",
+		Aliases: []string{"ping", "d"},
+		Short:   "Ping sekid over its local control socket / named pipe",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cl := opts.client()
+			defer cl.Close()
+			resp, err := cl.Ping(cmd.Context())
+			if err != nil {
+				return err
+			}
+			model := tblx.Table{
+				Title:   "sekid Status",
+				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
+				Rows: []tblx.Row{
+					{"Status", resp.Status},
+					{"Endpoint", cl.Endpoint()},
+					{"Version", resp.Version},
+					{"PID", resp.PID},
+					{"Platform", resp.OS + "/" + resp.Arch},
+					{"Client/Stream", resp.ClientName + "/" + resp.StreamName},
+					{"Read-Only", resp.ReadOnly},
+					{"Started At", formatTime(resp.StartedAt)},
+					{"Uptime", (time.Duration(resp.UptimeSeconds) * time.Second).String()},
+					{"Dropped UDP Packets", resp.DroppedPackets},
+				},
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	addTableFlags(cmd, &tf, "sekid-ping")
+	return cmd
 }
 
 func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
@@ -234,9 +269,10 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
-		Use:   "preflight",
-		Short: "Run all readiness checks (config, DB schema, InfluxDB, and terminals)",
-		Args:  cobra.NoArgs,
+		Use:     "preflight",
+		Aliases: []string{"all"},
+		Short:   "Run all readiness checks (config, DB schema, InfluxDB, and terminals)",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfgPath := resolveConfigPath(opts.configPath)
 			if cfgPath == "" {

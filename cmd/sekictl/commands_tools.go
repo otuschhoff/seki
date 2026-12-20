@@ -176,12 +176,13 @@ func newConfigConvertCmd() *cobra.Command {
 func newDebugCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
 		Use:     "debug",
-		Short:   "Packet inspection, wire encoding, and terminal simulation tools",
+		Short:   "Packet inspection, wire recording, and terminal simulation tools",
 		GroupID: groupTools,
 	}
 	parent.AddCommand(
 		newDebugPCAPCmd(),
-		newDebugTerminalCmd(opts),
+		newRecordCmd(opts),
+		newDebugSimulateCmd(opts),
 	)
 	return parent
 }
@@ -362,26 +363,17 @@ func newDebugPCAPReEncodeCmd() *cobra.Command {
 	return cmd
 }
 
-func newDebugTerminalCmd(opts *rootOpts) *cobra.Command {
-	parent := &cobra.Command{
-		Use:     "terminal",
-		Aliases: []string{"term"},
-		Short:   "Terminal debugging and simulation tools",
-	}
-	parent.AddCommand(newDebugTerminalSimulateCmd(opts))
-	return parent
-}
-
-func newDebugTerminalSimulateCmd(opts *rootOpts) *cobra.Command {
+func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 	var (
 		listen  string
 		server  string
 		booking string
 	)
 	cmd := &cobra.Command{
-		Use:   "simulate",
-		Short: "Run a simulated TermProto UDP terminal for local testing",
-		Args:  cobra.NoArgs,
+		Use:     "simulate",
+		Aliases: []string{"sim"},
+		Short:   "Run a simulated TermProto UDP terminal for local testing",
+		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			logger := opts.logger
 			if logger == nil {

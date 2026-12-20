@@ -109,6 +109,13 @@ func (c *Client) ReloadTerminals(ctx context.Context) (TerminalReloadResponse, e
 	return resp, err
 }
 
+// ReloadDoors requests sekid to reload door and terminal definitions from its config file.
+func (c *Client) ReloadDoors(ctx context.Context) (DoorReloadResponse, error) {
+	var resp DoorReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/doors/reload", nil, &resp)
+	return resp, err
+}
+
 // DBConfig returns the redacted TimeAccess SQL connection configuration.
 func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
 	var resp DBConfigResponse

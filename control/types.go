@@ -99,6 +99,14 @@ type TerminalReloadResponse struct {
 	Total   int `json:"total"`
 }
 
+// DoorReloadResponse is returned by POST /v1/doors/reload.
+type DoorReloadResponse struct {
+	Added   int `json:"added"`
+	Updated int `json:"updated"`
+	Removed int `json:"removed"`
+	Total   int `json:"total"`
+}
+
 // DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
 type DBConfigResponse struct {
 	Configured    bool     `json:"configured"`

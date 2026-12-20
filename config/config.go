@@ -110,6 +110,7 @@ type Config struct {
 	AppPush       AppPushConfig      `json:"app_push"`
 	Timings       TimingConfig       `json:"timings"`
 	Terminals     []TerminalConfig   `json:"terminals"`
+	Doors         []DoorConfig       `json:"doors,omitempty"`
 }
 
 // RecordingDir returns the resolved raw I/O recordings directory.
@@ -270,6 +271,29 @@ func (t TerminalConfig) TermProtoAddress() string {
 // TerminalID returns the 4-digit GID/DID identifier (e.g. "0000", "0100", "0301").
 func (t TerminalConfig) TerminalID() string {
 	return fmt.Sprintf("%02d%02d", t.GID, t.DID)
+}
+
+// DoorConfig describes an explicit door/reader definition or override in seki config.
+// When its GID/DID matches a SQL dbo.TERMINALS row, non-empty/non-nil fields override
+// the SQL metadata; otherwise it defines a config-managed door mapped to its controller.
+type DoorConfig struct {
+	Name          string `json:"name,omitempty"`
+	GID           int    `json:"gid"`
+	DID           int    `json:"did"`
+	Controller    string `json:"controller,omitempty"` // optional controller terminal ID, address, name, or IP
+	Type          string `json:"type,omitempty"`
+	AccessEnabled *bool  `json:"access_enabled,omitempty"`
+	Disabled      bool   `json:"disabled,omitempty"`
+}
+
+// TermProtoAddress returns the 2-byte TermProto ASCII address for this door.
+func (d DoorConfig) TermProtoAddress() string {
+	return string([]byte{byte(TermProtoAddrBase + d.GID), byte(TermProtoAddrBase + d.DID)})
+}
+
+// DoorID returns the 4-digit GID/DID identifier (e.g. "0001", "0102").
+func (d DoorConfig) DoorID() string {
+	return fmt.Sprintf("%02d%02d", d.GID, d.DID)
 }
 
 // Load reads and validates a JSON or YAML configuration file.
@@ -472,6 +496,17 @@ func (c Config) Validate() error {
 			}
 			seenAddr[subAddr] = struct{}{}
 		}
+	}
+	seenDoorAddr := make(map[string]struct{}, len(c.Doors))
+	for i, d := range c.Doors {
+		if d.GID < 0 || d.GID > MaxTermProtoID || d.DID < 0 || d.DID > MaxTermProtoID {
+			return fmt.Errorf("door[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, d.Name, MaxTermProtoID, d.GID, d.DID)
+		}
+		addr := d.TermProtoAddress()
+		if _, dup := seenDoorAddr[addr]; dup {
+			return fmt.Errorf("duplicate door TermProto address %q (GID=%d DID=%d)", addr, d.GID, d.DID)
+		}
+		seenDoorAddr[addr] = struct{}{}
 	}
 	return nil
 }

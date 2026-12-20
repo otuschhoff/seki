@@ -9,50 +9,12 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/otuschhoff/tblx"
 	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/seki/control"
 )
-
-func newPingCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
-	cmd := &cobra.Command{
-		Use:     "ping",
-		Short:   "Ping sekid over its local control socket / named pipe",
-		GroupID: groupDaemon,
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cl := opts.client()
-			defer cl.Close()
-			resp, err := cl.Ping(cmd.Context())
-			if err != nil {
-				return err
-			}
-			model := tblx.Table{
-				Title:   "sekid Status",
-				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
-				Rows: []tblx.Row{
-					{"Status", resp.Status},
-					{"Endpoint", cl.Endpoint()},
-					{"Version", resp.Version},
-					{"PID", resp.PID},
-					{"Platform", resp.OS + "/" + resp.Arch},
-					{"Client/Stream", resp.ClientName + "/" + resp.StreamName},
-					{"Read-Only", resp.ReadOnly},
-					{"Started At", formatTime(resp.StartedAt)},
-					{"Uptime", (time.Duration(resp.UptimeSeconds) * time.Second).String()},
-					{"Dropped UDP Packets", resp.DroppedPackets},
-				},
-			}
-			return renderAndExport(cmd, model, tf)
-		},
-	}
-	addTableFlags(cmd, &tf, "sekid-ping")
-	return cmd
-}
 
 func newTerminalsCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
@@ -369,7 +331,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 		Use:     "monitor",
 		Aliases: []string{"mon", "events"},
 		Short:   "Stream live events and actions from sekid in real time",
-		GroupID: groupDaemon,
+		GroupID: groupTools,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)

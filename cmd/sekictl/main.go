@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.13"
+var version = "0.5.14"
 
 const (
 	groupDaemon = "daemon"
@@ -88,7 +88,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	})
 
 	root.AddGroup(
-		&cobra.Group{ID: groupDaemon, Title: "Daemon & Monitoring Commands:"},
+		&cobra.Group{ID: groupDaemon, Title: "Daemon Commands:"},
 		&cobra.Group{ID: groupDB, Title: "TimeAccess Database Commands:"},
 		&cobra.Group{ID: groupConfig, Title: "Configuration Commands:"},
 		&cobra.Group{ID: groupTools, Title: "Checks & Debugging Commands:"},
@@ -98,9 +98,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root.SetCompletionCommandGroupID(groupMeta)
 
 	root.AddCommand(
-		newPingCmd(opts),
 		newMonitorCmd(opts),
-		newRecordCmd(opts),
 		newAuditCmd(opts),
 		newTerminalsCmd(opts),
 		newDoorsCmd(opts),

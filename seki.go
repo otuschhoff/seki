@@ -485,6 +485,7 @@ func (d *Daemon) Config() config.Config {
 	d.mu.Lock()
 	cfg := d.cfg
 	cfg.Terminals = append([]config.TerminalConfig(nil), d.cfg.Terminals...)
+	cfg.Doors = append([]config.DoorConfig(nil), d.cfg.Doors...)
 	d.mu.Unlock()
 	return cfg
 }
@@ -501,6 +502,46 @@ func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (added, upda
 	d.cfg.ApplyDefaults()
 	d.mu.Unlock()
 	return added, updated, removed, nil
+}
+
+// ReloadDoors updates the daemon's configured door definitions/overrides in memory.
+func (d *Daemon) ReloadDoors(doors []config.DoorConfig) (added, updated, removed int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	oldByAddr := make(map[string]config.DoorConfig, len(d.cfg.Doors))
+	for _, dc := range d.cfg.Doors {
+		oldByAddr[dc.TermProtoAddress()] = dc
+	}
+	newByAddr := make(map[string]config.DoorConfig, len(doors))
+	for _, dc := range doors {
+		addr := dc.TermProtoAddress()
+		newByAddr[addr] = dc
+		prev, existed := oldByAddr[addr]
+		if !existed {
+			added++
+		} else if !doorConfigEqual(prev, dc) {
+			updated++
+		}
+	}
+	for addr := range oldByAddr {
+		if _, exists := newByAddr[addr]; !exists {
+			removed++
+		}
+	}
+	d.cfg.Doors = append([]config.DoorConfig(nil), doors...)
+	return added, updated, removed
+}
+
+func doorConfigEqual(a, b config.DoorConfig) bool {
+	accEq := (a.AccessEnabled == nil && b.AccessEnabled == nil) ||
+		(a.AccessEnabled != nil && b.AccessEnabled != nil && *a.AccessEnabled == *b.AccessEnabled)
+	return a.Name == b.Name &&
+		a.GID == b.GID &&
+		a.DID == b.DID &&
+		a.Controller == b.Controller &&
+		a.Type == b.Type &&
+		accEq &&
+		a.Disabled == b.Disabled
 }
 
 // ListOrders returns all retained orders for this daemon's client/stream.

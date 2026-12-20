@@ -97,19 +97,20 @@ func newDBBadgesCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newDoorsCmd(opts *rootOpts) *cobra.Command {
-	listCmd := newDoorsListCmd(opts)
 	parent := &cobra.Command{
-		Use:     "doors",
-		Aliases: []string{"door"},
-		Short:   "List individual doors and their bidirectional mapping to TermProto controller terminals",
+		Use:     "door",
+		Aliases: []string{"doors", "d"},
+		Short:   "Manage and inspect individual doors and their mapping to TermProto terminals",
 		GroupID: groupDaemon,
-		RunE:    listCmd.RunE,
 	}
-	parent.Flags().AddFlagSet(listCmd.Flags())
 	parent.AddCommand(
-		listCmd,
-		newDoorsByTerminalCmd(opts),
+		newDoorsListCmd(opts),
 		newDoorsShowCmd(opts),
+		newDoorsByTerminalCmd(opts),
+		newDoorsAddCmd(opts),
+		newDoorsModifyCmd(opts),
+		newDoorsDeleteCmd(opts),
+		newDoorsReloadCmd(opts),
 	)
 	return parent
 }
