@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -222,7 +221,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 		Aliases: []string{"sim"},
 		Short:   "Run a simulated TermProto UDP terminal for local testing",
 		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger := opts.logger
 			if logger == nil {
 				return errors.New("logger not initialized")
@@ -231,7 +230,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			t.Start(ctx)
 			defer t.Stop()

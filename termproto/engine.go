@@ -199,10 +199,13 @@ func (e *Engine) Stop(ctx context.Context) error {
 	if !e.stopped.CompareAndSwap(false, true) {
 		return nil
 	}
+	// Synchronize with any concurrent ReloadTerminals holding actorsMu so no
+	// new actor goroutine calls e.wg.Add(1) after we enter e.wg.Wait().
+	e.actorsMu.Lock()
+	actorsSnap := append([]*terminalActor(nil), e.actors...)
+	e.actorsMu.Unlock()
+
 	if modeCmd, ok := OperatingModeCommand(e.cfg.ShutdownMode); ok && !e.cfg.ReadOnly && e.conn != nil {
-		e.actorsMu.RLock()
-		actorsSnap := append([]*terminalActor(nil), e.actors...)
-		e.actorsMu.RUnlock()
 		e.logger.Info("sending shutdown operating mode to terminals", "mode", e.cfg.ShutdownMode, "cmd", strings.TrimSpace(modeCmd), "controllers", len(actorsSnap))
 		sem := make(chan struct{}, maxShutdownConcurrency)
 		var offWG sync.WaitGroup

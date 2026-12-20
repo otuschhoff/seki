@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+const (
+	defaultReadLimit = 100
+	maxReadLimit     = 5000
+	scanInitBufSize  = 4096
+)
+
 // ListFiles lists audit NDJSON files filtered by stream ("config", "terminal", or "" for both).
 func (t *Trail) ListFiles(stream string) ([]FileInfo, error) {
 	return ListFilesInDir(t.dir, stream)
@@ -138,7 +144,7 @@ func readAuditEntries[T any](targets []string, singleFile bool, limit int, match
 		}
 		var fileEntries []T
 		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
+		sc.Buffer(make([]byte, scanInitBufSize), scanMaxLineSize)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if line == "" {
@@ -202,10 +208,10 @@ func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error)
 
 func clampLimit(limit int) int {
 	if limit <= 0 {
-		return 100
+		return defaultReadLimit
 	}
-	if limit > 5000 {
-		return 5000
+	if limit > maxReadLimit {
+		return maxReadLimit
 	}
 	return limit
 }

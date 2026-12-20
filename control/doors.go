@@ -139,7 +139,7 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 		}
 		active := !dc.Disabled
 		di := DoorInfo{
-			Index:         dc.GID*256 + dc.DID,
+			Index:         dc.GID*config.TEIndexStride + dc.DID,
 			DoorID:        dc.DoorID(),
 			Address:       addr,
 			GID:           dc.GID,
@@ -196,7 +196,7 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 				name = fmt.Sprintf("%s sub-door %02d", tc.Name, did)
 			}
 			out = append(out, DoorInfo{
-				Index:           tc.GID*256 + did,
+				Index:           tc.GID*config.TEIndexStride + did,
 				DoorID:          fmt.Sprintf("%02d%02d", tc.GID, did),
 				Address:         addr,
 				GID:             tc.GID,

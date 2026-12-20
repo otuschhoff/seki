@@ -98,10 +98,16 @@ func (s *MSSQLStore) Close() error {
 }
 
 func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
+	if s.db == nil {
+		return nil, errors.New("TimeAccess: sql.DB is nil")
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
 	const q = `SELECT TEINDEX, COALESCE(TEBEZ,''), COALESCE(TELINIE,''), COALESCE(TENR,''),
 		COALESCE(TEART,''), TEAKTIV, COALESCE(TEZUTRITT,0), COALESCE(TECOM,'')
 		FROM dbo.TERMINALS WHERE TEAKTIV <> 0 ORDER BY TEINDEX`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
 		return nil, fmt.Errorf("query TERMINALS: %w", err)
 	}
@@ -191,6 +197,12 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 }
 
 func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
+	if s.db == nil {
+		return nil, errors.New("TimeAccess: sql.DB is nil")
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
 	const q = `SELECT COALESCE(Z.ZULFD, 0), Z.ZULNR, COALESCE(CONVERT(varchar(16), G.ZGBEZGR), ''), Z.ZUTERMINAL,
 		COALESCE(Z.ZUVON, '00:00'), COALESCE(Z.ZUBIS, '23:59'),
 		CONCAT(COALESCE(Z.ZU1,0), COALESCE(Z.ZU2,0), COALESCE(Z.ZU3,0), COALESCE(Z.ZU4,0),
@@ -207,7 +219,7 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 			WHERE Z2.ZUGUELTIG <= GETDATE() AND Z2.ZULNR = Z.ZULNR
 		)
 		ORDER BY Z.ZULNR, Z.ZUTERMINAL, Z.ZUVON`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
 		return nil, fmt.Errorf("query ZUTRITT: %w", err)
 	}
@@ -262,7 +274,13 @@ func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error
 // PopBadgeQueue atomically drains dbo.AUSWEISWARTESCHLANGE using SQL Server
 // DELETE ... OUTPUT DELETED so concurrently inserted badge updates are never lost.
 func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
-	rows, err := s.db.QueryContext(ctx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`)
+	if s.db == nil {
+		return nil, errors.New("TimeAccess: sql.DB is nil")
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
+	rows, err := s.db.QueryContext(qCtx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`)
 	if err != nil {
 		return nil, fmt.Errorf("pop AUSWEISWARTESCHLANGE: %w", err)
 	}
@@ -285,7 +303,13 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 }
 
 func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	if s.db == nil {
+		return false, errors.New("TimeAccess: sql.DB is nil")
+	}
+	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
+	defer cancel()
+
+	res, err := s.db.ExecContext(qCtx,
 		`UPDATE dbo.FLAGS SET FLW = 'FALSE' WHERE FLNR = @flnr AND UPPER(FLW) = 'TRUE'`,
 		sql.Named("flnr", flnr),
 	)

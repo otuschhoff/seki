@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.16"
+var version = "0.5.17"
 
 const (
 	groupDaemon = "daemon"
@@ -33,6 +33,7 @@ type rootOpts struct {
 	TimeAccessConfigPath    string
 	offlineMode          bool
 	offlineFallbackNoted bool
+	offlineCache         *offlineReader
 	logLevel             string
 	logFormat            string
 	logger               *slog.Logger
@@ -42,8 +43,16 @@ func (o *rootOpts) client() *control.Client {
 	return control.NewClient(o.socket)
 }
 
+func (o *rootOpts) close() {
+	if o.offlineCache != nil {
+		o.offlineCache.Close()
+		o.offlineCache = nil
+	}
+}
+
 func main() {
 	opts := &rootOpts{}
+	defer opts.close()
 	root := newRootCmd(opts)
 	if err := root.Execute(); err != nil {
 		logger := opts.logger
@@ -72,6 +81,9 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 			}
 			opts.logger = l
 			return nil
+		},
+		PersistentPostRun: func(_ *cobra.Command, _ []string) {
+			opts.close()
 		},
 	}
 

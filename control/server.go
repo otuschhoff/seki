@@ -42,6 +42,9 @@ type Server struct {
 	probeMu      sync.Mutex
 	probeFlights map[string]*probeFlight
 
+	dbReadMu      sync.Mutex
+	dbReadFlights map[string]*dbReadFlight
+
 	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
 	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)
 	groupReloadFn func(ctx context.Context) (GroupReloadResponse, error)
@@ -62,15 +65,16 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 		logger = slog.Default()
 	}
 	return &Server{
-		endpoint:     endpoint,
-		version:      version,
-		startedAt:    time.Now().UTC(),
-		daemon:       daemon,
-		db:           db,
-		events:       NewEventHub(defaultEventHistoryCap),
-		logger:       logger.With("component", "control-ipc"),
-		probeFlights: make(map[string]*probeFlight),
-		stopCh:       make(chan struct{}),
+		endpoint:      endpoint,
+		version:       version,
+		startedAt:     time.Now().UTC(),
+		daemon:        daemon,
+		db:            db,
+		events:        NewEventHub(defaultEventHistoryCap),
+		logger:        logger.With("component", "control-ipc"),
+		probeFlights:  make(map[string]*probeFlight),
+		dbReadFlights: make(map[string]*dbReadFlight),
+		stopCh:        make(chan struct{}),
 	}
 }
 

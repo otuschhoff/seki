@@ -5,6 +5,19 @@ import (
 	"strings"
 )
 
+// Access rule and TimeAccess TEINDEX constants.
+const (
+	TEIndexStride   = 256
+	DefaultRuleFrom = "00:00"
+	DefaultRuleTo   = "23:59"
+	DayMaskAll      = "1111111"
+	DayMaskWeekdays = "1111100"
+	DayMaskMonSat   = "1111110"
+	DayMaskWeekend  = "0000011"
+	DayMaskNone     = "0000000"
+	DateLayoutISO   = "2006-01-02"
+)
+
 // DoorConfig describes an explicit door/reader definition or override in seki config.
 // When its GID/DID matches a SQL dbo.TERMINALS row, non-empty/non-nil fields override
 // the SQL metadata; otherwise it defines a config-managed door mapped to its controller.
@@ -61,7 +74,7 @@ func (r AccessRuleConfig) EffectiveID() string {
 func ParseDayMask(spec string) (string, error) {
 	s := strings.TrimSpace(spec)
 	if s == "" {
-		return "1111111", nil
+		return DayMaskAll, nil
 	}
 	if len(s) == 7 {
 		isMask := true
@@ -77,15 +90,15 @@ func ParseDayMask(spec string) (string, error) {
 	}
 	switch strings.ToLower(s) {
 	case "all", "mon-sun", "daily", "everyday":
-		return "1111111", nil
+		return DayMaskAll, nil
 	case "weekdays", "mon-fri":
-		return "1111100", nil
+		return DayMaskWeekdays, nil
 	case "mon-sat":
-		return "1111110", nil
+		return DayMaskMonSat, nil
 	case "weekend", "sat-sun":
-		return "0000011", nil
+		return DayMaskWeekend, nil
 	case "none", "off":
-		return "0000000", nil
+		return DayMaskNone, nil
 	}
 	dayIndex := map[string]int{
 		"mon": 0, "monday": 0, "mo": 0,

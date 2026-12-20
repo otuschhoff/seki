@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,15 +47,8 @@ func resolveGroupIDForRule(ctx context.Context, opts *rootOpts, errOut io.Writer
 	if err != nil {
 		return 0, fmt.Errorf("group %q must be a numeric ID when SQL is unreachable: %w", q, err)
 	}
-	for _, g := range groups {
-		if strings.EqualFold(g.Code, q) || strings.EqualFold(g.Name, q) {
-			return g.ID, nil
-		}
-	}
-	for _, g := range groups {
-		if control.MatchAccessGroup(g, q) {
-			return g.ID, nil
-		}
+	if matched, ok := control.FindAccessGroup(groups, q); ok {
+		return matched.ID, nil
 	}
 	return 0, fmt.Errorf("access group %q not found", q)
 }
@@ -324,7 +316,7 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 			}
 			vf := strings.TrimSpace(validFrom)
 			if vf == "" {
-				vf = time.Now().UTC().Format("2006-01-02")
+				vf = time.Now().UTC().Format(config.DateLayoutISO)
 			}
 			rc := config.AccessRuleConfig{
 				ID:        strings.TrimSpace(ruleID),
@@ -340,11 +332,7 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 				rc.ID = rc.EffectiveID()
 			}
 			cfg.AccessRules = append(cfg.AccessRules, rc)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			added := cfg.AccessRules[len(cfg.AccessRules)-1]
@@ -457,11 +445,7 @@ func newGroupRuleModifyCmd(opts *rootOpts) *cobra.Command {
 			}
 
 			cfg.AccessRules[idx] = rc
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			updated := cfg.AccessRules[idx]
@@ -511,11 +495,7 @@ func newGroupRuleDeleteCmd(opts *rootOpts) *cobra.Command {
 			}
 			removed := cfg.AccessRules[idx]
 			cfg.AccessRules = append(cfg.AccessRules[:idx], cfg.AccessRules[idx+1:]...)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
@@ -538,31 +518,16 @@ func newGroupRuleDeleteCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newGroupRuleReloadCmd(opts *rootOpts) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "reload",
-		Short: "Hot-reload config-managed access rules in running sekid from its config file",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.offlineMode {
-				return errors.New("group rule reload requires a running sekid (cannot be used with --offline)")
-			}
-			cl := opts.client()
-			defer cl.Close()
-			resp, err := cl.ReloadGroups(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if strings.EqualFold(strings.TrimSpace(output), "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(resp)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Reloaded access rules: added=%d updated=%d removed=%d total=%d\n",
-				resp.Added, resp.Updated, resp.Removed, resp.Total)
-			return nil
+	return newReloadCmd(
+		opts,
+		"Hot-reload config-managed access rules in running sekid from its config file",
+		"group rule reload requires a running sekid (cannot be used with --offline)",
+		func(ctx context.Context, cl *control.Client) (control.GroupReloadResponse, error) {
+			return cl.ReloadGroups(ctx)
 		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: text or json")
-	return cmd
+		func(resp control.GroupReloadResponse) string {
+			return fmt.Sprintf("Reloaded access rules: added=%d updated=%d removed=%d total=%d",
+				resp.Added, resp.Updated, resp.Removed, resp.Total)
+		},
+	)
 }

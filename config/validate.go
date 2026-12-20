@@ -188,7 +188,7 @@ func (c Config) validateAccessEntries() error {
 			}
 		}
 		if vf := strings.TrimSpace(r.ValidFrom); vf != "" {
-			if _, err := time.Parse("2006-01-02", vf); err != nil {
+			if _, err := time.Parse(DateLayoutISO, vf); err != nil {
 				return fmt.Errorf("access_rule[%d] invalid valid_from %q (want YYYY-MM-DD): %w", i, vf, err)
 			}
 		}

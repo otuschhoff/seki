@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.17] - 2026-12-20
+
+### Fixed
+- **Concurrency, panic recovery & query safety (`TermProto`, `orders`, `adapters/timeaccess`, `cmd/sekictl`, `cmd/sekid`):**
+  - Synchronized `TermProto.Engine.Stop` with `actorsMu.Lock()` to prevent any concurrent `ReloadTerminals` from racing `e.wg.Add(1)` against `e.wg.Wait()`.
+  - Added outer panic recovery to `orders.Manager` worker and backup scheduler goroutines, and propagated `cmd.Context()` into `sekictl debug simulate`.
+  - Added consistent `s.db == nil` checks and `sqlPingTimeout` query bounds to `MSSQLStore.LoadActiveTerminals`, `LoadAccessRules`, `PopBadgeQueue`, and `PollAndClearFlag`.
+  - Unified `sekid` reload callbacks (`reloadAll`) so terminal/door/group reloads always synchronize all config sections atomically, and preserved stricter existing config file permissions in `sekictl` `writeConfigOutput`.
+
+### Changed
+- **Performance, coalescing & code deduplication (`control`, `cmd/sekictl`, `config`, `audit`):**
+  - Cached the opened SQL store and `dbo.TERMINALS` lookup across queries in `sekictl`'s `offlineReader` (closed via `PersistentPostRun` + `defer opts.close()`) and parallelized the 4 SQL reads in `offlineReader.ListGroups`.
+  - Added panic-safe singleflight coalescing (`coalesceDBRead`) for concurrent `GET /v1/db/badges` and `GET /v1/db/groups` and parallelized the 4 SQL queries in `control.Server.handleDBGroups`.
+  - Deduplicated CRUD save/reload/matching/formatting helpers (`saveEditedConfig`, generic `newReloadCmd`, `control.FindAccessGroup`, `accessGroupStateCell`, `companyLabel`) and promoted magic literals (`TEIndexStride`, `DayMask*`, `DefaultRuleFrom/To`, `DateLayoutISO`, `doorGroupBadgesColIdx`, `defaultReadLimit`/`maxReadLimit`).
+
 ## [0.5.16] - 2026-12-20
 
 ### Changed

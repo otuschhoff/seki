@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/otuschhoff/tblx/cobraflags"
 	"github.com/otuschhoff/tblx/export"
 	"github.com/spf13/cobra"
+
+	"github.com/otuschhoff/seki/control"
 )
 
 type tableFlags struct {
@@ -75,4 +78,22 @@ func muteRow(row tblx.Row) {
 			row[i] = tblx.Cell{Value: cell, Text: fmt.Sprint(cell), Tone: tblx.ToneMuted}
 		}
 	}
+}
+
+func accessGroupStateCell(state string) tblx.Cell {
+	tone := tblx.ToneMuted
+	switch state {
+	case control.AccessGroupStateActive:
+		tone = tblx.ToneSuccess
+	case control.AccessGroupStateDeleted:
+		tone = tblx.ToneCritical
+	}
+	return tblx.Cell{Value: state, Text: state, Tone: tone}
+}
+
+func companyLabel(id int, name string) string {
+	if s := strings.TrimSpace(name); s != "" {
+		return s
+	}
+	return strconv.Itoa(id)
 }

@@ -63,13 +63,6 @@ func newGroupsListCmd(opts *rootOpts) *cobra.Command {
 					!strings.Contains(strings.ToLower(g.State), wantSearch) {
 					continue
 				}
-				stateTone := tblx.ToneMuted
-				switch g.State {
-				case control.AccessGroupStateActive:
-					stateTone = tblx.ToneSuccess
-				case control.AccessGroupStateDeleted:
-					stateTone = tblx.ToneCritical
-				}
 				doorsStr := strconv.Itoa(g.DoorCount)
 				if g.AllDoors {
 					doorsStr = fmt.Sprintf("ALL (%d)", g.DoorCount)
@@ -78,7 +71,7 @@ func newGroupsListCmd(opts *rootOpts) *cobra.Command {
 					g.ID,
 					g.Code,
 					g.Name,
-					tblx.Cell{Value: g.State, Text: g.State, Tone: stateTone},
+					accessGroupStateCell(g.State),
 					fmt.Sprintf("%d/%d", g.ActiveBadges, g.UsersTotal),
 					doorsStr,
 					g.RuleCount,
@@ -130,25 +123,9 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			want := strings.TrimSpace(args[0])
-			var matched *control.AccessGroupInfo
-			// Prefer exact ID or code match before substring name match.
-			for i := range groups {
-				if strconv.Itoa(groups[i].ID) == want || strings.EqualFold(groups[i].Code, want) {
-					matched = &groups[i]
-					break
-				}
-			}
-			if matched == nil {
-				for i := range groups {
-					if control.MatchAccessGroup(groups[i], want) {
-						matched = &groups[i]
-						break
-					}
-				}
-			}
-			if matched == nil {
-				return fmt.Errorf("access group %q not found", want)
+			matched, ok := control.FindAccessGroup(groups, args[0])
+			if !ok {
+				return fmt.Errorf("access group %q not found", strings.TrimSpace(args[0]))
 			}
 			g := *matched
 
@@ -229,13 +206,9 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 				if activeOnly && !m.Active {
 					continue
 				}
-				company := m.CompanyName
-				if company == "" {
-					company = strconv.Itoa(m.CompanyID)
-				}
 				row := tblx.Row{
 					m.BadgeID,
-					company,
+					companyLabel(m.CompanyID, m.CompanyName),
 					m.EmployeeNo,
 					m.DisplayName,
 					m.FirstName,

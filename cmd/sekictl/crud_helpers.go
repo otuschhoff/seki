@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -65,4 +67,39 @@ func maybeReloadLiveGroups(ctx context.Context, opts *rootOpts, noReload bool, s
 	return maybeReloadLive(ctx, opts, noReload, stderr, func(cl *control.Client) (control.GroupReloadResponse, error) {
 		return cl.ReloadGroups(ctx)
 	})
+}
+
+func newReloadCmd[R any](
+	opts *rootOpts,
+	short string,
+	offlineErrMsg string,
+	reload func(context.Context, *control.Client) (R, error),
+	formatText func(R) string,
+) *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "reload",
+		Short: short,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.offlineMode {
+				return errors.New(offlineErrMsg)
+			}
+			cl := opts.client()
+			defer cl.Close()
+			resp, err := reload(cmd.Context(), cl)
+			if err != nil {
+				return err
+			}
+			if strings.EqualFold(strings.TrimSpace(output), "json") {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(resp)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), formatText(resp))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: text or json")
+	return cmd
 }

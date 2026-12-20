@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.16"
+var version = "0.5.17"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -209,53 +209,46 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 
 	ctrlSrv := control.NewServer(endpoint, version, daemon, dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
-	ctrlSrv.SetTerminalReloader(func(_ context.Context) (control.TerminalReloadResponse, error) {
+	reloadAll := func() (
+		cfg config.Config,
+		tAdd, tUpd, tRem int,
+		dAdd, dUpd, dRem int,
+		gAdd, gUpd, gRem int,
+		err error,
+	) {
 		newCfg, loadErr := config.Load(f.cfgPath)
 		if loadErr != nil {
-			return control.TerminalReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+			return config.Config{}, 0, 0, 0, 0, 0, 0, 0, 0, 0, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
 		}
-		added, updated, removed, reloadErr := daemon.ReloadTerminals(newCfg.Terminals)
+		tAdd, tUpd, tRem, reloadErr := daemon.ReloadTerminals(newCfg.Terminals)
+		if reloadErr != nil {
+			return config.Config{}, 0, 0, 0, 0, 0, 0, 0, 0, 0, reloadErr
+		}
+		dAdd, dUpd, dRem = daemon.ReloadDoors(newCfg.Doors)
+		agAdd, agUpd, agRem := daemon.ReloadAccessGroups(newCfg.AccessGroups)
+		arAdd, arUpd, arRem := daemon.ReloadAccessRules(newCfg.AccessRules)
+		return newCfg, tAdd, tUpd, tRem, dAdd, dUpd, dRem, agAdd + arAdd, agUpd + arUpd, agRem + arRem, nil
+	}
+	ctrlSrv.SetTerminalReloader(func(_ context.Context) (control.TerminalReloadResponse, error) {
+		newCfg, add, upd, rem, _, _, _, _, _, _, reloadErr := reloadAll()
 		if reloadErr != nil {
 			return control.TerminalReloadResponse{}, reloadErr
 		}
-		daemon.ReloadDoors(newCfg.Doors)
-		return control.TerminalReloadResponse{
-			Added:   added,
-			Updated: updated,
-			Removed: removed,
-			Total:   len(newCfg.Terminals),
-		}, nil
+		return control.TerminalReloadResponse{Added: add, Updated: upd, Removed: rem, Total: len(newCfg.Terminals)}, nil
 	})
 	ctrlSrv.SetDoorReloader(func(_ context.Context) (control.DoorReloadResponse, error) {
-		newCfg, loadErr := config.Load(f.cfgPath)
-		if loadErr != nil {
-			return control.DoorReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
-		}
-		if _, _, _, reloadErr := daemon.ReloadTerminals(newCfg.Terminals); reloadErr != nil {
+		newCfg, _, _, _, add, upd, rem, _, _, _, reloadErr := reloadAll()
+		if reloadErr != nil {
 			return control.DoorReloadResponse{}, reloadErr
 		}
-		added, updated, removed := daemon.ReloadDoors(newCfg.Doors)
-		daemon.ReloadAccessRules(newCfg.AccessRules)
-		return control.DoorReloadResponse{
-			Added:   added,
-			Updated: updated,
-			Removed: removed,
-			Total:   len(newCfg.Doors),
-		}, nil
+		return control.DoorReloadResponse{Added: add, Updated: upd, Removed: rem, Total: len(newCfg.Doors)}, nil
 	})
 	ctrlSrv.SetGroupReloader(func(_ context.Context) (control.GroupReloadResponse, error) {
-		newCfg, loadErr := config.Load(f.cfgPath)
-		if loadErr != nil {
-			return control.GroupReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+		newCfg, _, _, _, _, _, _, add, upd, rem, reloadErr := reloadAll()
+		if reloadErr != nil {
+			return control.GroupReloadResponse{}, reloadErr
 		}
-		gAdd, gUpd, gRem := daemon.ReloadAccessGroups(newCfg.AccessGroups)
-		rAdd, rUpd, rRem := daemon.ReloadAccessRules(newCfg.AccessRules)
-		return control.GroupReloadResponse{
-			Added:   gAdd + rAdd,
-			Updated: gUpd + rUpd,
-			Removed: gRem + rRem,
-			Total:   len(newCfg.AccessGroups) + len(newCfg.AccessRules),
-		}, nil
+		return control.GroupReloadResponse{Added: add, Updated: upd, Removed: rem, Total: len(newCfg.AccessGroups) + len(newCfg.AccessRules)}, nil
 	})
 	if err := ctrlSrv.Start(ctx); err != nil {
 		shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)

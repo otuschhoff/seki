@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,6 +103,11 @@ func (m *Manager) Start(ctx context.Context) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				m.logger.Error("panic recovered in order worker", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
 		m.worker(runCtx)
 	}()
 
@@ -109,6 +115,11 @@ func (m *Manager) Start(ctx context.Context) {
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					m.logger.Error("panic recovered in backup scheduler", "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
 			m.backupLoop(runCtx)
 		}()
 	}

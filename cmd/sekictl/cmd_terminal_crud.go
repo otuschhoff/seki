@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
 )
 
 func findTerminalIndex(terminals []config.TerminalConfig, query string) (int, error) {
@@ -109,11 +110,7 @@ func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {
 				Disabled:         disabled,
 			}
 			cfg.Terminals = append(cfg.Terminals, tc)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			addedTerm := cfg.Terminals[len(cfg.Terminals)-1]
@@ -277,11 +274,7 @@ func newTerminalsModifyCmd(opts *rootOpts) *cobra.Command {
 			}
 
 			cfg.Terminals[idx] = tc
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			updatedTerm := cfg.Terminals[idx]
@@ -340,11 +333,7 @@ func newTerminalsDeleteCmd(opts *rootOpts) *cobra.Command {
 			}
 			removedTerm := cfg.Terminals[idx]
 			cfg.Terminals = append(cfg.Terminals[:idx], cfg.Terminals[idx+1:]...)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			reloaded, err := maybeReloadLiveDaemon(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
@@ -367,31 +356,16 @@ func newTerminalsDeleteCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newTerminalsReloadCmd(opts *rootOpts) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "reload",
-		Short: "Hot-reload terminal definitions in running sekid from its config file",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.offlineMode {
-				return errors.New("terminal reload requires a running sekid (cannot be used with --offline)")
-			}
-			cl := opts.client()
-			defer cl.Close()
-			resp, err := cl.ReloadTerminals(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if strings.EqualFold(strings.TrimSpace(output), "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(resp)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Reloaded terminals: added=%d updated=%d removed=%d total=%d\n",
-				resp.Added, resp.Updated, resp.Removed, resp.Total)
-			return nil
+	return newReloadCmd(
+		opts,
+		"Hot-reload terminal definitions in running sekid from its config file",
+		"terminal reload requires a running sekid (cannot be used with --offline)",
+		func(ctx context.Context, cl *control.Client) (control.TerminalReloadResponse, error) {
+			return cl.ReloadTerminals(ctx)
 		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: text or json")
-	return cmd
+		func(resp control.TerminalReloadResponse) string {
+			return fmt.Sprintf("Reloaded terminals: added=%d updated=%d removed=%d total=%d",
+				resp.Added, resp.Updated, resp.Removed, resp.Total)
+		},
+	)
 }

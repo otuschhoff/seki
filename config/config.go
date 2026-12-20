@@ -349,13 +349,13 @@ func (c *Config) ApplyDefaults() {
 	}
 	for i := range c.AccessRules {
 		if strings.TrimSpace(c.AccessRules[i].FromHHMM) == "" {
-			c.AccessRules[i].FromHHMM = "00:00"
+			c.AccessRules[i].FromHHMM = DefaultRuleFrom
 		}
 		if strings.TrimSpace(c.AccessRules[i].ToHHMM) == "" {
-			c.AccessRules[i].ToHHMM = "23:59"
+			c.AccessRules[i].ToHHMM = DefaultRuleTo
 		}
 		if strings.TrimSpace(c.AccessRules[i].DayMask) == "" {
-			c.AccessRules[i].DayMask = "1111111"
+			c.AccessRules[i].DayMask = DayMaskAll
 		}
 	}
 }

@@ -292,17 +292,11 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 				}
 			}
 
+			const doorGroupBadgesColIdx = 5
 			grpRows := make([]tblx.Row, 0, len(matchedGroups))
 			for _, mg := range matchedGroups {
 				g := mg.group
 				dr := mg.rule
-				stateTone := tblx.ToneMuted
-				switch g.State {
-				case control.AccessGroupStateActive:
-					stateTone = tblx.ToneSuccess
-				case control.AccessGroupStateDeleted:
-					stateTone = tblx.ToneCritical
-				}
 				var badgesCell any
 				switch {
 				case g.UsersTotal == 0:
@@ -317,7 +311,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 					g.ID,
 					g.Code,
 					g.Name,
-					tblx.Cell{Value: g.State, Text: g.State, Tone: stateTone},
+					accessGroupStateCell(g.State),
 					mg.via,
 					badgesCell,
 					fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM),
@@ -327,7 +321,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 				if !g.Active || dr.Days == "None" || g.UsersTotal == 0 {
 					muteRow(row)
 					if g.UsersTotal == 0 {
-						row[5] = badgesCell
+						row[doorGroupBadgesColIdx] = badgesCell
 					}
 				}
 				grpRows = append(grpRows, row)
@@ -375,13 +369,9 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 						continue
 					}
 					seenUsers[k] = struct{}{}
-					company := m.CompanyName
-					if company == "" {
-						company = strconv.Itoa(m.CompanyID)
-					}
 					row := tblx.Row{
 						m.BadgeID,
-						company,
+						companyLabel(m.CompanyID, m.CompanyName),
 						m.EmployeeNo,
 						m.DisplayName,
 						m.FirstName,

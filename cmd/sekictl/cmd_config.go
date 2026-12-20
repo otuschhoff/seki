@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -58,7 +59,13 @@ func writeConfigOutput(cmd *cobra.Command, v any, format, outPath string) error 
 		_, err = cmd.OutOrStdout().Write(raw)
 		return err
 	}
-	return fsutil.AtomicWriteFile(outPath, raw, fsutil.FilePerm)
+	perm := fsutil.FilePerm
+	if info, statErr := os.Stat(outPath); statErr == nil {
+		if existing := info.Mode().Perm() & fsutil.FilePerm; existing != 0 {
+			perm = existing
+		}
+	}
+	return fsutil.AtomicWriteFile(outPath, raw, perm)
 }
 
 func newConfigInitCmd() *cobra.Command {

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -20,7 +20,7 @@ func findDoorConfigIndex(doors []config.DoorConfig, query string) (int, error) {
 	}
 	var matches []int
 	for i, d := range doors {
-		teindex := strconv.Itoa(d.GID*256 + d.DID)
+		teindex := strconv.Itoa(d.GID*config.TEIndexStride + d.DID)
 		if strings.EqualFold(d.DoorID(), q) ||
 			d.TermProtoAddress() == q ||
 			teindex == q ||
@@ -94,11 +94,7 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 				Disabled:      disabled,
 			}
 			cfg.Doors = append(cfg.Doors, dc)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			addedDoor := cfg.Doors[len(cfg.Doors)-1]
@@ -255,11 +251,7 @@ func newDoorsModifyCmd(opts *rootOpts) *cobra.Command {
 			} else {
 				cfg.Doors[idx] = dc
 			}
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			updatedDoor := cfg.Doors[idx]
@@ -310,11 +302,7 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 			}
 			removedDoor := cfg.Doors[idx]
 			cfg.Doors = append(cfg.Doors[:idx], cfg.Doors[idx+1:]...)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			reloaded, err := maybeReloadLiveDoors(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
@@ -337,31 +325,16 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newDoorsReloadCmd(opts *rootOpts) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "reload",
-		Short: "Hot-reload door and terminal definitions in running sekid from its config file",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.offlineMode {
-				return errors.New("door reload requires a running sekid (cannot be used with --offline)")
-			}
-			cl := opts.client()
-			defer cl.Close()
-			resp, err := cl.ReloadDoors(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if strings.EqualFold(strings.TrimSpace(output), "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(resp)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Reloaded doors: added=%d updated=%d removed=%d total=%d\n",
-				resp.Added, resp.Updated, resp.Removed, resp.Total)
-			return nil
+	return newReloadCmd(
+		opts,
+		"Hot-reload door and terminal definitions in running sekid from its config file",
+		"door reload requires a running sekid (cannot be used with --offline)",
+		func(ctx context.Context, cl *control.Client) (control.DoorReloadResponse, error) {
+			return cl.ReloadDoors(ctx)
 		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: text or json")
-	return cmd
+		func(resp control.DoorReloadResponse) string {
+			return fmt.Sprintf("Reloaded doors: added=%d updated=%d removed=%d total=%d",
+				resp.Added, resp.Updated, resp.Removed, resp.Total)
+		},
+	)
 }

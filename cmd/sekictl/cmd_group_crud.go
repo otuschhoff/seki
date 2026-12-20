@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -43,23 +43,7 @@ func resolveOrCreateGroupOverride(cmd *cobra.Command, opts *rootOpts, cfg *confi
 		return r.ListGroups(cmd.Context())
 	})
 	if qErr == nil {
-		q := strings.TrimSpace(query)
-		var matched *control.AccessGroupInfo
-		for i := range groups {
-			if strconv.Itoa(groups[i].ID) == q || strings.EqualFold(groups[i].Code, q) {
-				matched = &groups[i]
-				break
-			}
-		}
-		if matched == nil {
-			for i := range groups {
-				if control.MatchAccessGroup(groups[i], q) {
-					matched = &groups[i]
-					break
-				}
-			}
-		}
-		if matched != nil {
+		if matched, ok := control.FindAccessGroup(groups, query); ok {
 			return -1, config.AccessGroupConfig{
 				ID:   matched.ID,
 				Code: matched.Code,
@@ -122,11 +106,7 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 				gc.Disabled = &v
 			}
 			cfg.AccessGroups = append(cfg.AccessGroups, gc)
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			added := cfg.AccessGroups[len(cfg.AccessGroups)-1]
@@ -214,11 +194,7 @@ func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
 			} else {
 				cfg.AccessGroups[idx] = gc
 			}
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			updated := cfg.AccessGroups[idx]
@@ -277,11 +253,7 @@ func newGroupsSetDisabledCmd(opts *rootOpts, disableVal bool) *cobra.Command {
 			} else {
 				cfg.AccessGroups[idx] = gc
 			}
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			updated := cfg.AccessGroups[idx]
@@ -337,11 +309,7 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 				}
 				cfg.AccessRules = kept
 			}
-			cfg.ApplyDefaults()
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := writeConfigOutput(cmd, cfg, "", cfgPath); err != nil {
+			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
 				return err
 			}
 			reloaded, err := maybeReloadLiveGroups(cmd.Context(), opts, noReload, cmd.ErrOrStderr())
@@ -369,31 +337,16 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newGroupsReloadCmd(opts *rootOpts) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "reload",
-		Short: "Hot-reload config-managed access groups and rules in running sekid from its config file",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.offlineMode {
-				return errors.New("group reload requires a running sekid (cannot be used with --offline)")
-			}
-			cl := opts.client()
-			defer cl.Close()
-			resp, err := cl.ReloadGroups(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if strings.EqualFold(strings.TrimSpace(output), "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(resp)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Reloaded access groups/rules: added=%d updated=%d removed=%d total=%d\n",
-				resp.Added, resp.Updated, resp.Removed, resp.Total)
-			return nil
+	return newReloadCmd(
+		opts,
+		"Hot-reload config-managed access groups and rules in running sekid from its config file",
+		"group reload requires a running sekid (cannot be used with --offline)",
+		func(ctx context.Context, cl *control.Client) (control.GroupReloadResponse, error) {
+			return cl.ReloadGroups(ctx)
 		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: text or json")
-	return cmd
+		func(resp control.GroupReloadResponse) string {
+			return fmt.Sprintf("Reloaded access groups/rules: added=%d updated=%d removed=%d total=%d",
+				resp.Added, resp.Updated, resp.Removed, resp.Total)
+		},
+	)
 }

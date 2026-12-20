@@ -134,19 +134,90 @@ type offlineReader struct {
 	cfgOnce sync.Once
 	cfg     config.Config
 	cfgErr  error
+
+	sqlMu       sync.Mutex
+	sqlStore    *TimeAccess.MSSQLStore
+	sqlStoreErr error
+	sqlOpened   bool
+
+	termsMu     sync.Mutex
+	sqlTerms    []TimeAccess.Terminal
+	sqlTermsErr error
+	termsLoaded bool
+}
+
+func (r *offlineReader) Close() {
+	r.sqlMu.Lock()
+	st := r.sqlStore
+	r.sqlStore = nil
+	r.sqlMu.Unlock()
+	if st != nil {
+		_ = st.Close()
+	}
+}
+
+func (r *offlineReader) openSQLStore(ctx context.Context) (*TimeAccess.MSSQLStore, error) {
+	r.sqlMu.Lock()
+	defer r.sqlMu.Unlock()
+	if r.sqlOpened {
+		return r.sqlStore, r.sqlStoreErr
+	}
+	r.sqlOpened = true
+	if r.TimeAccessCfgPath == "" {
+		r.sqlStoreErr = errors.New("offline SQL inspection requires --bridge-config <path>")
+		return nil, r.sqlStoreErr
+	}
+	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	if err != nil {
+		r.sqlStoreErr = err
+		return nil, err
+	}
+	st, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+	if err != nil {
+		r.sqlStoreErr = err
+		return nil, err
+	}
+	r.sqlStore = st
+	return st, nil
+}
+
+func (r *offlineReader) loadSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
+	r.termsMu.Lock()
+	defer r.termsMu.Unlock()
+	if r.termsLoaded {
+		return r.sqlTerms, r.sqlTermsErr
+	}
+	st, err := r.openSQLStore(ctx)
+	if err != nil {
+		r.termsLoaded = true
+		r.sqlTermsErr = err
+		return nil, err
+	}
+	terms, err := st.LoadActiveTerminals(ctx)
+	r.termsLoaded = true
+	r.sqlTerms = terms
+	r.sqlTermsErr = err
+	return terms, err
 }
 
 func (o *rootOpts) offline(errOut io.Writer) *offlineReader {
+	if o.offlineCache != nil {
+		if errOut != nil {
+			o.offlineCache.errOut = errOut
+		}
+		return o.offlineCache
+	}
 	cfgPath := resolveConfigPath(o.configPath)
 	accPath := resolveTimeAccessConfigPath(o.TimeAccessConfigPath, cfgPath)
 	if cfgPath == "" {
 		cfgPath = defaultConfigFile
 	}
-	return &offlineReader{
+	o.offlineCache = &offlineReader{
 		cfgPath:        cfgPath,
 		TimeAccessCfgPath: accPath,
 		errOut:         errOut,
 	}
+	return o.offlineCache
 }
 
 // queryState executes fn against live sekid IPC unless --offline is set.
@@ -173,10 +244,7 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 	if errOut != nil {
 		_, _ = fmt.Fprintf(errOut, "note: sekid unreachable; falling back to offline/direct DB inspection\n")
 	}
-	if cfgPath == "" {
-		cfgPath = defaultConfigFile
-	}
-	res, offErr := fn(&offlineReader{cfgPath: cfgPath, TimeAccessCfgPath: accPath, errOut: errOut})
+	res, offErr := fn(o.offline(errOut))
 	if offErr != nil {
 		return res, true, fmt.Errorf("live IPC failed (%v) and offline inspection failed: %w", err, offErr)
 	}
@@ -425,18 +493,10 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 }
 
 func (r *offlineReader) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
-	if r.TimeAccessCfgPath == "" {
-		return nil, errors.New("offline db badges requires --bridge-config <path>")
-	}
-	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	rawStore, err := r.openSQLStore(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rawStore, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
-	if err != nil {
-		return nil, err
-	}
-	defer rawStore.Close()
 	return rawStore.LoadBadgeDirectory(ctx)
 }
 
@@ -447,23 +507,13 @@ func (r *offlineReader) ListDoors(ctx context.Context) ([]control.DoorInfo, erro
 	}
 	var sqlTerms []TimeAccess.Terminal
 	if r.TimeAccessCfgPath != "" {
-		if accCfg, aerr := TimeAccess.LoadConfig(r.TimeAccessCfgPath); aerr != nil {
+		terms, terr := r.loadSQLTerminals(ctx)
+		if terr != nil {
 			if r.errOut != nil {
-				_, _ = fmt.Fprintf(r.errOut, "note: skipping SQL door enrichment (%v); showing config-only doors\n", aerr)
-			}
-		} else if rawStore, serr := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN); serr != nil {
-			if r.errOut != nil {
-				_, _ = fmt.Fprintf(r.errOut, "note: SQL unreachable (%v); showing config-only doors\n", serr)
+				_, _ = fmt.Fprintf(r.errOut, "note: SQL door enrichment unavailable (%v); showing config-only doors\n", terr)
 			}
 		} else {
-			defer rawStore.Close()
-			if terms, terr := rawStore.LoadActiveTerminals(ctx); terr != nil {
-				if r.errOut != nil {
-					_, _ = fmt.Fprintf(r.errOut, "note: failed loading SQL doors (%v); showing config-only doors\n", terr)
-				}
-			} else {
-				sqlTerms = terms
-			}
+			sqlTerms = terms
 		}
 	}
 	return control.BuildDoorMappings(cfg, sqlTerms), nil
@@ -481,31 +531,40 @@ func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupIn
 		}
 		return nil, errors.New("offline group inspection requires --bridge-config <path>")
 	}
-	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	rawStore, err := r.openSQLStore(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rawStore, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
-	if err != nil {
-		return nil, err
-	}
-	defer rawStore.Close()
 
-	groups, err := rawStore.LoadAccessGroups(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		groups   []TimeAccess.AccessGroup
+		rules    []TimeAccess.AccessRule
+		badges   []TimeAccess.BadgeDirectoryEntry
+		sqlTerms []TimeAccess.Terminal
+		gErr     error
+		rErr     error
+		bErr     error
+		tErr     error
+		wg       sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() { defer wg.Done(); groups, gErr = rawStore.LoadAccessGroups(ctx) }()
+	go func() { defer wg.Done(); rules, rErr = rawStore.LoadAccessRules(ctx) }()
+	go func() { defer wg.Done(); badges, bErr = rawStore.LoadBadgeDirectory(ctx) }()
+	go func() { defer wg.Done(); sqlTerms, tErr = r.loadSQLTerminals(ctx) }()
+	wg.Wait()
+
+	if gErr != nil {
+		return nil, gErr
 	}
-	rules, err := rawStore.LoadAccessRules(ctx)
-	if err != nil {
-		return nil, err
+	if rErr != nil {
+		return nil, rErr
 	}
-	badges, err := rawStore.LoadBadgeDirectory(ctx)
-	if err != nil {
-		return nil, err
+	if bErr != nil {
+		return nil, bErr
 	}
-	sqlTerms, err := rawStore.LoadActiveTerminals(ctx)
-	if err != nil {
-		return nil, err
+	if tErr != nil {
+		return nil, tErr
 	}
 	doors := control.BuildDoorMappings(cfg, sqlTerms)
 	return control.BuildAccessGroups(groups, rules, badges, doors, cfg.AccessGroups, cfg.AccessRules), nil

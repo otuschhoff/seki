@@ -60,10 +60,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 					!strings.Contains(strings.ToLower(e.AccessGroupName), wantGroup) {
 					continue
 				}
-				companyLabel := e.CompanyName
-				if companyLabel == "" {
-					companyLabel = strconv.Itoa(e.CompanyID)
-				}
+				company := companyLabel(e.CompanyID, e.CompanyName)
 				groupLabel := e.AccessGroup
 				if e.AccessGroupName != "" {
 					if groupLabel != "" {
@@ -78,14 +75,14 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 					!strings.Contains(strings.ToLower(e.LoginName), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.Email), wantSearch) &&
 					!strings.Contains(strings.ToLower(e.BadgeID), wantSearch) &&
-					!strings.Contains(strings.ToLower(companyLabel), wantSearch) &&
+					!strings.Contains(strings.ToLower(company), wantSearch) &&
 					!strings.Contains(strings.ToLower(groupLabel), wantSearch) &&
 					!strings.Contains(strconv.Itoa(e.EmployeeNo), wantSearch) {
 					continue
 				}
 				row := tblx.Row{
 					e.BadgeID,
-					companyLabel,
+					company,
 					e.EmployeeNo,
 					e.DisplayName,
 					e.FirstName,

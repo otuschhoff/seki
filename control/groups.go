@@ -10,7 +10,11 @@ import (
 	"github.com/otuschhoff/seki/config"
 )
 
-const wildcardAccessTerminalIdx = 32123
+const (
+	wildcardAccessTerminalIdx = 32123
+	ruleSourceSQL             = "sql"
+	ruleSourceConfig          = "config"
+)
 
 // Access group state constants.
 const (
@@ -26,15 +30,15 @@ const (
 func FormatDayMask(mask string) string {
 	m := strings.TrimSpace(mask)
 	switch m {
-	case "1111111":
+	case config.DayMaskAll:
 		return "Mon-Sun"
-	case "1111100":
+	case config.DayMaskWeekdays:
 		return "Mon-Fri"
-	case "1111110":
+	case config.DayMaskMonSat:
 		return "Mon-Sat"
-	case "0000011":
+	case config.DayMaskWeekend:
 		return "Sat-Sun"
-	case "0000000", "":
+	case config.DayMaskNone, "":
 		return "None"
 	}
 	dayNames := [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
@@ -151,12 +155,12 @@ func BuildAccessGroups(
 			}
 		}
 		if idx, err := strconv.Atoi(strings.TrimSpace(doorSpec)); err == nil && idx >= 0 {
-			return DoorInfo{Index: idx, DoorID: fmt.Sprintf("%02d%02d", idx/256, idx%256)}, true
+			return DoorInfo{Index: idx, DoorID: fmt.Sprintf("%02d%02d", idx/config.TEIndexStride, idx%config.TEIndexStride)}, true
 		}
 		if len(doorSpec) == 4 {
 			if gid, err1 := strconv.Atoi(doorSpec[:2]); err1 == nil {
 				if did, err2 := strconv.Atoi(doorSpec[2:]); err2 == nil {
-					return DoorInfo{Index: gid*256 + did, DoorID: doorSpec}, true
+					return DoorInfo{Index: gid*config.TEIndexStride + did, DoorID: doorSpec}, true
 				}
 			}
 		}
@@ -217,7 +221,7 @@ func BuildAccessGroups(
 					Days:        days,
 					SubReader:   r.SubReader,
 					ValidFrom:   r.ValidFrom,
-					Source:      "sql",
+					Source:      ruleSourceSQL,
 				})
 				continue
 			}
@@ -226,7 +230,7 @@ func BuildAccessGroups(
 				uniqueDoors[targetIdx] = struct{}{}
 				rid := baseRuleID
 				if expanded {
-					rid = fmt.Sprintf("%s-%02d%02d", baseRuleID, targetIdx/256, targetIdx%256)
+					rid = fmt.Sprintf("%s-%02d%02d", baseRuleID, targetIdx/config.TEIndexStride, targetIdx%config.TEIndexStride)
 				}
 				dr := AccessGroupDoorRule{
 					RuleID:      rid,
@@ -237,7 +241,7 @@ func BuildAccessGroups(
 					Days:        days,
 					SubReader:   subReader,
 					ValidFrom:   r.ValidFrom,
-					Source:      "sql",
+					Source:      ruleSourceSQL,
 				}
 				if d, ok := doorByIdx[targetIdx]; ok {
 					dr.DoorID = d.DoorID
@@ -246,8 +250,8 @@ func BuildAccessGroups(
 					dr.ControllerID = d.ControllerID
 					dr.ControllerName = d.ControllerName
 				} else {
-					gid := targetIdx / 256
-					did := targetIdx % 256
+					gid := targetIdx / config.TEIndexStride
+					did := targetIdx % config.TEIndexStride
 					dr.DoorID = fmt.Sprintf("%02d%02d", gid, did)
 				}
 				doorRules = append(doorRules, dr)
@@ -289,7 +293,7 @@ func BuildAccessGroups(
 				DayMask:   cr.DayMask,
 				Days:      days,
 				ValidFrom: cr.ValidFrom,
-				Source:    "config",
+				Source:    ruleSourceConfig,
 				Disabled:  cr.Disabled,
 			}
 			if strings.TrimSpace(cr.Door) == "*" {
@@ -378,6 +382,26 @@ func MatchAccessGroup(g AccessGroupInfo, query string) bool {
 	return strings.Contains(strings.ToLower(g.Name), strings.ToLower(q))
 }
 
+// FindAccessGroup resolves a user-supplied group identifier, preferring exact
+// ID, code, or name matches before falling back to case-insensitive name substring.
+func FindAccessGroup(groups []AccessGroupInfo, query string) (*AccessGroupInfo, bool) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, false
+	}
+	for i := range groups {
+		if strconv.Itoa(groups[i].ID) == q || strings.EqualFold(groups[i].Code, q) || strings.EqualFold(groups[i].Name, q) {
+			return &groups[i], true
+		}
+	}
+	for i := range groups {
+		if MatchAccessGroup(groups[i], q) {
+			return &groups[i], true
+		}
+	}
+	return nil, false
+}
+
 // DoorMatchesRule reports whether door d is governed by access rule r,
 // returning the match kind ("direct", "sub-reader", or "wildcard").
 func DoorMatchesRule(d DoorInfo, r AccessGroupDoorRule) (bool, string) {
@@ -392,7 +416,7 @@ func DoorMatchesRule(d DoorInfo, r AccessGroupDoorRule) (bool, string) {
 	}
 	// Controller-level rule with ZUL01..ZUL16 sub-reader bitmask targeting TEINDEX = TerminalIdx + (1..16).
 	offset := d.Index - r.TerminalIdx
-	if offset >= 1 && offset <= len(r.SubReader) && d.GID == r.TerminalIdx/256 {
+	if offset >= 1 && offset <= len(r.SubReader) && d.GID == r.TerminalIdx/config.TEIndexStride {
 		if r.SubReader[offset-1] == '1' {
 			return true, "sub-reader"
 		}
