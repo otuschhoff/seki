@@ -3,6 +3,16 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.12] - 2026-12-20
+
+### Changed
+- **Native `gokrb5/v9` credential acquisition with keytab preference (`adapters/timeaccess`, `deploy/systemd`, `README.md`):**
+  - Updated `adapters/timeaccess/krb5_auth.go` to use native `github.com/otuschhoff/gokrb5/v9` resolvers (`krbconfig.Load`/`LoadDefault`, `keytab.ResolveName`/`Load`/`LoadDefaultClient`/`LoadDefault`, `credentials.LoadCCache`, `client.NewFromDefaultCCache`), supporting keytab, credential cache, and username/password methods while preferring keytab and inferring principal/realm from keytab entries when omitted.
+  - Updated default `TimeAccess.Config.SQLDSN` and `deploy/systemd/sekid.service` to use the dedicated least-privilege `CORP\svc_seki` keytab (`/etc/seki/svc_seki.keytab`, `KRB5_CLIENT_KTNAME`/`KRB5_KTNAME`), added `*.keytab` to `.gitignore`, and documented least-privilege T-SQL grants in `README.md`.
+
+### Fixed
+- **SQL schema check alignment (`adapters/timeaccess/store_mssql.go`):** Updated `VerifySchema` to require `SELECT, UPDATE` (instead of `SELECT, DELETE`) on `dbo.FLAGS` to match `PollAndClearFlag` and pass cleanly under strictly least-privileged `CORP\svc_seki` grants.
+
 ## [0.5.11] - 2026-12-20
 
 ### Added

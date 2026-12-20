@@ -20,9 +20,11 @@ StateDirectoryMode=0750
 RuntimeDirectory=seki
 RuntimeDirectoryMode=0750
 WorkingDirectory=/var/lib/seki
+Environment=KRB5_CLIENT_KTNAME=FILE:/etc/seki/svc_seki.keytab
+Environment=KRB5_KTNAME=FILE:/etc/seki/svc_seki.keytab
 
-ExecStartPre=/usr/local/bin/sekictl config validate --config /etc/seki/seki.json
-ExecStart=/usr/local/bin/sekid --config /etc/seki/seki.json --control-socket /run/seki/sekid.sock --log-format json --log-level info
+ExecStartPre=/usr/local/bin/sekictl config validate --config /etc/seki/seki.yaml
+ExecStart=/usr/local/bin/sekid --config /etc/seki/seki.yaml --bridge-config /etc/seki/bridge.yaml --control-socket /run/seki/sekid.sock --log-format json --log-level info
 
 Restart=on-failure
 RestartSec=5s

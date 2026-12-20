@@ -86,7 +86,7 @@ func DefaultConfig(mode TransportMode) Config {
 	sekiCfg.HelperListen = ""       // disabled by default in in-memory mode
 	cfg := Config{
 		Mode:               mode,
-		SQLDSN:             "sqlserver://TimeAccess@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
+		SQLDSN:             "sqlserver://svc_seki@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true&authenticator=krb5&krb5-realm=CORP.EXAMPLE.COM&krb5-keytabfile=/etc/seki/svc_seki.keytab",
 		HelperAddr:         "192.0.2.10:3001",
 		BookingListen:      "192.0.2.10:3005",
 		StagingDir:         "./terminaldaten",

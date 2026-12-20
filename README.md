@@ -94,3 +94,34 @@ sudo systemctl status sekid.service
 sudo -u seki sekictl ping
 sudo -u seki sekictl terminals list
 ```
+
+## Least-Privilege SQL Server Grants (`TimeAccess`)
+
+`sekid` and `sekictl` support passwordless Kerberos authentication (`authenticator=krb5` via `github.com/otuschhoff/gokrb5/v9`) and do **not** require `sysadmin` or `db_owner`. Grant only the exact table permissions needed:
+
+```sql
+USE [TimeAccess];
+
+-- 1. Read-only AD group for sekictl operators (db badges, doors, check db)
+CREATE USER [CORP\GG_SEKI_ReadOnly] FROM LOGIN [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.TERMINALS       TO [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.PERSONAL        TO [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.WEBBENUTZER     TO [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.ZUTRITT         TO [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.ZUTRITTSGRUPPEN TO [CORP\GG_SEKI_ReadOnly];
+
+-- 2. Dedicated sekid service account (Kerberos keytab / gMSA)
+CREATE USER [CORP\svc_seki] FROM LOGIN [CORP\svc_seki];
+GRANT SELECT ON dbo.TERMINALS            TO [CORP\svc_seki];
+GRANT SELECT ON dbo.PERSONAL             TO [CORP\svc_seki];
+GRANT SELECT ON dbo.WEBBENUTZER          TO [CORP\svc_seki];
+GRANT SELECT ON dbo.ZUTRITT              TO [CORP\svc_seki];
+GRANT SELECT ON dbo.ZUTRITTSGRUPPEN      TO [CORP\svc_seki];
+GRANT SELECT ON dbo.FLAGS                TO [CORP\svc_seki];
+GRANT UPDATE ON dbo.FLAGS                TO [CORP\svc_seki];
+GRANT SELECT ON dbo.AUSWEISWARTESCHLANGE TO [CORP\svc_seki];
+GRANT DELETE ON dbo.AUSWEISWARTESCHLANGE TO [CORP\svc_seki];
+GRANT INSERT ON dbo.BUCHUNGSDATEI        TO [CORP\svc_seki];
+GRANT INSERT ON dbo.ZUTRITTSDATEN        TO [CORP\svc_seki];
+GRANT INSERT ON dbo.EREIGNIS             TO [CORP\svc_seki];
+```

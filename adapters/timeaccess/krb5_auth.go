@@ -14,6 +14,7 @@ import (
 	krbconfig "github.com/otuschhoff/gokrb5/v9/config"
 	"github.com/otuschhoff/gokrb5/v9/credentials"
 	"github.com/otuschhoff/gokrb5/v9/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/keytab"
 	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
@@ -24,7 +25,6 @@ const (
 	krb5ParamRealm              = "krb5-realm"
 	krb5ParamDNSLookupKDC       = "krb5-dnslookupkdc"
 	krb5ParamUDPPreferenceLimit = "krb5-udppreferencelimit"
-	defaultKrb5ConfigPath       = "/etc/krb5.conf"
 )
 
 func init() {
@@ -65,12 +65,6 @@ func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, er
 		dnsLookupKDC:       true,
 		udpPreferenceLimit: 1,
 	}
-	if login.configFile == "" {
-		login.configFile = strings.TrimSpace(os.Getenv("KRB5_CONFIG"))
-	}
-	if login.configFile == "" {
-		login.configFile = defaultKrb5ConfigPath
-	}
 
 	if login.realm == "" {
 		if user, rlm, ok := strings.Cut(login.username, "@"); ok {
@@ -93,16 +87,6 @@ func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, er
 		}
 		login.udpPreferenceLimit = parsed
 	}
-
-	if login.username != "" && login.password == "" && login.keytabFile == "" {
-		login.keytabFile = strings.TrimSpace(os.Getenv("KRB5_KTNAME"))
-	}
-	if login.credCache == "" {
-		login.credCache = strings.TrimSpace(os.Getenv("KRB5CCNAME"))
-	}
-	if login.username == "" && login.keytabFile == "" && login.credCache == "" {
-		return nil, errors.New("krb5: no credentials configured (set KRB5CCNAME, krb5-credcachefile, krb5-keytabfile, or user/password)")
-	}
 	return &krb5V9Auth{login: login}, nil
 }
 
@@ -111,32 +95,7 @@ func (k *krb5V9Auth) InitialBytes() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	realm := k.login.realm
-	if realm == "" {
-		realm = krbCfg.LibDefaults.DefaultRealm
-	}
-
-	var cl *krbclient.Client
-	switch {
-	case k.login.username != "" && k.login.password != "":
-		if realm == "" {
-			return nil, errors.New("krb5: realm is required with username/password")
-		}
-		cl, err = krbclient.NewWithPassword(k.login.username, realm, []byte(k.login.password), krbCfg)
-	case k.login.keytabFile != "":
-		if k.login.username == "" || realm == "" {
-			return nil, errors.New("krb5: username and realm are required with keytab")
-		}
-		cl, err = krbclient.NewWithKeytabFile(k.login.username, realm, k.login.keytabFile, krbCfg)
-	case k.login.credCache != "":
-		cc, cerr := credentials.LoadCCache(k.login.credCache)
-		if cerr != nil {
-			return nil, fmt.Errorf("krb5: load credential cache %q: %w", k.login.credCache, cerr)
-		}
-		cl, err = krbclient.NewFromCCache(cc, krbCfg)
-	default:
-		cl, err = krbclient.NewFromDefaultCCache(krbCfg)
-	}
+	cl, err := buildKrb5V9Client(k.login, krbCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +112,96 @@ func (k *krb5V9Auth) InitialBytes() ([]byte, error) {
 		return nil, err
 	}
 	return tkn.Marshal()
+}
+
+// buildKrb5V9Client constructs a gokrb5/v9 client supporting all credential
+// acquisition methods (keytab, credential cache, and username/password),
+// preferring keytab whenever available.
+func buildKrb5V9Client(login *krb5V9Login, krbCfg *krbconfig.Config) (*krbclient.Client, error) {
+	realm := login.realm
+	if realm == "" {
+		realm = krbCfg.LibDefaults.DefaultRealm
+	}
+
+	// 1. Explicit keytab parameter (highest precedence).
+	if login.keytabFile != "" {
+		ktPath, _, err := keytab.ResolveName(login.keytabFile, krbCfg)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: resolve keytab %q: %w", login.keytabFile, err)
+		}
+		kt, err := keytab.Load(ktPath)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: load keytab %q: %w", ktPath, err)
+		}
+		return clientFromKeytab(kt, login.username, realm, krbCfg)
+	}
+
+	// 2. Explicit credential cache parameter (FILE, DIR, KCM, KEYRING, MEMORY).
+	if login.credCache != "" {
+		cc, err := credentials.LoadCCache(login.credCache)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: load credential cache %q: %w", login.credCache, err)
+		}
+		return krbclient.NewFromCCache(cc, krbCfg)
+	}
+
+	// 3. Explicit username + password.
+	if login.username != "" && login.password != "" {
+		if realm == "" {
+			return nil, errors.New("krb5: realm is required with username/password")
+		}
+		return krbclient.NewWithPassword(login.username, realm, []byte(login.password), krbCfg)
+	}
+
+	// 4. Implicit/ambient credentials via native gokrb5/v9 resolvers, preferring keytab:
+	//    a) Default client keytab (KRB5_CLIENT_KTNAME / default_client_keytab_name)
+	if kt, err := keytab.LoadDefaultClient(krbCfg); err == nil && len(kt.Principals()) > 0 {
+		if cl, cerr := clientFromKeytab(kt, login.username, realm, krbCfg); cerr == nil {
+			return cl, nil
+		}
+	}
+	//    b) Default keytab when KRB5_KTNAME is explicitly configured in the environment
+	if strings.TrimSpace(os.Getenv("KRB5_KTNAME")) != "" {
+		if kt, err := keytab.LoadDefault(krbCfg); err == nil && len(kt.Principals()) > 0 {
+			if cl, cerr := clientFromKeytab(kt, login.username, realm, krbCfg); cerr == nil {
+				return cl, nil
+			}
+		}
+	}
+	//    c) Default credential cache (KRB5CCNAME / default_ccache_name / OS default)
+	cl, err := krbclient.NewFromDefaultCCache(krbCfg)
+	if err != nil {
+		return nil, fmt.Errorf("krb5: no usable keytab or default credential cache found: %w", err)
+	}
+	return cl, nil
+}
+
+func clientFromKeytab(kt *keytab.Keytab, username, realm string, krbCfg *krbconfig.Config) (*krbclient.Client, error) {
+	if username == "" || realm == "" {
+		principals := kt.Principals()
+		if len(principals) == 0 {
+			return nil, errors.New("krb5: keytab contains no principals")
+		}
+		matched := principals[0]
+		if username != "" {
+			for _, p := range principals {
+				if strings.EqualFold(strings.Join(p.Components, "/"), username) {
+					matched = p
+					break
+				}
+			}
+		}
+		if username == "" {
+			username = strings.Join(matched.Components, "/")
+		}
+		if realm == "" {
+			realm = matched.Realm
+		}
+	}
+	if username == "" || realm == "" {
+		return nil, errors.New("krb5: username and realm are required with keytab")
+	}
+	return krbclient.NewWithKeytab(username, realm, kt, krbCfg)
 }
 
 func (k *krb5V9Auth) NextBytes(in []byte) ([]byte, error) {
@@ -175,15 +224,20 @@ func (k *krb5V9Auth) Free() {
 }
 
 func loadKrb5V9Config(login *krb5V9Login) (*krbconfig.Config, error) {
-	f, err := os.Open(login.configFile)
-	if err != nil {
-		return nil, fmt.Errorf("krb5: open config %q: %w", login.configFile, err)
-	}
-	defer f.Close()
-
-	cfg, err := krbconfig.NewFromReader(f)
-	if err != nil {
-		return nil, fmt.Errorf("krb5: parse config %q: %w", login.configFile, err)
+	var (
+		cfg *krbconfig.Config
+		err error
+	)
+	if login.configFile != "" {
+		cfg, err = krbconfig.Load(login.configFile)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: load config %q: %w", login.configFile, err)
+		}
+	} else {
+		cfg, err = krbconfig.LoadDefault()
+		if err != nil {
+			return nil, fmt.Errorf("krb5: load default config: %w", err)
+		}
 	}
 	cfg.LibDefaults.DNSLookupKDC = login.dnsLookupKDC
 	cfg.LibDefaults.UDPPreferenceLimit = login.udpPreferenceLimit

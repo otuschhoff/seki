@@ -418,7 +418,7 @@ var requiredTimeAccessTables = []struct {
 	{"dbo.ZUTRITTSGRUPPEN", []string{"SELECT"}},
 	{"dbo.BUCHUNGSDATEI", []string{"INSERT"}},
 	{"dbo.ZUTRITTSDATEN", []string{"INSERT"}},
-	{"dbo.FLAGS", []string{"SELECT", "DELETE"}},
+	{"dbo.FLAGS", []string{"SELECT", "UPDATE"}},
 	{"dbo.AUSWEISWARTESCHLANGE", []string{"SELECT", "DELETE"}},
 	{"dbo.EREIGNIS", []string{"INSERT"}},
 }
@@ -447,7 +447,7 @@ FROM (VALUES
 	('dbo.BUCHUNGSDATEI',        'INSERT'),
 	('dbo.ZUTRITTSDATEN',        'INSERT'),
 	('dbo.FLAGS',                'SELECT'),
-	('dbo.FLAGS',                'DELETE'),
+	('dbo.FLAGS',                'UPDATE'),
 	('dbo.AUSWEISWARTESCHLANGE', 'SELECT'),
 	('dbo.AUSWEISWARTESCHLANGE', 'DELETE'),
 	('dbo.EREIGNIS',             'INSERT')
