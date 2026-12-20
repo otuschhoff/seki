@@ -1,12 +1,14 @@
 package TimeAccess
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/microsoft/go-mssqldb/integratedauth"
 	"github.com/microsoft/go-mssqldb/msdsn"
@@ -25,6 +27,7 @@ const (
 	krb5ParamRealm              = "krb5-realm"
 	krb5ParamDNSLookupKDC       = "krb5-dnslookupkdc"
 	krb5ParamUDPPreferenceLimit = "krb5-udppreferencelimit"
+	krb5DNSTimeout              = 3 * time.Second
 )
 
 func init() {
@@ -253,7 +256,9 @@ func canonicalizeKrb5SPN(spn string) string {
 	if err != nil {
 		return spn
 	}
-	cname, err := net.LookupCNAME(strings.ToLower(host))
+	dnsCtx, cancel := context.WithTimeout(context.Background(), krb5DNSTimeout)
+	defer cancel()
+	cname, err := net.DefaultResolver.LookupCNAME(dnsCtx, strings.ToLower(host))
 	if err != nil || cname == "" {
 		return spn
 	}

@@ -107,46 +107,12 @@ func (s *Server) SetTerminalReloader(fn func(ctx context.Context) (TerminalReloa
 	s.mu.Unlock()
 }
 
-func (s *Server) handleReloadTerminals(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	fn := s.reloadFn
-	s.mu.Unlock()
-	if fn == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "terminal reload is not configured"})
-		return
-	}
-	resp, err := fn(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	s.invalidateDBReadCache()
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // SetDoorReloader registers a callback invoked by POST /v1/doors/reload
 // to reload door and terminal definitions from the daemon's configuration file.
 func (s *Server) SetDoorReloader(fn func(ctx context.Context) (DoorReloadResponse, error)) {
 	s.mu.Lock()
 	s.doorReloadFn = fn
 	s.mu.Unlock()
-}
-
-func (s *Server) handleReloadDoors(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	fn := s.doorReloadFn
-	s.mu.Unlock()
-	if fn == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "door reload is not configured"})
-		return
-	}
-	resp, err := fn(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	s.invalidateDBReadCache()
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // SetGroupReloader registers a callback invoked by POST /v1/groups/reload
@@ -157,12 +123,9 @@ func (s *Server) SetGroupReloader(fn func(ctx context.Context) (GroupReloadRespo
 	s.mu.Unlock()
 }
 
-func (s *Server) handleReloadGroups(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	fn := s.groupReloadFn
-	s.mu.Unlock()
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request, fn func(context.Context) (ReloadResponse, error), resource string) {
 	if fn == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "group reload is not configured"})
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": resource + " reload is not configured"})
 		return
 	}
 	resp, err := fn(r.Context())
@@ -172,6 +135,27 @@ func (s *Server) handleReloadGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleReloadTerminals(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.reloadFn
+	s.mu.Unlock()
+	s.handleReload(w, r, fn, "terminal")
+}
+
+func (s *Server) handleReloadDoors(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.doorReloadFn
+	s.mu.Unlock()
+	s.handleReload(w, r, fn, "door")
+}
+
+func (s *Server) handleReloadGroups(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.groupReloadFn
+	s.mu.Unlock()
+	s.handleReload(w, r, fn, "group")
 }
 
 // Endpoint returns the configured socket or named pipe path.

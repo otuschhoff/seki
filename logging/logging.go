@@ -76,7 +76,7 @@ func Setup(cfg config.LoggingConfig, console io.Writer, extraHandlers ...slog.Ha
 	if cfg.Syslog.Enabled {
 		sh, err := NewSyslogHandler(cfg.Syslog, lvl)
 		if err != nil {
-			closeAll(closers)
+			_ = closeAll(closers)
 			return nil, nil, fmt.Errorf("init syslog handler: %w", err)
 		}
 		handlers = append(handlers, sh)

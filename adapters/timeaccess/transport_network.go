@@ -105,7 +105,8 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 	if strings.TrimSpace(t.cfg.BookingListen) == "" {
 		return nil
 	}
-	ln, err := net.Listen("tcp", t.cfg.BookingListen)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", t.cfg.BookingListen)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("listen booking receiver %q: %w", t.cfg.BookingListen, err)

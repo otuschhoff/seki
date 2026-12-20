@@ -114,17 +114,21 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 		level:    level,
 		state:    &syslogConnState{},
 	}
-	if err := h.dialLocked(); err != nil {
+	if err := h.dialLocked(context.Background()); err != nil {
 		return nil, err
 	}
 	return h, nil
 }
 
-func (h *SyslogHandler) dialLocked() error {
+func (h *SyslogHandler) dialLocked(ctx context.Context) error {
 	if !h.state.lastDialFail.IsZero() && time.Since(h.state.lastDialFail) < syslogReconnectCooldown {
 		return fmt.Errorf("syslog %s://%s reconnect cooling down", h.network, h.address)
 	}
-	c, err := net.DialTimeout(h.network, h.address, syslogDialTimeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d := net.Dialer{Timeout: syslogDialTimeout}
+	c, err := d.DialContext(ctx, h.network, h.address)
 	if err != nil {
 		h.state.lastDialFail = time.Now()
 		return fmt.Errorf("dial syslog %s://%s: %w", h.network, h.address, err)
@@ -150,7 +154,7 @@ func (h *SyslogHandler) Enabled(_ context.Context, lvl slog.Level) bool {
 	return lvl >= h.level
 }
 
-func (h *SyslogHandler) Handle(_ context.Context, r slog.Record) error {
+func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 	sev := syslogSeverityInfo
 	switch {
 	case r.Level >= slog.LevelError:
@@ -185,7 +189,7 @@ func (h *SyslogHandler) Handle(_ context.Context, r slog.Record) error {
 	h.state.mu.Lock()
 	defer h.state.mu.Unlock()
 	if h.state.conn == nil {
-		if err := h.dialLocked(); err != nil {
+		if err := h.dialLocked(ctx); err != nil {
 			return err
 		}
 	}
@@ -193,7 +197,7 @@ func (h *SyslogHandler) Handle(_ context.Context, r slog.Record) error {
 	if _, err := h.state.conn.Write(payload); err != nil {
 		_ = h.state.conn.Close()
 		h.state.conn = nil
-		if derr := h.dialLocked(); derr != nil {
+		if derr := h.dialLocked(ctx); derr != nil {
 			return err
 		}
 		_ = h.state.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))

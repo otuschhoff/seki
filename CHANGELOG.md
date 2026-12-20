@@ -3,6 +3,16 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.21] - 2026-12-20
+
+### Fixed
+- **Serialized daemon config reloads (`cmd/sekid`):** Guarded `reloadAll` with a `sync.Mutex` so concurrent `/v1/{terminals,doors,groups}/reload` requests cannot interleave different config snapshots, and replaced its 11-value return signature with a typed `reloadSummary` struct.
+- **Context-aware DNS & network I/O (`adapters/timeaccess`, `logging`):** Bounded Kerberos SPN CNAME lookup with a 3-second context timeout (`net.DefaultResolver.LookupCNAME`), switched TCP booking listener creation to `net.ListenConfig.Listen(ctx, ...)`, and threaded `ctx` into `SyslogHandler.dialLocked` via `net.Dialer.DialContext`.
+- **Explicit cleanup error handling (`logging`):** Explicitly discarded `closeAll(closers)` on the syslog init unwind path.
+
+### Changed
+- **Deduplicated control reload handlers (`control`):** Consolidated `handleReloadTerminals`, `handleReloadDoors`, and `handleReloadGroups` into a shared `handleReload` helper.
+
 ## [0.5.20] - 2026-12-20
 
 ### Fixed
