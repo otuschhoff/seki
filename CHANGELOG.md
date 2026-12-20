@@ -3,6 +3,11 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.23] - 2026-12-21
+
+### Changed
+- **Hide unassigned badges (`BADGE = 0`) by default (`cmd/sekictl`):** `sekictl badge list` now hides employees without an assigned badge (`PEAUSWEIS = 0` or empty) by default and adds `-a, --all` to include them. Unassigned badges display as `-` (styled grey when `Active = false`) across `badge list`, `door show --show-users`, and `group show`.
+
 ## [0.5.22] - 2026-12-21
 
 ### Changed

@@ -97,3 +97,15 @@ func companyLabel(id int, name string) string {
 	}
 	return strconv.Itoa(id)
 }
+
+func hasAssignedBadge(badgeID string) bool {
+	s := strings.TrimSpace(badgeID)
+	return s != "" && strings.TrimLeft(s, "0") != ""
+}
+
+func displayBadgeID(badgeID string) string {
+	if !hasAssignedBadge(badgeID) {
+		return "-"
+	}
+	return strings.TrimSpace(badgeID)
+}

@@ -28,6 +28,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 		search      string
 		groupFilter string
 		activeOnly  bool
+		showAll     bool
 		tf          tableFlags
 	)
 	cmd := &cobra.Command{
@@ -49,6 +50,9 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 
 			rows := make([]tblx.Row, 0, len(entries))
 			for _, e := range entries {
+				if !showAll && !hasAssignedBadge(e.BadgeID) {
+					continue
+				}
 				if activeOnly && !e.Active {
 					continue
 				}
@@ -81,7 +85,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 					continue
 				}
 				row := tblx.Row{
-					e.BadgeID,
+					displayBadgeID(e.BadgeID),
 					company,
 					e.EmployeeNo,
 					e.DisplayName,
@@ -117,6 +121,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&badgeFilter, "badge", "", "Filter by badge number (leading zeros ignored)")
 	cmd.Flags().StringVar(&search, "search", "", "Substring match across name, login, email, company, group, badge, or employee number")
 	cmd.Flags().StringVar(&groupFilter, "group", "", "Filter by TimeAccess access group ID (PEZUTRITT) or name")
+	cmd.Flags().BoolVarP(&showAll, "all", "a", false, "Include employees without an assigned badge (badge ID 0)")
 	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "Only show employees with an assigned active badge")
 	addTableFlags(cmd, &tf, "sekid-badge-list")
 	return cmd

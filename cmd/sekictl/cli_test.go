@@ -91,6 +91,16 @@ func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry
 			AccessGroup: "20",
 			Active:      false,
 		},
+		{
+			BadgeID:     "0",
+			CompanyID:   4,
+			EmployeeNo:  1100,
+			DisplayName: "NoBadge",
+			FirstName:   "Nobody",
+			LoginName:   "nnobody",
+			AccessGroup: "20",
+			Active:      false,
+		},
 	}, nil
 }
 
@@ -291,6 +301,14 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	}
 
 	// 9. badge list & door (live IPC)
+	out, _, err = execCLI(t, "--socket", sock, "badge", "list")
+	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "Example") || strings.Contains(out, "NoBadge") {
+		t.Fatalf("badge list default (hide badge 0): err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "badge", "list", "--all")
+	if err != nil || !strings.Contains(out, "NoBadge") {
+		t.Fatalf("badge list --all: err=%v out=%s", err, out)
+	}
 	out, _, err = execCLI(t, "--socket", sock, "badge", "list", "--badge", "113")
 	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmuster") || !strings.Contains(out, "Example Corp") || !strings.Contains(out, "CORP IT with server room") || strings.Contains(out, "Erika") {
 		t.Fatalf("badge list --badge 113: err=%v out=%s", err, out)

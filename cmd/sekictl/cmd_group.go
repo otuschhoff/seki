@@ -207,7 +207,7 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 					continue
 				}
 				row := tblx.Row{
-					m.BadgeID,
+					displayBadgeID(m.BadgeID),
 					companyLabel(m.CompanyID, m.CompanyName),
 					m.EmployeeNo,
 					m.DisplayName,

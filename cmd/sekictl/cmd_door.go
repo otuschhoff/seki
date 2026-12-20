@@ -370,7 +370,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 					}
 					seenUsers[k] = struct{}{}
 					row := tblx.Row{
-						m.BadgeID,
+						displayBadgeID(m.BadgeID),
 						companyLabel(m.CompanyID, m.CompanyName),
 						m.EmployeeNo,
 						m.DisplayName,
