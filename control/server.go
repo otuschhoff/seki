@@ -44,6 +44,7 @@ type Server struct {
 
 	dbReadMu      sync.Mutex
 	dbReadFlights map[string]*dbReadFlight
+	dbReadCache   map[string]dbReadCacheEntry
 
 	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
 	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)
@@ -74,6 +75,7 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 		logger:        logger.With("component", "control-ipc"),
 		probeFlights:  make(map[string]*probeFlight),
 		dbReadFlights: make(map[string]*dbReadFlight),
+		dbReadCache:   make(map[string]dbReadCacheEntry),
 		stopCh:        make(chan struct{}),
 	}
 }
@@ -117,6 +119,7 @@ func (s *Server) handleReloadTerminals(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -141,6 +144,7 @@ func (s *Server) handleReloadDoors(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -165,6 +169,7 @@ func (s *Server) handleReloadGroups(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, resp)
 }
 

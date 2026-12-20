@@ -285,7 +285,11 @@ const maxPooledRespBufCap = 64 << 10
 
 func (s *Server) writeResponse(conn net.Conn, resp string, utf16be bool) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(connReadTimeout))
-	bp := respBufPool.Get().(*[]byte)
+	bp, ok := respBufPool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, 0, 512)
+		bp = &b
+	}
 	buf := (*bp)[:0]
 	defer func() {
 		if cap(buf) <= maxPooledRespBufCap {

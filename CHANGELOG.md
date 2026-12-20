@@ -3,6 +3,20 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.19] - 2026-12-20
+
+### Changed
+- **Go 1.27.5 & tooling upgrade (`go.mod`, `.custom-gcl.yml`):**
+  - Upgraded `go.mod` toolchain to `go 1.27.5` and `.custom-gcl.yml` to `golangci-lint` `v2.16.0` (with `nilaway` rebuilt for Go 1.27.5).
+- **Short-TTL DB read cache & zero-alloc TermProto RX path (`control`, `TermProto`):**
+  - Added a 5-second TTL read cache inside `coalesceDBRead` for `GET /v1/db/{badges,doors,groups}`, invalidated on `POST /v1/db/sync` and `POST /v1/{terminals,doors,groups}/reload`.
+  - Added `TermProto.DecodeTo` and pooled `[MaxPacketLen]byte` RX buffers (`rxPayloadPool`) released cleanly on both inbound handling and ACK delivery paths.
+
+### Fixed
+- **Static analysis & correctness hardening (`cmd/sekictl`, `control`, `adapters/timeaccess`, `audit`, `helperxml`, `influx`, `recorder`, `pcapverify`, `config`, `seki.go`):**
+  - Fixed `exitAfterDefer` in `cmd/sekictl/main.go` (`os.Exit(run())`) so `defer opts.close()` runs on error exits.
+  - Replaced `context.Background()` with `context.WithoutCancel(r.Context())` in terminal probe waves (`G118`), checked all `sync.Pool.Get()` type assertions, wrapped errors with `%w`, placed `ctx` first in `callBookingSinkSafely` / `coalesceDBRead`, removed an ineffectual assignment in `adapters/timeaccess/record.go`, and resolved all `errorlint`, `forcetypeassert`, `gocritic`, `ineffassign`, `staticcheck`, and `nilaway` findings (0 issues).
+
 ## [0.5.18] - 2026-12-20
 
 ### Fixed

@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.18"
+var version = "0.5.19"
 
 type daemonFlags struct {
 	cfgPath        string

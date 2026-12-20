@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.18"
+var version = "0.5.19"
 
 const (
 	groupDaemon = "daemon"
@@ -51,6 +51,10 @@ func (o *rootOpts) close() {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	opts := &rootOpts{}
 	defer opts.close()
 	root := newRootCmd(opts)
@@ -60,8 +64,9 @@ func main() {
 			logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 		}
 		logger.Error("command failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func newRootCmd(opts *rootOpts) *cobra.Command {

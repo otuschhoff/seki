@@ -224,13 +224,14 @@ func readPCAPNG(raw []byte) ([][]byte, error) {
 // extractUDPPayload parses Ethernet -> IPv4 -> UDP (and handles 802.1Q VLAN tags or raw IPv4).
 func extractUDPPayload(frame []byte, targetPort uint16) ([]byte, bool) {
 	var ip []byte
-	if len(frame) >= ethHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4 {
+	switch {
+	case len(frame) >= ethHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4:
 		ip = frame[ethHdrLen:]
-	} else if len(frame) >= ethVLANHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021Q && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4 {
+	case len(frame) >= ethVLANHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021Q && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4:
 		ip = frame[ethVLANHdrLen:]
-	} else if len(frame) >= ipv4MinHdrLen && (frame[0]>>4) == 4 {
+	case len(frame) >= ipv4MinHdrLen && (frame[0]>>4) == 4:
 		ip = frame
-	} else {
+	default:
 		return nil, false
 	}
 	if len(ip) < ipv4MinHdrLen || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {

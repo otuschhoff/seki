@@ -116,7 +116,7 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 		return ParsedBooking{}, fmt.Errorf("invalid TermProto terminal address %q in %q", termAddr, line)
 	}
 	code := strings.TrimSpace(substr1(line, layout.BuchkzPos, layout.BuchkzLen))
-	kind := BookingKindStatus
+	var kind BookingKind
 	switch {
 	case slices.Contains(layout.AccessCodes, code):
 		kind = BookingKindAccess

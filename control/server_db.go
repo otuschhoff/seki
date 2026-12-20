@@ -13,6 +13,7 @@ import (
 
 const (
 	dbReadFlightTimeout  = 15 * time.Second
+	dbReadCacheTTL       = 5 * time.Second
 	dbFlightBadges       = "badges"
 	dbFlightGroups       = "groups"
 	dbFlightSQLTerminals = "sql-terminals"
@@ -24,11 +25,31 @@ type dbReadFlight struct {
 	err  error
 }
 
-// coalesceDBRead deduplicates concurrent identical read-only DB IPC calls so
-// multiple simultaneous sekictl operators share one SQL round-trip.
-func coalesceDBRead[T any](s *Server, ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
-	var zero T
+type dbReadCacheEntry struct {
+	val       any
+	expiresAt time.Time
+}
+
+func (s *Server) invalidateDBReadCache() {
 	s.dbReadMu.Lock()
+	clear(s.dbReadCache)
+	s.dbReadMu.Unlock()
+}
+
+// coalesceDBRead serves short-TTL cached read-only DB results and deduplicates
+// concurrent identical in-flight DB IPC calls so multiple simultaneous sekictl
+// operators share one SQL round-trip.
+func coalesceDBRead[T any](ctx context.Context, s *Server, key string, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
+	now := time.Now()
+	s.dbReadMu.Lock()
+	if entry, ok := s.dbReadCache[key]; ok && now.Before(entry.expiresAt) {
+		s.dbReadMu.Unlock()
+		if typed, ok := entry.val.(T); ok {
+			return typed, nil
+		}
+		return zero, nil
+	}
 	flight, joined := s.dbReadFlights[key]
 	if !joined {
 		flight = &dbReadFlight{done: make(chan struct{})}
@@ -55,6 +76,12 @@ func coalesceDBRead[T any](s *Server, ctx context.Context, key string, fn func(c
 					flight.err = fmt.Errorf("internal DB read panic: %v", rec)
 				}
 				s.dbReadMu.Lock()
+				if flight.err == nil {
+					s.dbReadCache[key] = dbReadCacheEntry{
+						val:       flight.val,
+						expiresAt: time.Now().Add(dbReadCacheTTL),
+					}
+				}
 				delete(s.dbReadFlights, key)
 				s.dbReadMu.Unlock()
 				close(flight.done)
@@ -117,6 +144,7 @@ func (s *Server) handleDBSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -126,7 +154,7 @@ func (s *Server) handleDBBadges(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
 		return
 	}
-	badges, err := coalesceDBRead(s, r.Context(), dbFlightBadges, inv.ListBadges)
+	badges, err := coalesceDBRead(r.Context(), s, dbFlightBadges, inv.ListBadges)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -137,7 +165,7 @@ func (s *Server) handleDBBadges(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDBDoors(w http.ResponseWriter, r *http.Request) {
 	cfg := s.daemon.Config()
 	if inv, ok := s.db.(DBInventoryProvider); ok && s.db != nil {
-		sqlTerms, err := coalesceDBRead(s, r.Context(), dbFlightSQLTerminals, inv.ListSQLTerminals)
+		sqlTerms, err := coalesceDBRead(r.Context(), s, dbFlightSQLTerminals, inv.ListSQLTerminals)
 		if err != nil {
 			s.logger.Warn("failed loading SQL terminals for door mapping; falling back to config-only", "err", err)
 		} else {
@@ -160,7 +188,7 @@ func (s *Server) handleDBGroups(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
 		return
 	}
-	groups, err := coalesceDBRead(s, r.Context(), dbFlightGroups, func(ctx context.Context) ([]AccessGroupInfo, error) {
+	groups, err := coalesceDBRead(r.Context(), s, dbFlightGroups, func(ctx context.Context) ([]AccessGroupInfo, error) {
 		var (
 			sqlGroups []TimeAccess.AccessGroup
 			rules     []TimeAccess.AccessRule
@@ -177,12 +205,12 @@ func (s *Server) handleDBGroups(w http.ResponseWriter, r *http.Request) {
 		if inv, hasInv := s.db.(DBInventoryProvider); hasInv {
 			s.runSafeDBRead(&wg, "ListBadges", &bErr, func() error {
 				var e error
-				badges, e = coalesceDBRead(s, ctx, dbFlightBadges, inv.ListBadges)
+				badges, e = coalesceDBRead(ctx, s, dbFlightBadges, inv.ListBadges)
 				return e
 			})
 			s.runSafeDBRead(&wg, "ListSQLTerminals", &tErr, func() error {
 				var e error
-				sqlTerms, e = coalesceDBRead(s, ctx, dbFlightSQLTerminals, inv.ListSQLTerminals)
+				sqlTerms, e = coalesceDBRead(ctx, s, dbFlightSQLTerminals, inv.ListSQLTerminals)
 				return e
 			})
 		}

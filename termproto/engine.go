@@ -312,6 +312,25 @@ func (e *Engine) receiveLoop(ctx context.Context) {
 	}
 }
 
+var rxPayloadPool = sync.Pool{
+	New: func() any {
+		return new([MaxPacketLen]byte)
+	},
+}
+
+func acquireRXPayloadBuf() *[MaxPacketLen]byte {
+	if b, ok := rxPayloadPool.Get().(*[MaxPacketLen]byte); ok {
+		return b
+	}
+	return new([MaxPacketLen]byte)
+}
+
+func releaseRXPayloadBuf(b *[MaxPacketLen]byte) {
+	if b != nil {
+		rxPayloadPool.Put(b)
+	}
+}
+
 func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -319,8 +338,10 @@ func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 		}
 	}()
 	e.invokeRawIOHook("rx", addrPort, raw)
-	pkt, err := Decode(raw)
+	rxBuf := acquireRXPayloadBuf()
+	pkt, err := DecodeTo(rxBuf[:0], raw)
 	if err != nil {
+		releaseRXPayloadBuf(rxBuf)
 		e.logger.Warn("dropping malformed UDP packet", "from", addrPort.String(), "len", len(raw), "err", err)
 		return
 	}
@@ -329,12 +350,14 @@ func (e *Engine) dispatchDatagram(addrPort netip.AddrPort, raw []byte) {
 	actor, ok := e.byIP[ip]
 	e.actorsMu.RUnlock()
 	if !ok {
+		releaseRXPayloadBuf(rxBuf)
 		e.logger.Warn("ignoring UDP packet from unconfigured IP", "from", addrPort.String(), "type", pkt.Type)
 		return
 	}
 	select {
-	case actor.inCh <- inboundDatagram{from: addrPort, pkt: pkt}:
+	case actor.inCh <- inboundDatagram{from: addrPort, pkt: pkt, rxPool: rxBuf}:
 	default:
+		releaseRXPayloadBuf(rxBuf)
 		e.droppedPackets.Add(1)
 		e.logger.Warn("terminal inbound queue full, dropping packet", "terminal", actor.cfg.Name, "seq", pkt.Seq)
 	}

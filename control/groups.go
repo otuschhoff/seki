@@ -341,7 +341,7 @@ func BuildAccessGroups(
 		switch {
 		case hasCfgGroup && cg.Disabled != nil && *cg.Disabled:
 			state = AccessGroupStateDisabled
-		case g.Deleted && !(hasCfgGroup && cg.Disabled != nil && !*cg.Disabled):
+		case g.Deleted && (!hasCfgGroup || cg.Disabled == nil || *cg.Disabled):
 			state = AccessGroupStateDeleted
 		case totalRules == 0:
 			state = AccessGroupStateNoRules

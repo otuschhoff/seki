@@ -155,7 +155,7 @@ func convertYAMLNode(node *yaml.Node, parentKey string, depth int, budget *int) 
 		return out, nil
 	case yaml.ScalarNode:
 		if _, mustQuote := quotedRequiredKeys[parentKey]; mustQuote {
-			if !(node.Tag == "!!null" && node.Value == "") &&
+			if (node.Tag != "!!null" || node.Value != "") &&
 				node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 {
 				return nil, fmt.Errorf("line %d: %q must be a quoted string (got unquoted %s — write %q)",
 					node.Line, parentKey, node.Value, node.Value)

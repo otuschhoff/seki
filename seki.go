@@ -279,7 +279,7 @@ func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, ext
 		// Run custom embedding sinks first so a failure/panic withholds DataEightAck
 		// without duplicating entries in the local spool / LegacyBridge push.
 		for _, fn := range extras {
-			if err := callBookingSinkSafely(logger, fn, ctx, ev); err != nil {
+			if err := callBookingSinkSafely(ctx, logger, fn, ev); err != nil {
 				return err
 			}
 		}
@@ -290,7 +290,7 @@ func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, ext
 	}
 }
 
-func callBookingSinkSafely(logger *slog.Logger, fn TermProto.BookingSink, ctx context.Context, ev TermProto.BookingEvent) (err error) {
+func callBookingSinkSafely(ctx context.Context, logger *slog.Logger, fn TermProto.BookingSink, ev TermProto.BookingEvent) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logger.Error("panic recovered in custom BookingSink", "panic", r, "stack", string(debug.Stack()))

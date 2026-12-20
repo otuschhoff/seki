@@ -156,8 +156,9 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	s.probeMu.Unlock()
 
 	if !joined {
+		parentCtx := context.WithoutCancel(r.Context())
 		go func() {
-			waveCtx, waveCancel := context.WithTimeout(context.Background(), probeWaveTimeout)
+			waveCtx, waveCancel := context.WithTimeout(parentCtx, probeWaveTimeout)
 			stopCancel := make(chan struct{})
 			go func() {
 				select {
@@ -201,7 +202,6 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 	sem := make(chan struct{}, maxProbeConcurrency)
 	var wg sync.WaitGroup
 	for i, tc := range targets {
-		i, tc := i, tc
 		h := healthByTID[tc.TerminalID()]
 		prog := tc.ProgramNumber
 		if h.ObservedProgram != "" {
@@ -259,11 +259,12 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 			ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
 			res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 			res.AckStatus = ack
-			if err != nil {
+			switch {
+			case err != nil:
 				res.Error = err.Error()
-			} else if !TermProto.IsAckOK(ack) {
+			case !TermProto.IsAckOK(ack):
 				res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
-			} else {
+			default:
 				res.Reachable = true
 			}
 			results[i] = res

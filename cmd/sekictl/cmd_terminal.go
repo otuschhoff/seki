@@ -44,11 +44,12 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 			rows := make([]tblx.Row, 0, len(terms))
 			for _, t := range terms {
 				state := "offline"
-				if t.Disabled {
+				switch {
+				case t.Disabled:
 					state = "disabled"
-				} else if isOffline {
+				case isOffline:
 					state = offlineTerminalStatus
-				} else if t.Online {
+				case t.Online:
 					state = "online"
 				}
 				row := tblx.Row{

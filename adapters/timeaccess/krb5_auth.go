@@ -213,7 +213,7 @@ func (k *krb5V9Auth) NextBytes(in []byte) ([]byte, error) {
 	if ok || status.Code == gssapi.StatusContinueNeeded {
 		return nil, nil
 	}
-	return nil, fmt.Errorf("krb5 spnego verify failed: %+v", status)
+	return nil, fmt.Errorf("krb5 spnego verify failed: %w", status)
 }
 
 func (k *krb5V9Auth) Free() {

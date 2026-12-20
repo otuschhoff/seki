@@ -276,7 +276,11 @@ func (s *Sender) safeSend(ctx context.Context) {
 
 // SendOnce builds one Line Protocol batch for timestamp ts and POSTs it to InfluxDB v2.
 func (s *Sender) SendOnce(ctx context.Context, ts time.Time) error {
-	bp := payloadBufPool.Get().(*[]byte)
+	bp, ok := payloadBufPool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, 0, initPayloadBufBytes)
+		bp = &b
+	}
 	buf := s.appendLineProtocol((*bp)[:0], ts)
 	defer func() {
 		if cap(buf) <= maxPooledBufCap {

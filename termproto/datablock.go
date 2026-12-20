@@ -171,7 +171,15 @@ func (p Packet) GroupAndDeviceID() (gid, did int, ok bool) {
 }
 
 // Decode parses a raw UDP datagram into a Packet.
+// Decode parses a TermProto UDP wire datagram into a Packet, allocating a fresh
+// payload slice when present.
 func Decode(raw []byte) (Packet, error) {
+	return DecodeTo(nil, raw)
+}
+
+// DecodeTo parses a TermProto UDP wire datagram into a Packet, copying any
+// payload or dialog-answer bytes into dst when cap(dst) is sufficient.
+func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 	if len(raw) < HeaderLen {
 		return Packet{}, fmt.Errorf("%w: got %d bytes", ErrPacketTooShort, len(raw))
 	}
@@ -222,7 +230,7 @@ func Decode(raw []byte) (Packet, error) {
 		copy(pkt.StatusHeader[:], raw[4:StatusLen])
 		if len(raw) > StatusLen {
 			pkt.HasPayload = true
-			pkt.RawPayload = copyTrimNUL(raw[StatusLen:])
+			pkt.RawPayload = copyTrimNULTo(dst, raw[StatusLen:])
 		}
 		return pkt, nil
 
@@ -233,7 +241,7 @@ func Decode(raw []byte) (Packet, error) {
 		pkt.LastRecvSeq = binary.BigEndian.Uint16(raw[4:6])
 		pkt.DeviceID = binary.BigEndian.Uint16(raw[8:10])
 		pkt.HasPayload = true
-		pkt.RawPayload = copyTrimNUL(raw[DataElevenHdr:])
+		pkt.RawPayload = copyTrimNULTo(dst, raw[DataElevenHdr:])
 		return pkt, nil
 
 	case BlockDataTwelve:
@@ -242,7 +250,7 @@ func Decode(raw []byte) (Packet, error) {
 		}
 		pkt.DeviceID = binary.BigEndian.Uint16(raw[4:6])
 		pkt.HasPayload = true
-		pkt.RawPayload = copyTrimNUL(raw[DataTwelveHdr:])
+		pkt.RawPayload = copyTrimNULTo(dst, raw[DataTwelveHdr:])
 		return pkt, nil
 
 	case BlockDataAck:
@@ -251,7 +259,7 @@ func Decode(raw []byte) (Packet, error) {
 		}
 		pkt.AckStatus = binary.BigEndian.Uint16(raw[4:DataAckHdr])
 		if len(raw) > DataAckHdr {
-			pkt.DialogAnswer = append([]byte(nil), raw[DataAckHdr:]...)
+			pkt.DialogAnswer = copyBytesTo(dst, raw[DataAckHdr:])
 		}
 		return pkt, nil
 
@@ -260,11 +268,20 @@ func Decode(raw []byte) (Packet, error) {
 	}
 }
 
-func copyTrimNUL(b []byte) []byte {
+func copyBytesTo(dst, src []byte) []byte {
+	if cap(dst) >= len(src) {
+		out := dst[:len(src)]
+		copy(out, src)
+		return out
+	}
+	return append([]byte(nil), src...)
+}
+
+func copyTrimNULTo(dst, b []byte) []byte {
 	if len(b) > 0 && b[len(b)-1] == 0x00 {
 		b = b[:len(b)-1]
 	}
-	return append([]byte(nil), b...)
+	return copyBytesTo(dst, b)
 }
 
 // Encode serializes a Packet into a freshly allocated TermProto UDP wire slice.

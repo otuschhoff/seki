@@ -246,7 +246,7 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 	}
 	res, offErr := fn(o.offline(errOut))
 	if offErr != nil {
-		return res, true, fmt.Errorf("live IPC failed (%v) and offline inspection failed: %w", err, offErr)
+		return res, true, fmt.Errorf("live IPC failed (%w) and offline inspection failed: %w", err, offErr)
 	}
 	return res, true, nil
 }
@@ -360,9 +360,10 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 	var cfgFiles, termFiles int
 	for _, f := range files {
 		totalBytes += f.SizeBytes
-		if f.Stream == audit.StreamConfig {
+		switch f.Stream {
+		case audit.StreamConfig:
 			cfgFiles++
-		} else if f.Stream == audit.StreamTerminal {
+		case audit.StreamTerminal:
 			termFiles++
 		}
 	}

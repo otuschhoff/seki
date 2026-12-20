@@ -70,8 +70,9 @@ type sendResult struct {
 }
 
 type inboundDatagram struct {
-	from netip.AddrPort
-	pkt  Packet
+	from   netip.AddrPort
+	pkt    Packet
+	rxPool *[MaxPacketLen]byte
 }
 
 // terminalActor owns all mutable state for a single physical terminal controller
@@ -232,6 +233,7 @@ func (a *terminalActor) run(ctx context.Context) {
 }
 
 func (a *terminalActor) safeHandleInbound(ctx context.Context, d inboundDatagram) {
+	defer releaseRXPayloadBuf(d.rxPool)
 	defer func() {
 		if r := recover(); r != nil {
 			a.logger.Error("panic recovered handling inbound datagram", "panic", r, "stack", string(debug.Stack()))
@@ -452,12 +454,14 @@ func (a *terminalActor) waitForDataAck(runCtx, reqCtx context.Context, timer *ti
 				a.mu.Lock()
 				a.lastSeen = time.Now().UTC()
 				a.mu.Unlock()
+				ans := charset.Decode(d.pkt.DialogAnswer, a.cfg.Encoding)
+				releaseRXPayloadBuf(d.rxPool)
 				return sendResult{
 					ackStatus:    d.pkt.AckStatus,
-					dialogAnswer: charset.Decode(d.pkt.DialogAnswer, a.cfg.Encoding),
+					dialogAnswer: ans,
 				}, true, nil
 			}
-			a.handleInbound(runCtx, d)
+			a.safeHandleInbound(runCtx, d)
 		}
 	}
 }

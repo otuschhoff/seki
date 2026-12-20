@@ -196,7 +196,11 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 		return
 	}
 	now := time.Now().UTC()
-	bp := recordLinePool.Get().(*[]byte)
+	bp, ok := recordLinePool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, 0, initRecordLineCap)
+		bp = &b
+	}
 	line := (*bp)[:0]
 	defer func() {
 		if cap(line) <= maxPooledRecordCap {

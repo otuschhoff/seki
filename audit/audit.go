@@ -250,7 +250,10 @@ var auditBufPool = sync.Pool{
 const maxPooledAuditBufCap = 8 * 1024
 
 func encodeAuditLine(ev any) ([]byte, func(), error) {
-	buf := auditBufPool.Get().(*bytes.Buffer)
+	buf, ok := auditBufPool.Get().(*bytes.Buffer)
+	if !ok {
+		buf = bytes.NewBuffer(make([]byte, 0, 256))
+	}
 	buf.Reset()
 	if err := json.NewEncoder(buf).Encode(ev); err != nil {
 		if buf.Cap() <= maxPooledAuditBufCap {
@@ -392,9 +395,10 @@ func (t *Trail) syncUsageLocked() {
 	var cfgFiles, termFiles int
 	for _, f := range files {
 		total += f.SizeBytes
-		if f.Stream == StreamConfig {
+		switch f.Stream {
+		case StreamConfig:
 			cfgFiles++
-		} else if f.Stream == StreamTerminal {
+		case StreamTerminal:
 			termFiles++
 		}
 	}
@@ -419,9 +423,10 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 	var cfgFiles, termFiles int
 	for _, f := range files {
 		total += f.SizeBytes
-		if f.Stream == StreamConfig {
+		switch f.Stream {
+		case StreamConfig:
 			cfgFiles++
-		} else if f.Stream == StreamTerminal {
+		case StreamTerminal:
 			termFiles++
 		}
 	}
@@ -435,9 +440,10 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 			}
 			if err := os.Remove(filepath.Join(t.dir, f.Name)); err == nil {
 				total -= f.SizeBytes
-				if f.Stream == StreamConfig {
+				switch f.Stream {
+				case StreamConfig:
 					cfgFiles--
-				} else if f.Stream == StreamTerminal {
+				case StreamTerminal:
 					termFiles--
 				}
 				t.retiredFiles.Add(1)
