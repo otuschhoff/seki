@@ -1,0 +1,126 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/otuschhoff/tblx"
+	"github.com/spf13/cobra"
+
+	"github.com/otuschhoff/seki/adapters/timeaccess"
+)
+
+func newBadgesCmd(opts *rootOpts) *cobra.Command {
+	parent := &cobra.Command{
+		Use:     "badge",
+		Aliases: []string{"badges", "users", "b"},
+		Short:   "Inspect badges and employee/user mappings from TimeAccess SQL",
+		GroupID: groupDaemon,
+	}
+	parent.AddCommand(newBadgesListCmd(opts))
+	return parent
+}
+
+func newBadgesListCmd(opts *rootOpts) *cobra.Command {
+	var (
+		badgeFilter string
+		search      string
+		groupFilter string
+		activeOnly  bool
+		tf          tableFlags
+	)
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List badges and associated employee/user mappings from TimeAccess SQL",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]TimeAccess.BadgeDirectoryEntry, error) {
+				return r.ListBadges(cmd.Context())
+			})
+			if err != nil {
+				return err
+			}
+			hasBadgeFilter := strings.TrimSpace(badgeFilter) != ""
+			wantBadge := strings.TrimLeft(strings.TrimSpace(badgeFilter), "0")
+			wantSearch := strings.ToLower(strings.TrimSpace(search))
+			wantGroup := strings.ToLower(strings.TrimSpace(groupFilter))
+
+			rows := make([]tblx.Row, 0, len(entries))
+			for _, e := range entries {
+				if activeOnly && !e.Active {
+					continue
+				}
+				if hasBadgeFilter && strings.TrimLeft(e.BadgeID, "0") != wantBadge {
+					continue
+				}
+				if wantGroup != "" &&
+					!strings.EqualFold(e.AccessGroup, wantGroup) &&
+					!strings.Contains(strings.ToLower(e.AccessGroupName), wantGroup) {
+					continue
+				}
+				companyLabel := e.CompanyName
+				if companyLabel == "" {
+					companyLabel = strconv.Itoa(e.CompanyID)
+				}
+				groupLabel := e.AccessGroup
+				if e.AccessGroupName != "" {
+					if groupLabel != "" {
+						groupLabel = fmt.Sprintf("%s (%s)", groupLabel, e.AccessGroupName)
+					} else {
+						groupLabel = e.AccessGroupName
+					}
+				}
+				if wantSearch != "" &&
+					!strings.Contains(strings.ToLower(e.DisplayName), wantSearch) &&
+					!strings.Contains(strings.ToLower(e.FirstName), wantSearch) &&
+					!strings.Contains(strings.ToLower(e.LoginName), wantSearch) &&
+					!strings.Contains(strings.ToLower(e.Email), wantSearch) &&
+					!strings.Contains(strings.ToLower(e.BadgeID), wantSearch) &&
+					!strings.Contains(strings.ToLower(companyLabel), wantSearch) &&
+					!strings.Contains(strings.ToLower(groupLabel), wantSearch) &&
+					!strings.Contains(strconv.Itoa(e.EmployeeNo), wantSearch) {
+					continue
+				}
+				row := tblx.Row{
+					e.BadgeID,
+					companyLabel,
+					e.EmployeeNo,
+					e.DisplayName,
+					e.FirstName,
+					e.LoginName,
+					e.Email,
+					groupLabel,
+					e.Active,
+				}
+				if !e.Active {
+					muteRow(row)
+				}
+				rows = append(rows, row)
+			}
+			model := tblx.Table{
+				Title: fmt.Sprintf("TimeAccess Badges & Users (%d)", len(rows)),
+				Columns: []tblx.Column{
+					tblx.LeftColumn("Badge"),
+					tblx.LeftColumn("Company"),
+					tblx.RightColumn("EmpNo"),
+					tblx.LeftColumn("Name"),
+					tblx.LeftColumn("First Name"),
+					tblx.LeftColumn("Login"),
+					tblx.LeftColumn("Email"),
+					tblx.LeftColumn("Access Group"),
+					tblx.LeftColumn("Active"),
+				},
+				Rows: rows,
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	cmd.Flags().StringVar(&badgeFilter, "badge", "", "Filter by badge number (leading zeros ignored)")
+	cmd.Flags().StringVar(&search, "search", "", "Substring match across name, login, email, company, group, badge, or employee number")
+	cmd.Flags().StringVar(&groupFilter, "group", "", "Filter by TimeAccess access group ID (PEZUTRITT) or name")
+	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "Only show employees with an assigned active badge")
+	addTableFlags(cmd, &tf, "sekid-badge-list")
+	return cmd
+}

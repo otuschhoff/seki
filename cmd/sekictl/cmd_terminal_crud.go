@@ -1,31 +1,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
-	"github.com/otuschhoff/seki/control"
 )
-
-func loadEditableConfig(opts *rootOpts) (config.Config, string, error) {
-	cfgPath := resolveConfigPath(opts.configPath)
-	if cfgPath == "" {
-		return config.Config{}, "", errors.New("no seki config file found (pass --config <path>)")
-	}
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return config.Config{}, "", err
-	}
-	return cfg, cfgPath, nil
-}
 
 func findTerminalIndex(terminals []config.TerminalConfig, query string) (int, error) {
 	q := strings.TrimSpace(query)
@@ -63,23 +48,6 @@ func parseDSTExtendedFlag(v string) (*bool, error) {
 	default:
 		return nil, fmt.Errorf("invalid --dst-extended %q (want auto, true, or false)", v)
 	}
-}
-
-func maybeReloadLiveDaemon(ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer) (*control.TerminalReloadResponse, error) {
-	if opts.offlineMode || noReload {
-		return nil, nil
-	}
-	cl := opts.client()
-	defer cl.Close()
-	if _, pingErr := cl.Ping(ctx); pingErr != nil {
-		_, _ = fmt.Fprintf(stderr, "Note: sekid is not reachable (%v); config saved to disk only.\n", pingErr)
-		return nil, nil
-	}
-	resp, err := cl.ReloadTerminals(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("config saved, but live reload failed: %w", err)
-	}
-	return &resp, nil
 }
 
 func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {

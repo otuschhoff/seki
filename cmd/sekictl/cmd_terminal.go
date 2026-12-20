@@ -1,0 +1,147 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/otuschhoff/tblx"
+	"github.com/spf13/cobra"
+
+	"github.com/otuschhoff/seki/control"
+)
+
+func newTerminalsCmd(opts *rootOpts) *cobra.Command {
+	parent := &cobra.Command{
+		Use:     "terminal",
+		Aliases: []string{"term", "t"},
+		Short:   "Manage and inspect registered TermProto terminals",
+		GroupID: groupDaemon,
+	}
+	parent.AddCommand(
+		newTerminalsListCmd(opts),
+		newTerminalsShowCmd(opts),
+		newTerminalsAddCmd(opts),
+		newTerminalsModifyCmd(opts),
+		newTerminalsDeleteCmd(opts),
+		newTerminalsReloadCmd(opts),
+	)
+	return parent
+}
+
+func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
+	var tf tableFlags
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List all registered terminals and live status",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			terms, isOffline, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.TerminalInfo, error) {
+				return r.ListTerminals(cmd.Context())
+			})
+			if err != nil {
+				return err
+			}
+			rows := make([]tblx.Row, 0, len(terms))
+			for _, t := range terms {
+				state := "offline"
+				if t.Disabled {
+					state = "disabled"
+				} else if isOffline {
+					state = offlineTerminalStatus
+				} else if t.Online {
+					state = "online"
+				}
+				row := tblx.Row{
+					t.TerminalID,
+					t.Address,
+					t.Name,
+					t.IP,
+					t.Model,
+					state,
+					t.Configured,
+					t.PacketsIn,
+					t.PacketsOut,
+					t.Retransmits,
+					t.BookingsTotal,
+					formatTime(t.LastSeen),
+				}
+				if t.Disabled {
+					muteRow(row)
+				}
+				rows = append(rows, row)
+			}
+			model := tblx.Table{
+				Title: fmt.Sprintf("Registered Terminals (%d)", len(terms)),
+				Columns: []tblx.Column{
+					tblx.LeftColumn("ID"),
+					tblx.LeftColumn("Addr"),
+					tblx.LeftColumn("Name"),
+					tblx.LeftColumn("IP"),
+					tblx.LeftColumn("Model"),
+					tblx.LeftColumn("Status"),
+					tblx.LeftColumn("Configured"),
+					tblx.RightColumn("PktsIn"),
+					tblx.RightColumn("PktsOut"),
+					tblx.RightColumn("Retries"),
+					tblx.RightColumn("Bookings"),
+					tblx.LeftColumn("LastSeen"),
+				},
+				Rows: rows,
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	addTableFlags(cmd, &tf, "sekid-terminals")
+	return cmd
+}
+
+func newTerminalsShowCmd(opts *rootOpts) *cobra.Command {
+	var tf tableFlags
+	cmd := &cobra.Command{
+		Use:   "show <id|name|addr|ip>",
+		Short: "Show detailed configuration and live counters for one terminal",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			t, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (control.TerminalInfo, error) {
+				return r.GetTerminal(cmd.Context(), args[0])
+			})
+			if err != nil {
+				return err
+			}
+			model := tblx.Table{
+				Title:   fmt.Sprintf("Terminal %s (%s)", t.Name, t.TerminalID),
+				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
+				Rows:    terminalDetailRows(t),
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	addTableFlags(cmd, &tf, "sekid-terminal-detail")
+	return cmd
+}
+
+func terminalDetailRows(t control.TerminalInfo) []tblx.Row {
+	return []tblx.Row{
+		{"Name", t.Name},
+		{"Terminal ID", t.TerminalID},
+		{"TermProto Address", t.Address},
+		{"IP", t.IP},
+		{"Port", t.Port},
+		{"GID / DID", fmt.Sprintf("%d / %d", t.GID, t.DID)},
+		{"Device Range", fmt.Sprintf("%d..%d", t.DeviceRangeStart, t.DeviceRangeEnd)},
+		{"Model", t.Model},
+		{"Program Number", t.ProgramNumber},
+		{"DST Extended (23B)", t.DSTExtended},
+		{"Serial BPS", t.BPS},
+		{"Mode / Type / Flags", fmt.Sprintf("%d / %d / %d", t.Mode, t.Type, t.Flags)},
+		{"Encoding", t.Encoding},
+		{"Disabled", t.Disabled},
+		{"Configured", t.Configured},
+		{"Online", t.Online},
+		{"Last Seen", formatTime(t.LastSeen)},
+		{"Last Recv / Sent Seq", fmt.Sprintf("%d / %d", t.LastRecvSeq, t.LastSentSeq)},
+		{"Packets In / Out", fmt.Sprintf("%d / %d", t.PacketsIn, t.PacketsOut)},
+		{"Retransmits", t.Retransmits},
+		{"Bookings Total", t.BookingsTotal},
+	}
+}

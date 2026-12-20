@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 
@@ -37,23 +35,6 @@ func findDoorConfigIndex(doors []config.DoorConfig, query string) (int, error) {
 		return -1, fmt.Errorf("door %q matches %d entries; specify Door ID or TermProto address", q, len(matches))
 	}
 	return matches[0], nil
-}
-
-func maybeReloadLiveDoors(ctx context.Context, opts *rootOpts, noReload bool, stderr io.Writer) (*control.DoorReloadResponse, error) {
-	if opts.offlineMode || noReload {
-		return nil, nil
-	}
-	cl := opts.client()
-	defer cl.Close()
-	if _, pingErr := cl.Ping(ctx); pingErr != nil {
-		_, _ = fmt.Fprintf(stderr, "Note: sekid is not reachable (%v); config saved to disk only.\n", pingErr)
-		return nil, nil
-	}
-	resp, err := cl.ReloadDoors(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("config saved, but live reload failed: %w", err)
-	}
-	return &resp, nil
 }
 
 func newDoorsAddCmd(opts *rootOpts) *cobra.Command {

@@ -3,6 +3,16 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.16] - 2026-12-20
+
+### Changed
+- **Structural refactoring & separation of concerns (`config`, `control`, `TermProto`, `audit`, `adapters/timeaccess`, `cmd/sekictl`):**
+  - Split `config/config.go` into `config.go`, `access.go`, and `validate.go`.
+  - Split `control/server.go` into `server.go`, `server_terminals.go`, and `server_db.go` (matching `server_record_audit.go`).
+  - Split `TermProto/engine.go` into `engine.go`, `engine_reload.go`, and `engine_batch.go`, and split `audit/audit.go` into `audit.go` and `reader.go`.
+  - Split `adapters/timeaccess/store_mssql.go` into `store_mssql.go` and `store_mssql_schema.go`.
+  - Reorganized `cmd/sekictl` into consistent per-command `cmd_*.go` files, extracted shared config/reload CRUD helpers into `crud_helpers.go`, and split `cli_test.go` / `cli_crud_test.go`.
+
 ## [0.5.15] - 2026-12-20
 
 ### Added
