@@ -82,7 +82,6 @@ func TestHandlerCommands(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			got := h.HandleXML(ctx, tc.xml)
 			if !strings.Contains(got, tc.wantSub) {

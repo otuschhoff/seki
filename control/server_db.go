@@ -32,7 +32,9 @@ type dbReadCacheEntry struct {
 
 func (s *Server) invalidateDBReadCache() {
 	s.dbReadMu.Lock()
+	s.dbReadCacheGen++
 	clear(s.dbReadCache)
+	clear(s.dbReadFlights)
 	s.dbReadMu.Unlock()
 }
 
@@ -50,6 +52,7 @@ func coalesceDBRead[T any](ctx context.Context, s *Server, key string, fn func(c
 		}
 		return zero, nil
 	}
+	flightGen := s.dbReadCacheGen
 	flight, joined := s.dbReadFlights[key]
 	if !joined {
 		flight = &dbReadFlight{done: make(chan struct{})}
@@ -76,13 +79,17 @@ func coalesceDBRead[T any](ctx context.Context, s *Server, key string, fn func(c
 					flight.err = fmt.Errorf("internal DB read panic: %v", rec)
 				}
 				s.dbReadMu.Lock()
-				if flight.err == nil {
-					s.dbReadCache[key] = dbReadCacheEntry{
-						val:       flight.val,
-						expiresAt: time.Now().Add(dbReadCacheTTL),
+				if s.dbReadCacheGen == flightGen {
+					if flight.err == nil {
+						s.dbReadCache[key] = dbReadCacheEntry{
+							val:       flight.val,
+							expiresAt: time.Now().Add(dbReadCacheTTL),
+						}
+					}
+					if s.dbReadFlights[key] == flight {
+						delete(s.dbReadFlights, key)
 					}
 				}
-				delete(s.dbReadFlights, key)
 				s.dbReadMu.Unlock()
 				close(flight.done)
 			}()

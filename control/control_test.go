@@ -241,7 +241,6 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 	errs := make([]error, 3)
 	queries := []string{"A@", "0100", "a@"}
 	for i, q := range queries {
-		i, q := i, q
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

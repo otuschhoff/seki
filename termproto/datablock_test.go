@@ -76,7 +76,6 @@ func TestDataBlockRoundTrip(t *testing.T) {
 	}
 
 	for _, tc := range packets {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			wire, err := Encode(tc.pkt)

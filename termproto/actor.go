@@ -208,7 +208,17 @@ func (a *terminalActor) peerAddr() netip.AddrPort {
 }
 
 func (a *terminalActor) run(ctx context.Context) {
-	defer close(a.doneCh)
+	defer func() {
+		for {
+			select {
+			case d := <-a.inCh:
+				releaseRXPayloadBuf(d.rxPool)
+			default:
+				close(a.doneCh)
+				return
+			}
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():

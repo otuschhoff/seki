@@ -42,9 +42,10 @@ type Server struct {
 	probeMu      sync.Mutex
 	probeFlights map[string]*probeFlight
 
-	dbReadMu      sync.Mutex
-	dbReadFlights map[string]*dbReadFlight
-	dbReadCache   map[string]dbReadCacheEntry
+	dbReadMu       sync.Mutex
+	dbReadFlights  map[string]*dbReadFlight
+	dbReadCache    map[string]dbReadCacheEntry
+	dbReadCacheGen uint64
 
 	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
 	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)

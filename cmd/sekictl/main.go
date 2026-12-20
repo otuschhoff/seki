@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.19"
+var version = "0.5.20"
 
 const (
 	groupDaemon = "daemon"

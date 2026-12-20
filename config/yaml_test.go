@@ -127,7 +127,6 @@ e: [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "bad.yaml")

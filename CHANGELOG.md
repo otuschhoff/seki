@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.20] - 2026-12-20
+
+### Fixed
+- **Generation-guarded DB read cache invalidation (`control`):** Added monotonic `dbReadCacheGen` on `control.Server` so `invalidateDBReadCache()` clears both cached entries and in-flight maps, preventing pre-reload/pre-sync SQL flights from repopulating stale snapshots into `dbReadCache`.
+- **Actor RX pool drain on shutdown (`TermProto`):** Drained unread `inboundDatagram` items from `terminalActor.inCh` on exit so pooled `rxPayloadPool` buffers are returned immediately.
+
+### Changed
+- **Test loop-variable modernization (`TermProto`, `charset`, `config`, `control`, `helperxml`):** Removed obsolete pre-Go-1.22 `tc := tc` / `i := i` loop copies (`copyloopvar` = 0 issues).
+
 ## [0.5.19] - 2026-12-20
 
 ### Changed
