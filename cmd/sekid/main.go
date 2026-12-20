@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.14"
+var version = "0.5.15"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -235,11 +235,26 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 			return control.DoorReloadResponse{}, reloadErr
 		}
 		added, updated, removed := daemon.ReloadDoors(newCfg.Doors)
+		daemon.ReloadAccessRules(newCfg.AccessRules)
 		return control.DoorReloadResponse{
 			Added:   added,
 			Updated: updated,
 			Removed: removed,
 			Total:   len(newCfg.Doors),
+		}, nil
+	})
+	ctrlSrv.SetGroupReloader(func(_ context.Context) (control.GroupReloadResponse, error) {
+		newCfg, loadErr := config.Load(f.cfgPath)
+		if loadErr != nil {
+			return control.GroupReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+		}
+		gAdd, gUpd, gRem := daemon.ReloadAccessGroups(newCfg.AccessGroups)
+		rAdd, rUpd, rRem := daemon.ReloadAccessRules(newCfg.AccessRules)
+		return control.GroupReloadResponse{
+			Added:   gAdd + rAdd,
+			Updated: gUpd + rUpd,
+			Removed: gRem + rRem,
+			Total:   len(newCfg.AccessGroups) + len(newCfg.AccessRules),
 		}, nil
 	})
 	if err := ctrlSrv.Start(ctx); err != nil {
@@ -382,4 +397,12 @@ func (p *TimeAccessDBProvider) ListBadges(ctx context.Context) ([]TimeAccess.Bad
 
 func (p *TimeAccessDBProvider) ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
 	return p.store.LoadActiveTerminals(ctx)
+}
+
+func (p *TimeAccessDBProvider) ListAccessGroups(ctx context.Context) ([]TimeAccess.AccessGroup, error) {
+	return p.store.LoadAccessGroups(ctx)
+}
+
+func (p *TimeAccessDBProvider) ListAccessRules(ctx context.Context) ([]TimeAccess.AccessRule, error) {
+	return p.store.LoadAccessRules(ctx)
 }

@@ -107,6 +107,14 @@ type DoorReloadResponse struct {
 	Total   int `json:"total"`
 }
 
+// GroupReloadResponse is returned by POST /v1/groups/reload.
+type GroupReloadResponse struct {
+	Added   int `json:"added"`
+	Updated int `json:"updated"`
+	Removed int `json:"removed"`
+	Total   int `json:"total"`
+}
+
 // DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
 type DBConfigResponse struct {
 	Configured    bool     `json:"configured"`
@@ -179,6 +187,50 @@ type DoorInfo struct {
 // DoorsResponse is returned by GET /v1/db/doors.
 type DoorsResponse struct {
 	Doors []DoorInfo `json:"doors"`
+}
+
+// AccessGroupDoorRule describes one door/time-window rule within an TimeAccess access group.
+type AccessGroupDoorRule struct {
+	RuleID         string `json:"rule_id,omitempty"`
+	DoorID         string `json:"door_id,omitempty"`
+	Address        string `json:"address,omitempty"`
+	TerminalIdx    int    `json:"terminal_idx"`
+	DoorName       string `json:"door_name,omitempty"`
+	ControllerID   string `json:"controller_id,omitempty"`
+	ControllerName string `json:"controller_name,omitempty"`
+	Wildcard       bool   `json:"wildcard,omitempty"` // true when ZUTERMINAL == 32123 (all access-enabled doors)
+	FromHHMM       string `json:"from_hhmm"`
+	ToHHMM         string `json:"to_hhmm"`
+	DayMask        string `json:"day_mask"`
+	Days           string `json:"days"`
+	SubReader      string `json:"sub_reader,omitempty"`
+	ValidFrom      string `json:"valid_from,omitempty"`
+	Source         string `json:"source,omitempty"` // "sql" or "config"
+	Disabled       bool   `json:"disabled,omitempty"`
+}
+
+// AccessGroupInfo summarizes an TimeAccess access group with its resolved door rules and members.
+type AccessGroupInfo struct {
+	ID           int                           `json:"id"`
+	Code         string                        `json:"code,omitempty"`
+	Name         string                        `json:"name"`
+	State        string                        `json:"state"` // "active", "deleted", "no-rules", "no-schedule"
+	Active       bool                          `json:"active"`
+	Deleted      bool                          `json:"deleted"`
+	UsersTotal   int                           `json:"users_total"`
+	ActiveBadges int                           `json:"active_badges"`
+	DoorCount    int                           `json:"door_count"`
+	AllDoors     bool                          `json:"all_doors,omitempty"`
+	RuleCount    int                           `json:"rule_count"`
+	Schedule     string                        `json:"schedule,omitempty"`
+	ValidFrom    string                        `json:"valid_from,omitempty"`
+	Doors        []AccessGroupDoorRule         `json:"doors,omitempty"`
+	Members      []TimeAccess.BadgeDirectoryEntry `json:"members,omitempty"`
+}
+
+// GroupsResponse is returned by GET /v1/db/groups.
+type GroupsResponse struct {
+	Groups []AccessGroupInfo `json:"groups"`
 }
 
 // RecordingConfigRequest updates raw I/O recording settings at runtime (POST /v1/recording/config).
@@ -255,4 +307,11 @@ type DBProvider interface {
 type DBInventoryProvider interface {
 	ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error)
 	ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error)
+}
+
+// DBAccessGroupProvider is optionally implemented by DBProvider to expose live
+// access groups and door access rules from TimeAccess.
+type DBAccessGroupProvider interface {
+	ListAccessGroups(ctx context.Context) ([]TimeAccess.AccessGroup, error)
+	ListAccessRules(ctx context.Context) ([]TimeAccess.AccessRule, error)
 }

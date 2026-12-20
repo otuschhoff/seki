@@ -91,26 +91,28 @@ func (d Duration) Std() time.Duration {
 
 // Config is the top-level configuration for seki.
 type Config struct {
-	ClientName    string             `json:"client_name"`
-	StreamName    string             `json:"stream_name"`
-	HostIP        string             `json:"host_ip"`
-	Timezone      string             `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
-	UDPListen     string             `json:"udp_listen"`
-	HelperListen  string             `json:"helper_listen"`
-	ControlSocket string             `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
-	DataDir       string             `json:"data_dir"`
-	StagingDir    string             `json:"staging_dir"`
-	ReadOnly      bool               `json:"read_only_terminals"`
-	ShutdownMode  string             `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
-	BackupTime    string             `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
-	Logging       LoggingConfig      `json:"logging,omitempty"`
-	InfluxDB      InfluxDBConfig     `json:"influxdb,omitempty"`
-	Recording     RawRecordingConfig `json:"recording,omitempty"`
-	Audit         AuditConfig        `json:"audit,omitempty"`
-	AppPush       AppPushConfig      `json:"app_push"`
-	Timings       TimingConfig       `json:"timings"`
-	Terminals     []TerminalConfig   `json:"terminals"`
-	Doors         []DoorConfig       `json:"doors,omitempty"`
+	ClientName    string              `json:"client_name"`
+	StreamName    string              `json:"stream_name"`
+	HostIP        string              `json:"host_ip"`
+	Timezone      string              `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
+	UDPListen     string              `json:"udp_listen"`
+	HelperListen  string              `json:"helper_listen"`
+	ControlSocket string              `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
+	DataDir       string              `json:"data_dir"`
+	StagingDir    string              `json:"staging_dir"`
+	ReadOnly      bool                `json:"read_only_terminals"`
+	ShutdownMode  string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
+	BackupTime    string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
+	Logging       LoggingConfig       `json:"logging,omitempty"`
+	InfluxDB      InfluxDBConfig      `json:"influxdb,omitempty"`
+	Recording     RawRecordingConfig  `json:"recording,omitempty"`
+	Audit         AuditConfig         `json:"audit,omitempty"`
+	AppPush       AppPushConfig       `json:"app_push"`
+	Timings       TimingConfig        `json:"timings"`
+	Terminals     []TerminalConfig    `json:"terminals"`
+	Doors         []DoorConfig        `json:"doors,omitempty"`
+	AccessGroups  []AccessGroupConfig `json:"access_groups,omitempty"`
+	AccessRules   []AccessRuleConfig  `json:"access_rules,omitempty"`
 }
 
 // RecordingDir returns the resolved raw I/O recordings directory.
@@ -296,6 +298,100 @@ func (d DoorConfig) DoorID() string {
 	return fmt.Sprintf("%02d%02d", d.GID, d.DID)
 }
 
+// AccessGroupConfig describes a config-managed TimeAccess access group definition or override.
+type AccessGroupConfig struct {
+	ID       int    `json:"id"`                 // TimeAccess ZGLNR (> 0)
+	Code     string `json:"code,omitempty"`     // TermProto ZGBEZGR
+	Name     string `json:"name,omitempty"`     // Human-readable group name
+	Disabled *bool  `json:"disabled,omitempty"` // nil = inherit SQL state; true = disabled; false = enabled
+}
+
+// AccessRuleConfig describes a config-managed door access rule for an TimeAccess access group.
+type AccessRuleConfig struct {
+	ID        string `json:"id,omitempty"`         // stable rule identifier (auto-generated if empty)
+	GroupID   int    `json:"group_id"`             // TimeAccess ZGLNR
+	Door      string `json:"door"`                 // Door ID ("0103"), TermProto addr ("AC"), TEINDEX, or "*" for all doors
+	FromHHMM  string `json:"from"`                 // "HH:MM" (default "00:00")
+	ToHHMM    string `json:"to"`                   // "HH:MM" (default "23:59")
+	DayMask   string `json:"day_mask"`             // 7-char Mon..Sun '0'/'1' (default "1111111")
+	ValidFrom string `json:"valid_from,omitempty"` // "YYYY-MM-DD"
+	Disabled  bool   `json:"disabled,omitempty"`
+}
+
+// EffectiveID returns the rule's explicit ID or a deterministic fallback.
+func (r AccessRuleConfig) EffectiveID() string {
+	if id := strings.TrimSpace(r.ID); id != "" {
+		return id
+	}
+	return fmt.Sprintf("cfg-%d-%s", r.GroupID, strings.TrimSpace(r.Door))
+}
+
+// ParseDayMask parses either a 7-character '0'/'1' Mon..Sun bitmask or a
+// human-friendly day specification ("Mon-Sun", "Mon-Fri", "Sat-Sun", "Mon,Wed,Fri", "None", "all").
+func ParseDayMask(spec string) (string, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return "1111111", nil
+	}
+	if len(s) == 7 {
+		isMask := true
+		for i := 0; i < 7; i++ {
+			if s[i] != '0' && s[i] != '1' {
+				isMask = false
+				break
+			}
+		}
+		if isMask {
+			return s, nil
+		}
+	}
+	switch strings.ToLower(s) {
+	case "all", "mon-sun", "daily", "everyday":
+		return "1111111", nil
+	case "weekdays", "mon-fri":
+		return "1111100", nil
+	case "mon-sat":
+		return "1111110", nil
+	case "weekend", "sat-sun":
+		return "0000011", nil
+	case "none", "off":
+		return "0000000", nil
+	}
+	dayIndex := map[string]int{
+		"mon": 0, "monday": 0, "mo": 0,
+		"tue": 1, "tuesday": 1, "di": 1,
+		"wed": 2, "wednesday": 2, "mi": 2,
+		"thu": 3, "thursday": 3, "do": 3,
+		"fri": 4, "friday": 4, "fr": 4,
+		"sat": 5, "saturday": 5, "sa": 5,
+		"sun": 6, "sunday": 6, "so": 6,
+	}
+	bits := []byte("0000000")
+	for _, part := range strings.Split(s, ",") {
+		p := strings.TrimSpace(strings.ToLower(part))
+		if p == "" {
+			continue
+		}
+		if a, b, ok := strings.Cut(p, "-"); ok {
+			start, ok1 := dayIndex[strings.TrimSpace(a)]
+			end, ok2 := dayIndex[strings.TrimSpace(b)]
+			if !ok1 || !ok2 || start > end {
+				return "", fmt.Errorf("invalid day range %q", part)
+			}
+			for i := start; i <= end; i++ {
+				bits[i] = '1'
+			}
+			continue
+		}
+		idx, ok := dayIndex[p]
+		if !ok {
+			return "", fmt.Errorf("invalid day %q (want Mon-Sun, Mon-Fri, Mon,Wed,Fri, None, or 7-bit mask)", part)
+		}
+		bits[idx] = '1'
+	}
+	return string(bits), nil
+}
+
 // Load reads and validates a JSON or YAML configuration file.
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
@@ -370,6 +466,17 @@ func (c *Config) ApplyDefaults() {
 		if c.Terminals[i].DeviceRangeStart == 0 && c.Terminals[i].DeviceRangeEnd == 0 && c.Terminals[i].DID > 0 {
 			c.Terminals[i].DeviceRangeStart = c.Terminals[i].DID
 			c.Terminals[i].DeviceRangeEnd = c.Terminals[i].DID
+		}
+	}
+	for i := range c.AccessRules {
+		if strings.TrimSpace(c.AccessRules[i].FromHHMM) == "" {
+			c.AccessRules[i].FromHHMM = "00:00"
+		}
+		if strings.TrimSpace(c.AccessRules[i].ToHHMM) == "" {
+			c.AccessRules[i].ToHHMM = "23:59"
+		}
+		if strings.TrimSpace(c.AccessRules[i].DayMask) == "" {
+			c.AccessRules[i].DayMask = "1111111"
 		}
 	}
 }
@@ -507,6 +614,49 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate door TermProto address %q (GID=%d DID=%d)", addr, d.GID, d.DID)
 		}
 		seenDoorAddr[addr] = struct{}{}
+	}
+	seenGroupID := make(map[int]struct{}, len(c.AccessGroups))
+	for i, g := range c.AccessGroups {
+		if g.ID <= 0 {
+			return fmt.Errorf("access_group[%d] (%s) id must be > 0", i, g.Name)
+		}
+		if _, dup := seenGroupID[g.ID]; dup {
+			return fmt.Errorf("duplicate access_group id %d", g.ID)
+		}
+		seenGroupID[g.ID] = struct{}{}
+	}
+	seenRuleID := make(map[string]struct{}, len(c.AccessRules))
+	for i, r := range c.AccessRules {
+		if r.GroupID <= 0 {
+			return fmt.Errorf("access_rule[%d] group_id must be > 0", i)
+		}
+		if strings.TrimSpace(r.Door) == "" {
+			return fmt.Errorf("access_rule[%d] door is required", i)
+		}
+		if _, err := time.Parse(BackupTimeLayout, r.FromHHMM); err != nil {
+			return fmt.Errorf("access_rule[%d] invalid from %q (want HH:MM): %w", i, r.FromHHMM, err)
+		}
+		if _, err := time.Parse(BackupTimeLayout, r.ToHHMM); err != nil {
+			return fmt.Errorf("access_rule[%d] invalid to %q (want HH:MM): %w", i, r.ToHHMM, err)
+		}
+		if len(r.DayMask) != 7 {
+			return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
+		}
+		for j := 0; j < 7; j++ {
+			if r.DayMask[j] != '0' && r.DayMask[j] != '1' {
+				return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
+			}
+		}
+		if vf := strings.TrimSpace(r.ValidFrom); vf != "" {
+			if _, err := time.Parse("2006-01-02", vf); err != nil {
+				return fmt.Errorf("access_rule[%d] invalid valid_from %q (want YYYY-MM-DD): %w", i, vf, err)
+			}
+		}
+		id := r.EffectiveID()
+		if _, dup := seenRuleID[id]; dup {
+			return fmt.Errorf("duplicate access_rule id %q", id)
+		}
+		seenRuleID[id] = struct{}{}
 	}
 	return nil
 }

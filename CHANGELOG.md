@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.15] - 2026-12-20
+
+### Added
+- **Badge directory enrichment & top-level `badge` group (`adapters/timeaccess`, `cmd/sekictl`):**
+  - Moved `db badges` to `sekictl badge list` (aliases `badges`, `users`, `b`), muting inactive (`Active == false`) rows in grey.
+  - Enriched `MSSQLStore.LoadBadgeDirectory` with schema-safe (`HAS_PERMS_BY_NAME`) lookups of company names (`dbo.FIRMEN.FINAME`) and access group names (`dbo.ZUTRITTSGRUPPEN.ZGNAME`).
+- **Access Group & Rule management + live hot-reload (`adapters/timeaccess`, `config`, `seki.go`, `control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `MSSQLStore.LoadAccessGroups`, `ZUL01..ZUL16` sub-reader bitmask + `ZULFD` + `ZUGUELTIG` loading in `LoadAccessRules`, `config.AccessGroupConfig` / `config.AccessRuleConfig`, `control.BuildAccessGroups` (expanding `ZUL01..ZUL16` into individual enabled doors), `GET /v1/db/groups`, and `POST /v1/groups/reload`.
+  - Added `sekictl group {list,show,add,modify,disable,enable,delete,reload}` and `sekictl group rule {list,show,add,modify,delete,reload}` with atomic YAML/JSON config persistence and live `sekid` hot-reload.
+- **Door access-group & user visibility (`cmd/sekictl`, `control`):**
+  - Extended `sekictl door show` to display all assigned access groups (direct, `ZUL01..ZUL16` sub-reader, and `32123` wildcard matches) with yellow `empty` badge indicators for empty groups (row muted in grey) and grey `-/<total>` when no badges are active, plus `--show-users` and `--active-only`.
+
+### Fixed
+- **Single offline fallback notice (`cmd/sekictl`):** Deduplicated `"note: sekid unreachable; falling back to offline/direct DB inspection"` across multi-query commands via `rootOpts.offlineFallbackNoted`.
+
 ## [0.5.14] - 2026-12-20
 
 ### Added

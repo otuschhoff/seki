@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 )
@@ -46,8 +47,9 @@ type Server struct {
 	probeMu      sync.Mutex
 	probeFlights map[string]*probeFlight
 
-	reloadFn     func(ctx context.Context) (TerminalReloadResponse, error)
-	doorReloadFn func(ctx context.Context) (DoorReloadResponse, error)
+	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
+	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)
+	groupReloadFn func(ctx context.Context) (GroupReloadResponse, error)
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -143,6 +145,30 @@ func (s *Server) handleReloadDoors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// SetGroupReloader registers a callback invoked by POST /v1/groups/reload
+// to reload config-managed access rules from the daemon's configuration file.
+func (s *Server) SetGroupReloader(fn func(ctx context.Context) (GroupReloadResponse, error)) {
+	s.mu.Lock()
+	s.groupReloadFn = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) handleReloadGroups(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.groupReloadFn
+	s.mu.Unlock()
+	if fn == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "group reload is not configured"})
+		return
+	}
+	resp, err := fn(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // Endpoint returns the configured socket or named pipe path.
 func (s *Server) Endpoint() string {
 	return s.endpoint
@@ -160,8 +186,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/db/sync", s.handleDBSync)
 	mux.HandleFunc("GET /v1/db/badges", s.handleDBBadges)
 	mux.HandleFunc("GET /v1/db/doors", s.handleDBDoors)
+	mux.HandleFunc("GET /v1/db/groups", s.handleDBGroups)
 	mux.HandleFunc("POST /v1/terminals/reload", s.handleReloadTerminals)
 	mux.HandleFunc("POST /v1/doors/reload", s.handleReloadDoors)
+	mux.HandleFunc("POST /v1/groups/reload", s.handleReloadGroups)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)
@@ -581,6 +609,47 @@ func (s *Server) handleDBDoors(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, DoorsResponse{Doors: BuildDoorMappings(cfg, nil)})
+}
+
+func (s *Server) handleDBGroups(w http.ResponseWriter, r *http.Request) {
+	cfg := s.daemon.Config()
+	grpProv, ok := s.db.(DBAccessGroupProvider)
+	if !ok || s.db == nil {
+		if len(cfg.AccessGroups) > 0 || len(cfg.AccessRules) > 0 {
+			doors := BuildDoorMappings(cfg, nil)
+			writeJSON(w, http.StatusOK, GroupsResponse{Groups: BuildAccessGroups(nil, nil, nil, doors, cfg.AccessGroups, cfg.AccessRules)})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "TimeAccess DB bridge is not configured"})
+		return
+	}
+	ctx := r.Context()
+	groups, err := grpProv.ListAccessGroups(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	rules, err := grpProv.ListAccessRules(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	var badges []TimeAccess.BadgeDirectoryEntry
+	var sqlTerms []TimeAccess.Terminal
+	if inv, ok := s.db.(DBInventoryProvider); ok {
+		if b, bErr := inv.ListBadges(ctx); bErr != nil {
+			s.logger.Warn("failed loading SQL badges for group summary", "err", bErr)
+		} else {
+			badges = b
+		}
+		if t, tErr := inv.ListSQLTerminals(ctx); tErr != nil {
+			s.logger.Warn("failed loading SQL terminals for group summary", "err", tErr)
+		} else {
+			sqlTerms = t
+		}
+	}
+	doors := BuildDoorMappings(cfg, sqlTerms)
+	writeJSON(w, http.StatusOK, GroupsResponse{Groups: BuildAccessGroups(groups, rules, badges, doors, cfg.AccessGroups, cfg.AccessRules)})
 }
 
 func (s *Server) handleListOrders(w http.ResponseWriter, _ *http.Request) {

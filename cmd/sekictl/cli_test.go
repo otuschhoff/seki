@@ -68,19 +68,21 @@ func (s *stubDB) TriggerSync(_ context.Context) error { return nil }
 func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
 	return []TimeAccess.BadgeDirectoryEntry{
 		{
-			BadgeID:     "00113",
-			CompanyID:   1,
-			EmployeeNo:  1042,
-			DisplayName: "Mustermann",
-			FirstName:   "Max",
-			LoginName:   "mmuster",
-			Email:       "max.mustermann@example.com",
-			AccessGroup: "01",
-			Active:      true,
+			BadgeID:         "00113",
+			CompanyID:       1,
+			CompanyName:     "Example Corp",
+			EmployeeNo:      1042,
+			DisplayName:     "Mustermann",
+			FirstName:       "Max",
+			LoginName:       "mmuster",
+			Email:           "max.mustermann@example.com",
+			AccessGroup:     "12",
+			AccessGroupName: "CORP IT with server room",
+			Active:          true,
 		},
 		{
 			BadgeID:     "00402",
-			CompanyID:   1,
+			CompanyID:   4,
 			EmployeeNo:  1099,
 			DisplayName: "Example",
 			FirstName:   "Erika",
@@ -97,6 +99,20 @@ func (s *stubDB) ListSQLTerminals(_ context.Context) ([]TimeAccess.Terminal, err
 		{Index: 1, Name: "SiteA Haupteingang", Line: "@", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 257, Name: "SiteA Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 9999, Name: "All Doors", Line: "Z", Number: "A", Type: "Gruppe", Active: true, AccessEnabled: true},
+	}, nil
+}
+
+func (s *stubDB) ListAccessGroups(_ context.Context) ([]TimeAccess.AccessGroup, error) {
+	return []TimeAccess.AccessGroup{
+		{ID: 12, Code: "12", Name: "CORP IT with server room"},
+		{ID: 66, Code: "89", Name: "Legacy Group", Deleted: true},
+	}, nil
+}
+
+func (s *stubDB) ListAccessRules(_ context.Context) ([]TimeAccess.AccessRule, error) {
+	return []TimeAccess.AccessRule{
+		{GroupID: 12, GroupCode: "12", TerminalIdx: 1, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2025-03-13"},
+		{GroupID: 12, GroupCode: "12", TerminalIdx: 257, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2025-03-13"},
 	}, nil
 }
 
@@ -274,10 +290,10 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		t.Fatalf("audit config --config-disable: %v", err)
 	}
 
-	// 9. db badges & doors (live IPC)
-	out, _, err = execCLI(t, "--socket", sock, "db", "badges", "--badge", "113")
-	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmuster") || strings.Contains(out, "Erika") {
-		t.Fatalf("db badges --badge 113: err=%v out=%s", err, out)
+	// 9. badge list & door (live IPC)
+	out, _, err = execCLI(t, "--socket", sock, "badge", "list", "--badge", "113")
+	if err != nil || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "mmuster") || !strings.Contains(out, "Example Corp") || !strings.Contains(out, "CORP IT with server room") || strings.Contains(out, "Erika") {
+		t.Fatalf("badge list --badge 113: err=%v out=%s", err, out)
 	}
 	out, _, err = execCLI(t, "--socket", sock, "door", "list", "--terminal", "0000")
 	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "192.0.2.101") || strings.Contains(out, "SiteA Serverraum") {
@@ -288,8 +304,22 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		t.Fatalf("door by-terminal 0100: err=%v out=%s", err, out)
 	}
 	out, _, err = execCLI(t, "--socket", sock, "door", "show", "@A")
-	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "0000") {
+	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "0000") || !strings.Contains(out, "CORP IT with server room") || strings.Contains(out, "Users in Assigned Groups") {
 		t.Fatalf("door show @A: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "door", "show", "@A", "--show-users")
+	if err != nil || !strings.Contains(out, "Users in Assigned Groups") || !strings.Contains(out, "Mustermann") {
+		t.Fatalf("door show @A --show-users: err=%v out=%s", err, out)
+	}
+
+	// 10. group list & group show (live IPC)
+	out, _, err = execCLI(t, "--socket", sock, "group", "list")
+	if err != nil || !strings.Contains(out, "CORP IT with server room") || !strings.Contains(out, "1/1") || !strings.Contains(out, "deleted") {
+		t.Fatalf("group list: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sock, "group", "show", "12")
+	if err != nil || !strings.Contains(out, "SiteA Haupteingang") || !strings.Contains(out, "SiteA Serverraum") || !strings.Contains(out, "Mustermann") || !strings.Contains(out, "Mon-Sun") {
+		t.Fatalf("group show 12: err=%v out=%s", err, out)
 	}
 }
 
@@ -648,5 +678,225 @@ func TestCLIDoorCRUDAndReload(t *testing.T) {
 	}
 	if len(loaded.Doors) != 0 {
 		t.Fatalf("unexpected doors after delete: %+v", loaded.Doors)
+	}
+}
+
+func TestCLIGroupRuleCRUDAndReload(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "seki.yaml")
+	sockPath := filepath.Join(tmp, "sekid.sock")
+
+	initCfg := config.DefaultConfig()
+	initCfg.DataDir = filepath.Join(tmp, "data")
+	initCfg.Terminals = []config.TerminalConfig{
+		{Name: "MainCtrl", IP: "10.0.0.10", Port: 10001, GID: 0, DID: 0, DeviceRangeStart: 1, DeviceRangeEnd: 3, Model: "AccessCtrl-9290"},
+	}
+	initCfg.ApplyDefaults()
+	raw, err := config.MarshalYAML(initCfg)
+	if err != nil {
+		t.Fatalf("MarshalYAML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	daemon := &stubDaemon{cfg: initCfg}
+	srv := control.NewServer(sockPath, "test", daemon, &stubDB{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reloadCalls := 0
+	srv.SetGroupReloader(func(_ context.Context) (control.GroupReloadResponse, error) {
+		reloadCalls++
+		loaded, loadErr := config.Load(cfgPath)
+		if loadErr != nil {
+			return control.GroupReloadResponse{}, loadErr
+		}
+		daemon.cfg = loaded
+		return control.GroupReloadResponse{
+			Added: 1,
+			Total: len(loaded.AccessRules),
+		}, nil
+	})
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Stop(shutCtx)
+	}()
+
+	// 1. group rule add -> persists YAML and hot-reloads sekid.
+	out, _, err := execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "rule", "add", "12",
+		"--id", "it-night",
+		"--door", "0002",
+		"--from", "06:00",
+		"--to", "22:00",
+		"--days", "Mon-Fri",
+		"--valid-from", "2026-12-20",
+	)
+	if err != nil || !strings.Contains(out, "Added access rule it-night") || !strings.Contains(out, "reloaded sekid") {
+		t.Fatalf("group rule add: err=%v out=%s", err, out)
+	}
+	if reloadCalls != 1 {
+		t.Fatalf("reloadCalls after group rule add = %d, want 1", reloadCalls)
+	}
+
+	// 2. group rule list & show reflect the newly added rule.
+	out, _, err = execCLI(t, "--socket", sockPath, "group", "rule", "list", "12")
+	if err != nil || !strings.Contains(out, "it-night") || !strings.Contains(out, "06:00-22:00") || !strings.Contains(out, "Mon-Fri") {
+		t.Fatalf("group rule list 12: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sockPath, "group", "rule", "show", "it-night")
+	if err != nil || !strings.Contains(out, "it-night") || !strings.Contains(out, "1111100") || !strings.Contains(out, "config") {
+		t.Fatalf("group rule show it-night: err=%v out=%s", err, out)
+	}
+
+	// 3. group rule modify -> updates time window, days, and disables rule.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "rule", "modify", "it-night",
+		"--from", "08:00",
+		"--to", "18:00",
+		"--days", "Mon,Wed,Fri",
+		"--disable",
+	)
+	if err != nil || !strings.Contains(out, "Modified access rule it-night") {
+		t.Fatalf("group rule modify: err=%v out=%s", err, out)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after group rule modify: %v", err)
+	}
+	if len(loaded.AccessRules) != 1 || loaded.AccessRules[0].FromHHMM != "08:00" || loaded.AccessRules[0].DayMask != "1010100" || !loaded.AccessRules[0].Disabled {
+		t.Fatalf("unexpected access_rules after modify: %+v", loaded.AccessRules)
+	}
+
+	// 4. group rule reload --output json.
+	out, _, err = execCLI(t, "--socket", sockPath, "group", "rule", "reload", "--output", "json")
+	if err != nil {
+		t.Fatalf("group rule reload json: err=%v out=%s", err, out)
+	}
+	var relResp control.GroupReloadResponse
+	if err := json.Unmarshal([]byte(out), &relResp); err != nil || relResp.Total != 1 {
+		t.Fatalf("group rule reload json decode: err=%v resp=%+v raw=%s", err, relResp, out)
+	}
+
+	// 5. group rule delete -> removes rule from config and reloads.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "rule", "delete", "it-night",
+	)
+	if err != nil || !strings.Contains(out, "Deleted access rule it-night") {
+		t.Fatalf("group rule delete: err=%v out=%s", err, out)
+	}
+	loaded, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after group rule delete: %v", err)
+	}
+	if len(loaded.AccessRules) != 0 {
+		t.Fatalf("unexpected access_rules after delete: %+v", loaded.AccessRules)
+	}
+}
+
+func TestCLIGroupCRUDDisableEnableAndReload(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "seki.yaml")
+	sockPath := filepath.Join(tmp, "sekid.sock")
+
+	initCfg := config.DefaultConfig()
+	initCfg.DataDir = filepath.Join(tmp, "data")
+	initCfg.Terminals = []config.TerminalConfig{
+		{Name: "MainCtrl", IP: "10.0.0.10", Port: 10001, GID: 0, DID: 0, DeviceRangeStart: 1, DeviceRangeEnd: 2, Model: "AccessCtrl-9290"},
+	}
+	initCfg.ApplyDefaults()
+	raw, err := config.MarshalYAML(initCfg)
+	if err != nil {
+		t.Fatalf("MarshalYAML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	daemon := &stubDaemon{cfg: initCfg}
+	srv := control.NewServer(sockPath, "test", daemon, &stubDB{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reloadCalls := 0
+	srv.SetGroupReloader(func(_ context.Context) (control.GroupReloadResponse, error) {
+		reloadCalls++
+		loaded, loadErr := config.Load(cfgPath)
+		if loadErr != nil {
+			return control.GroupReloadResponse{}, loadErr
+		}
+		daemon.cfg = loaded
+		return control.GroupReloadResponse{
+			Added: 1,
+			Total: len(loaded.AccessGroups) + len(loaded.AccessRules),
+		}, nil
+	})
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Stop(shutCtx)
+	}()
+
+	// 1. group add -> creates group 100 and hot-reloads sekid.
+	out, _, err := execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "add", "--id", "100", "--code", "G100", "--name", "Night Contractors",
+	)
+	if err != nil || !strings.Contains(out, "Added access group 100") || !strings.Contains(out, "reloaded sekid") {
+		t.Fatalf("group add: err=%v out=%s", err, out)
+	}
+	if reloadCalls != 1 {
+		t.Fatalf("reloadCalls after group add = %d, want 1", reloadCalls)
+	}
+
+	// 2. group modify -> renames group 100.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "modify", "100", "--name", "Night Contractors EU",
+	)
+	if err != nil || !strings.Contains(out, "Modified access group 100") {
+		t.Fatalf("group modify: err=%v out=%s", err, out)
+	}
+
+	// 3. group disable -> disables group 100 (and verify state=disabled in group list).
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "disable", "100",
+	)
+	if err != nil || !strings.Contains(out, "Disabled access group 100") {
+		t.Fatalf("group disable: err=%v out=%s", err, out)
+	}
+	out, _, err = execCLI(t, "--socket", sockPath, "group", "list", "--search", "Night Contractors")
+	if err != nil || !strings.Contains(out, "disabled") {
+		t.Fatalf("group list disabled: err=%v out=%s", err, out)
+	}
+
+	// 4. group enable -> re-enables group 100.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "enable", "100",
+	)
+	if err != nil || !strings.Contains(out, "Enabled access group 100") {
+		t.Fatalf("group enable: err=%v out=%s", err, out)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after group enable: %v", err)
+	}
+	if len(loaded.AccessGroups) != 1 || loaded.AccessGroups[0].Name != "Night Contractors EU" || loaded.AccessGroups[0].Disabled == nil || *loaded.AccessGroups[0].Disabled {
+		t.Fatalf("unexpected access_groups after enable: %+v", loaded.AccessGroups)
+	}
+
+	// 5. group delete -> removes group 100 from config.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"group", "delete", "100",
+	)
+	if err != nil || !strings.Contains(out, "Deleted access group 100") {
+		t.Fatalf("group delete: err=%v out=%s", err, out)
+	}
+	loaded, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after group delete: %v", err)
+	}
+	if len(loaded.AccessGroups) != 0 {
+		t.Fatalf("unexpected access_groups after delete: %+v", loaded.AccessGroups)
 	}
 }

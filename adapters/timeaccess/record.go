@@ -221,6 +221,7 @@ type Employee struct {
 
 // AccessRule models a door/time-window row from TimeAccess dbo.ZUTRITT + ZUTRITTSGRUPPEN.
 type AccessRule struct {
+	RuleID      int    // ZULFD
 	GroupID     int    // ZULNR
 	GroupCode   string // ZGBEZGR
 	TerminalIdx int    // ZUTERMINAL (32123 = all access-enabled terminals)
@@ -228,6 +229,7 @@ type AccessRule struct {
 	ToHHMM      string // ZUBIS ("23:59")
 	DayMask     string // 7-char Mon..Sun '0'/'1'
 	SubReader   string // optional sub-reader bitmask
+	ValidFrom   string // ZUGUELTIG ("YYYY-MM-DD")
 }
 
 // BuildMasterRecordBatches builds native per-address TermProto master-record slices

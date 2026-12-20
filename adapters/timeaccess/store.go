@@ -13,24 +13,40 @@ type BadgeQueueItem struct {
 }
 
 // BadgeDirectoryEntry represents a badge-to-user mapping from TimeAccess
-// (dbo.PERSONAL optionally enriched with dbo.WEBBENUTZER login/email fields).
+// (dbo.PERSONAL optionally enriched with dbo.WEBBENUTZER, dbo.FIRMEN, and dbo.ZUTRITTSGRUPPEN).
 type BadgeDirectoryEntry struct {
-	BadgeID     string `json:"badge_id"`
-	CompanyID   int    `json:"company_id"`
-	EmployeeNo  int    `json:"employee_no"`
-	DisplayName string `json:"display_name"`
-	FirstName   string `json:"first_name,omitempty"`
-	LoginName   string `json:"login_name,omitempty"`
-	Email       string `json:"email,omitempty"`
-	AccessGroup string `json:"access_group,omitempty"`
-	SequenceNo  string `json:"sequence_no,omitempty"`
-	Active      bool   `json:"active"`
+	BadgeID         string `json:"badge_id"`
+	CompanyID       int    `json:"company_id"`
+	CompanyName     string `json:"company_name,omitempty"`
+	EmployeeNo      int    `json:"employee_no"`
+	DisplayName     string `json:"display_name"`
+	FirstName       string `json:"first_name,omitempty"`
+	LoginName       string `json:"login_name,omitempty"`
+	Email           string `json:"email,omitempty"`
+	AccessGroup     string `json:"access_group,omitempty"`
+	AccessGroupName string `json:"access_group_name,omitempty"`
+	SequenceNo      string `json:"sequence_no,omitempty"`
+	Active          bool   `json:"active"`
+}
+
+// AccessGroup models a row from TimeAccess dbo.ZUTRITTSGRUPPEN.
+type AccessGroup struct {
+	ID      int    `json:"id"`             // ZGLNR
+	Code    string `json:"code,omitempty"` // ZGBEZGR
+	Name    string `json:"name"`           // ZGNAME
+	Deleted bool   `json:"deleted"`        // ZGLKZ <> 0
 }
 
 // BadgeDirectoryLoader is optionally implemented by Store backends that expose
 // full badge-to-user directory inspection.
 type BadgeDirectoryLoader interface {
 	LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error)
+}
+
+// AccessGroupLoader is optionally implemented by Store backends that expose
+// full access-group definitions from dbo.ZUTRITTSGRUPPEN.
+type AccessGroupLoader interface {
+	LoadAccessGroups(ctx context.Context) ([]AccessGroup, error)
 }
 
 // Store abstracts all SQL Server operations against TimeAccess so the
@@ -53,16 +69,17 @@ type Pinger interface {
 
 // MemoryStore is a thread-safe in-memory Store implementation for unit/integration tests.
 type MemoryStore struct {
-	mu          sync.Mutex
-	Terminals   []Terminal
-	Employees   []Employee
-	AccessRules []AccessRule
-	BadgeQueue  []BadgeQueueItem
-	Flags       map[int]bool
-	Bookings    []ParsedBooking
-	Events      []string
-	InsertErr   error // optional injected error to test fallback spooling
-	PingErr     error // optional injected error to test DB health checks
+	mu           sync.Mutex
+	Terminals    []Terminal
+	Employees    []Employee
+	AccessGroups []AccessGroup
+	AccessRules  []AccessRule
+	BadgeQueue   []BadgeQueueItem
+	Flags        map[int]bool
+	Bookings     []ParsedBooking
+	Events       []string
+	InsertErr    error // optional injected error to test fallback spooling
+	PingErr      error // optional injected error to test DB health checks
 }
 
 // Ping returns PingErr (nil when healthy).
@@ -140,6 +157,14 @@ func (m *MemoryStore) LoadAccessRules(_ context.Context) ([]AccessRule, error) {
 	defer m.mu.Unlock()
 	out := make([]AccessRule, len(m.AccessRules))
 	copy(out, m.AccessRules)
+	return out, nil
+}
+
+func (m *MemoryStore) LoadAccessGroups(_ context.Context) ([]AccessGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]AccessGroup, len(m.AccessGroups))
+	copy(out, m.AccessGroups)
 	return out, nil
 }
 

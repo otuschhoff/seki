@@ -245,6 +245,13 @@ func (s *BufferedStore) LoadAccessRules(ctx context.Context) ([]AccessRule, erro
 	return s.inner.LoadAccessRules(ctx)
 }
 
+func (s *BufferedStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error) {
+	if loader, ok := s.inner.(AccessGroupLoader); ok {
+		return loader.LoadAccessGroups(ctx)
+	}
+	return nil, nil
+}
+
 func (s *BufferedStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
 	return s.inner.PopBadgeQueue(ctx)
 }

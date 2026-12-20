@@ -116,6 +116,13 @@ func (c *Client) ReloadDoors(ctx context.Context) (DoorReloadResponse, error) {
 	return resp, err
 }
 
+// ReloadGroups requests sekid to reload access-rule definitions from its config file.
+func (c *Client) ReloadGroups(ctx context.Context) (GroupReloadResponse, error) {
+	var resp GroupReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/groups/reload", nil, &resp)
+	return resp, err
+}
+
 // DBConfig returns the redacted TimeAccess SQL connection configuration.
 func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
 	var resp DBConfigResponse
@@ -147,6 +154,13 @@ func (c *Client) ListDoors(ctx context.Context) ([]DoorInfo, error) {
 	var resp DoorsResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/db/doors", nil, &resp)
 	return resp.Doors, err
+}
+
+// ListGroups returns TimeAccess access groups with resolved door rules and badge/user counts.
+func (c *Client) ListGroups(ctx context.Context) ([]AccessGroupInfo, error) {
+	var resp GroupsResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/db/groups", nil, &resp)
+	return resp.Groups, err
 }
 
 // ListOrders returns retained Seki orders.

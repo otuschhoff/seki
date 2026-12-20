@@ -7,7 +7,7 @@ See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :
 ## Architecture (Composable Library + `sekid` Service + `sekictl` CLI)
 
 - **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `TermProto.Engine`).
-- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`terminal`, `door`, `orders`, `db`, `config`, `check [preflight|daemon|terminal|db|influx]`, `audit`, `monitor`, `debug [pcap|record|simulate]`). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
+- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`badge`, `group`, `terminal`, `door`, `orders`, `db`, `config`, `check [preflight|daemon|terminal|db|influx]`, `audit`, `monitor`, `debug [pcap|record|simulate]`). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
 - **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
   - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
@@ -74,6 +74,14 @@ make build
 ./bin/sekictl door modify 0005 --disable
 ./bin/sekictl door delete 0005
 ./bin/sekictl door reload
+./bin/sekictl badge list
+./bin/sekictl group list
+./bin/sekictl group show 7
+./bin/sekictl group add --name "Night Contractors"
+./bin/sekictl group disable 7
+./bin/sekictl group enable 7
+./bin/sekictl group rule list 7
+./bin/sekictl group rule add 7 --door 0103 --from 06:00 --to 21:00 --days Mon-Fri
 ./bin/sekictl db config
 ./bin/sekictl db health
 ```
@@ -112,10 +120,11 @@ sudo -u seki sekictl terminal list
 ```sql
 USE [TimeAccess];
 
--- 1. Read-only AD group for sekictl operators (db badges, doors, check db)
+-- 1. Read-only AD group for sekictl operators (badge list, door list, check db)
 CREATE USER [CORP\GG_SEKI_ReadOnly] FROM LOGIN [CORP\GG_SEKI_ReadOnly];
 GRANT SELECT ON dbo.TERMINALS       TO [CORP\GG_SEKI_ReadOnly];
 GRANT SELECT ON dbo.PERSONAL        TO [CORP\GG_SEKI_ReadOnly];
+GRANT SELECT ON dbo.FIRMEN          TO [CORP\GG_SEKI_ReadOnly];
 GRANT SELECT ON dbo.WEBBENUTZER     TO [CORP\GG_SEKI_ReadOnly];
 GRANT SELECT ON dbo.ZUTRITT         TO [CORP\GG_SEKI_ReadOnly];
 GRANT SELECT ON dbo.ZUTRITTSGRUPPEN TO [CORP\GG_SEKI_ReadOnly];

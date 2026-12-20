@@ -486,6 +486,8 @@ func (d *Daemon) Config() config.Config {
 	cfg := d.cfg
 	cfg.Terminals = append([]config.TerminalConfig(nil), d.cfg.Terminals...)
 	cfg.Doors = append([]config.DoorConfig(nil), d.cfg.Doors...)
+	cfg.AccessGroups = append([]config.AccessGroupConfig(nil), d.cfg.AccessGroups...)
+	cfg.AccessRules = append([]config.AccessRuleConfig(nil), d.cfg.AccessRules...)
 	d.mu.Unlock()
 	return cfg
 }
@@ -542,6 +544,67 @@ func doorConfigEqual(a, b config.DoorConfig) bool {
 		a.Type == b.Type &&
 		accEq &&
 		a.Disabled == b.Disabled
+}
+
+// ReloadAccessGroups updates the daemon's config-managed access groups in memory.
+func (d *Daemon) ReloadAccessGroups(groups []config.AccessGroupConfig) (added, updated, removed int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	oldByID := make(map[int]config.AccessGroupConfig, len(d.cfg.AccessGroups))
+	for _, g := range d.cfg.AccessGroups {
+		oldByID[g.ID] = g
+	}
+	newByID := make(map[int]config.AccessGroupConfig, len(groups))
+	for _, g := range groups {
+		newByID[g.ID] = g
+		prev, existed := oldByID[g.ID]
+		if !existed {
+			added++
+		} else if !accessGroupConfigEqual(prev, g) {
+			updated++
+		}
+	}
+	for id := range oldByID {
+		if _, exists := newByID[id]; !exists {
+			removed++
+		}
+	}
+	d.cfg.AccessGroups = append([]config.AccessGroupConfig(nil), groups...)
+	return added, updated, removed
+}
+
+func accessGroupConfigEqual(a, b config.AccessGroupConfig) bool {
+	disEq := (a.Disabled == nil && b.Disabled == nil) ||
+		(a.Disabled != nil && b.Disabled != nil && *a.Disabled == *b.Disabled)
+	return a.ID == b.ID && a.Code == b.Code && a.Name == b.Name && disEq
+}
+
+// ReloadAccessRules updates the daemon's config-managed access rules in memory.
+func (d *Daemon) ReloadAccessRules(rules []config.AccessRuleConfig) (added, updated, removed int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	oldByID := make(map[string]config.AccessRuleConfig, len(d.cfg.AccessRules))
+	for _, rc := range d.cfg.AccessRules {
+		oldByID[rc.EffectiveID()] = rc
+	}
+	newByID := make(map[string]config.AccessRuleConfig, len(rules))
+	for _, rc := range rules {
+		id := rc.EffectiveID()
+		newByID[id] = rc
+		prev, existed := oldByID[id]
+		if !existed {
+			added++
+		} else if prev != rc {
+			updated++
+		}
+	}
+	for id := range oldByID {
+		if _, exists := newByID[id]; !exists {
+			removed++
+		}
+	}
+	d.cfg.AccessRules = append([]config.AccessRuleConfig(nil), rules...)
+	return added, updated, removed
 }
 
 // ListOrders returns all retained orders for this daemon's client/stream.

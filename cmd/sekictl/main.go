@@ -14,7 +14,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.14"
+var version = "0.5.15"
 
 const (
 	groupDaemon = "daemon"
@@ -28,13 +28,14 @@ const (
 )
 
 type rootOpts struct {
-	socket            string
-	configPath        string
-	TimeAccessConfigPath string
-	offlineMode       bool
-	logLevel          string
-	logFormat         string
-	logger            *slog.Logger
+	socket               string
+	configPath           string
+	TimeAccessConfigPath    string
+	offlineMode          bool
+	offlineFallbackNoted bool
+	logLevel             string
+	logFormat            string
+	logger               *slog.Logger
 }
 
 func (o *rootOpts) client() *control.Client {
@@ -100,6 +101,8 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root.AddCommand(
 		newMonitorCmd(opts),
 		newAuditCmd(opts),
+		newBadgesCmd(opts),
+		newGroupsCmd(opts),
 		newTerminalsCmd(opts),
 		newDoorsCmd(opts),
 		newOrdersCmd(opts),
