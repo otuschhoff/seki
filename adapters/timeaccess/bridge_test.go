@@ -148,7 +148,10 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	}
 	defer bridge.Stop(context.Background())
 
-	inmem := bridge.Transport().(*InMemoryTransport)
+	inmem, ok := bridge.Transport().(*InMemoryTransport)
+	if !ok {
+		t.Fatalf("expected *InMemoryTransport, got %T", bridge.Transport())
+	}
 	term, err := sim.NewTerminal("127.0.0.1:0", inmem.Daemon().UDPAddr().String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)

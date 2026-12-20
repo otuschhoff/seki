@@ -165,25 +165,40 @@ func (s *Server) handleAuditFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AuditFilesResponse{Files: files})
 }
 
+type auditEntryQuery struct {
+	file      string
+	limit     int
+	terminal  string
+	badge     string
+	eventType string
+}
+
+func parseAuditEntryQuery(q url.Values) (auditEntryQuery, error) {
+	limit, err := parseLimitParam(q)
+	if err != nil {
+		return auditEntryQuery{}, err
+	}
+	return auditEntryQuery{
+		file:      strings.TrimSpace(q.Get("file")),
+		limit:     limit,
+		terminal:  strings.TrimSpace(q.Get("terminal")),
+		badge:     strings.TrimSpace(q.Get("badge")),
+		eventType: strings.TrimSpace(q.Get("type")),
+	}, nil
+}
+
 func (s *Server) handleAuditConfigEntries(w http.ResponseWriter, r *http.Request) {
 	tr := s.getAuditTrail()
 	if tr == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
 		return
 	}
-	q := r.URL.Query()
-	limit, err := parseLimitParam(q)
+	aq, err := parseAuditEntryQuery(r.URL.Query())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	entries, err := tr.ReadConfigEntries(
-		strings.TrimSpace(q.Get("file")),
-		limit,
-		strings.TrimSpace(q.Get("terminal")),
-		strings.TrimSpace(q.Get("badge")),
-		strings.TrimSpace(q.Get("type")),
-	)
+	entries, err := tr.ReadConfigEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -197,19 +212,12 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
 		return
 	}
-	q := r.URL.Query()
-	limit, err := parseLimitParam(q)
+	aq, err := parseAuditEntryQuery(r.URL.Query())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	entries, err := tr.ReadTerminalEntries(
-		strings.TrimSpace(q.Get("file")),
-		limit,
-		strings.TrimSpace(q.Get("terminal")),
-		strings.TrimSpace(q.Get("badge")),
-		strings.TrimSpace(q.Get("type")),
-	)
+	entries, err := tr.ReadTerminalEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

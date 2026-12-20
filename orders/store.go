@@ -180,7 +180,7 @@ func (s *Store) flushLocked() error {
 		}
 		list = list[:maxRetainedOrders]
 	}
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}

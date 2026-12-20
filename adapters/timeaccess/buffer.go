@@ -28,6 +28,7 @@ const (
 	defaultBufferReplayInterval = 10 * time.Second
 	defaultMSSQLPort            = "1433"
 	bufferScannerMaxBytes       = 64 * 1024
+	bufferReplayBatchSize       = 64
 )
 
 // DSNInfo holds sanitized (password-redacted) SQL Server connection metadata.
@@ -299,10 +300,15 @@ func (s *BufferedStore) InsertBooking(ctx context.Context, b ParsedBooking) erro
 	return nil
 }
 
+type bufferedLine struct {
+	raw       []byte
+	endOffset int64
+}
+
 // DrainOnce attempts to replay all currently buffered bookings to SQL Server in FIFO order.
 // fileMu is NEVER held across SQL I/O so live bookings can still be appended concurrently
-// without stalling terminal ACKs. Compaction re-stats the spool under fileMu so newly
-// appended records are never truncated.
+// without stalling terminal ACKs. Lines are read and checkpointed in batches (and flushed
+// immediately on error, cancellation, or EOF compaction) to avoid per-line file opens and fsyncs.
 func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 	s.replayMu.Lock()
 	defer s.replayMu.Unlock()
@@ -312,7 +318,7 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return replayed, ctx.Err()
 		}
-		line, nextOffset, done, err := s.readNextBufferedLine()
+		batch, done, err := s.readNextBufferedBatch(bufferReplayBatchSize)
 		if err != nil {
 			return replayed, err
 		}
@@ -320,22 +326,33 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 			break
 		}
 
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed != "" {
-			var b ParsedBooking
-			if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
-				s.logger.Warn("skipping corrupt buffered booking line", "err", jerr)
-			} else {
-				if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
-					s.recordError(ierr)
-					return replayed, ierr
-				}
-				replayed++
-				s.replayed.Add(1)
+		var lastOffset int64
+		processed := 0
+		for _, item := range batch {
+			if ctx.Err() != nil {
+				s.advanceOffsetBatch(lastOffset, processed)
+				return replayed, ctx.Err()
 			}
+			trimmed := strings.TrimSpace(string(item.raw))
+			if trimmed != "" {
+				var b ParsedBooking
+				if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
+					s.logger.Warn("skipping corrupt buffered booking line", "err", jerr)
+				} else {
+					if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
+						s.advanceOffsetBatch(lastOffset, processed)
+						s.recordError(ierr)
+						return replayed, ierr
+					}
+					replayed++
+					s.replayed.Add(1)
+				}
+			}
+			lastOffset = item.endOffset
+			processed++
 		}
 
-		s.advanceOffset(nextOffset)
+		s.advanceOffsetBatch(lastOffset, processed)
 	}
 
 	if replayed > 0 {
@@ -348,7 +365,7 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 	return replayed, nil
 }
 
-func (s *BufferedStore) readNextBufferedLine() (line []byte, nextOffset int64, done bool, err error) {
+func (s *BufferedStore) readNextBufferedBatch(maxLines int) (batch []bufferedLine, done bool, err error) {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 
@@ -356,15 +373,15 @@ func (s *BufferedStore) readNextBufferedLine() (line []byte, nextOffset int64, d
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.pending.Store(0)
-			return nil, 0, true, nil
+			return nil, true, nil
 		}
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	if s.offset > info.Size() {
 		s.offset = 0
@@ -375,34 +392,46 @@ func (s *BufferedStore) readNextBufferedLine() (line []byte, nextOffset int64, d
 			_ = f.Close()
 			s.compactLocked()
 		}
-		return nil, 0, true, nil
+		return nil, true, nil
 	}
 	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 
 	r := bufio.NewReaderSize(f, bufferScannerMaxBytes)
-	line, err = r.ReadBytes('\n')
-	if len(line) == 0 && errors.Is(err, io.EOF) {
-		return nil, 0, true, nil
+	curOffset := s.offset
+	batch = make([]bufferedLine, 0, maxLines)
+	for len(batch) < maxLines {
+		line, rerr := r.ReadBytes('\n')
+		if len(line) == 0 && errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			if len(batch) > 0 {
+				break
+			}
+			return nil, false, rerr
+		}
+		// If a trailing line lacks '\n', wait until complete.
+		if len(line) == 0 || line[len(line)-1] != '\n' {
+			break
+		}
+		curOffset += int64(len(line))
+		batch = append(batch, bufferedLine{raw: line, endOffset: curOffset})
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, false, err
-	}
-	// If a trailing line lacks '\n', wait until complete.
-	if len(line) == 0 || line[len(line)-1] != '\n' {
-		return nil, 0, true, nil
-	}
-	return line, s.offset + int64(len(line)), false, nil
+	return batch, len(batch) == 0, nil
 }
 
-func (s *BufferedStore) advanceOffset(nextOffset int64) {
+func (s *BufferedStore) advanceOffsetBatch(nextOffset int64, processed int) {
+	if processed <= 0 {
+		return
+	}
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 
 	s.offset = nextOffset
 	s.saveOffsetLocked(s.offset)
-	if cur := s.pending.Add(-1); cur < 0 {
+	if cur := s.pending.Add(-int64(processed)); cur < 0 {
 		s.pending.Store(0)
 	}
 	// Only compact when our cursor has truly caught up with the current on-disk EOF.

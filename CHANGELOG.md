@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.22] - 2026-12-21
+
+### Changed
+- **Batched booking catch-up replay (`adapters/timeaccess`):** Replaced per-line file open, 64 KiB `bufio.Reader` allocation, and per-line offset `fsync` in `BufferedStore.DrainOnce` with 64-line batched reads (`readNextBufferedBatch`) and batch offset checkpointing (`advanceOffsetBatch`), flushing immediately on mid-batch SQL error, context cancellation, or EOF compaction.
+- **Reduced control event & order store allocations (`control`, `orders`):** Pre-sized `eventLogHandler` attribute maps with `len(h.attrs) + r.NumAttrs()`, streamed NDJSON events directly via `json.NewEncoder`, extracted shared `parseAuditEntryQuery` for audit entry endpoints, and switched `orders.json` persistence to compact JSON.
+
+### Fixed
+- **Test-lint hygiene (`control`, `adapters/timeaccess`):** Replaced `!= context.Canceled` with `!errors.Is(serr, context.Canceled)` and checked the `(*InMemoryTransport)` type assertion in tests (`errorlint` & `forcetypeassert` = 0 issues across all packages).
+
 ## [0.5.21] - 2026-12-20
 
 ### Fixed

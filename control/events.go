@@ -180,7 +180,7 @@ func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 			return
 		}
 		if attrs == nil {
-			attrs = make(map[string]any)
+			attrs = make(map[string]any, len(h.attrs)+r.NumAttrs())
 		}
 		switch v.Kind() {
 		case slog.KindString:

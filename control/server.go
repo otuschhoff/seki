@@ -316,16 +316,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_ = rc.Flush()
 
+	enc := json.NewEncoder(w)
 	sendEvent := func(ev Event) bool {
 		if !matchesEventFilter(ev, minRank, component) {
 			return true
 		}
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			raw = []byte(`{"level":"ERROR","component":"control-ipc","message":"failed marshaling event"}`)
-		}
-		raw = append(raw, '\n')
-		if _, err := w.Write(raw); err != nil {
+		if err := enc.Encode(ev); err != nil {
 			return false
 		}
 		_ = rc.Flush()

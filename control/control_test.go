@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -156,7 +157,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 		})
 	}()
 
-	if serr := <-errCh; serr != nil && serr != context.Canceled {
+	if serr := <-errCh; serr != nil && !errors.Is(serr, context.Canceled) {
 		t.Fatalf("StreamEvents: %v", serr)
 	}
 	if len(gotEvents) != 2 {

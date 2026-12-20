@@ -192,3 +192,84 @@ func TestBufferedStoreConcurrentAppendDuringSlowReplay(t *testing.T) {
 		t.Fatalf("expected both bookings replayed in FIFO without truncation, got %+v", got)
 	}
 }
+
+type failOnNthInsertStore struct {
+	*MemoryStore
+	failAt int
+	calls  int
+}
+
+func (f *failOnNthInsertStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
+	f.calls++
+	if f.calls == f.failAt {
+		return errors.New("transient sql drop mid-batch")
+	}
+	return f.MemoryStore.InsertBooking(ctx, b)
+}
+
+func TestBufferedStore_PartialBatchFailureCheckpointsProgress(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	bufPath := filepath.Join(tmp, "partial.spool")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	mem := NewMemoryStore()
+	mem.InsertErr = errors.New("db offline")
+	bs, err := NewBufferedStore(mem, bufPath, time.Hour, logger)
+	if err != nil {
+		t.Fatalf("NewBufferedStore: %v", err)
+	}
+
+	now := time.Now().UTC()
+	for _, badge := range []string{"00001", "00002", "00003"} {
+		if err := bs.InsertBooking(ctx, ParsedBooking{
+			Kind:      BookingKindTime,
+			Terminal:  "@@",
+			Code:      "B1",
+			BadgeID:   badge,
+			Timestamp: now,
+			Raw:       badge,
+		}); err != nil {
+			t.Fatalf("InsertBooking %s: %v", badge, err)
+		}
+	}
+	if err := bs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen with a store that succeeds on items 1 & 2, then fails on item 3 mid-batch.
+	mem.InsertErr = nil
+	flaky := &failOnNthInsertStore{MemoryStore: mem, failAt: 3}
+	bs2, err := NewBufferedStore(flaky, bufPath, time.Hour, logger)
+	if err != nil {
+		t.Fatalf("NewBufferedStore 2: %v", err)
+	}
+	n, derr := bs2.DrainOnce(ctx)
+	if derr == nil {
+		t.Fatal("expected DrainOnce to return mid-batch SQL error")
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 replayed before failure, got %d", n)
+	}
+	if err := bs2.Close(); err != nil {
+		t.Fatalf("Close 2: %v", err)
+	}
+
+	// Simulate daemon restart: items 1 & 2 must stay checkpointed; only item 3 replays.
+	bs3, err := NewBufferedStore(mem, bufPath, time.Hour, logger)
+	if err != nil {
+		t.Fatalf("NewBufferedStore 3: %v", err)
+	}
+	defer func() { _ = bs3.Close() }()
+	n, derr = bs3.DrainOnce(ctx)
+	if derr != nil {
+		t.Fatalf("DrainOnce 3: %v", derr)
+	}
+	if n != 1 {
+		t.Fatalf("expected exactly 1 remaining booking replayed, got %d", n)
+	}
+	got := mem.RecordedBookings()
+	if len(got) != 3 || got[0].BadgeID != "00001" || got[1].BadgeID != "00002" || got[2].BadgeID != "00003" {
+		t.Fatalf("expected exact FIFO [00001, 00002, 00003] with no duplicates, got %+v", got)
+	}
+}
