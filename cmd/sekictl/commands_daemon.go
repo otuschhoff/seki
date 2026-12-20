@@ -55,17 +55,20 @@ func newPingCmd(opts *rootOpts) *cobra.Command {
 }
 
 func newTerminalsCmd(opts *rootOpts) *cobra.Command {
-	listCmd := newTerminalsListCmd(opts)
 	parent := &cobra.Command{
-		Use:     "terminals",
+		Use:     "terminal",
 		Aliases: []string{"term", "t"},
-		Short:   "List and inspect registered TermProto terminals",
+		Short:   "Manage and inspect registered TermProto terminals",
 		GroupID: groupDaemon,
-		RunE:    listCmd.RunE,
 	}
-	// Allow running `sekictl terminals` directly with the same list/export flags.
-	parent.Flags().AddFlagSet(listCmd.Flags())
-	parent.AddCommand(listCmd, newTerminalsShowCmd(opts))
+	parent.AddCommand(
+		newTerminalsListCmd(opts),
+		newTerminalsShowCmd(opts),
+		newTerminalsAddCmd(opts),
+		newTerminalsModifyCmd(opts),
+		newTerminalsDeleteCmd(opts),
+		newTerminalsReloadCmd(opts),
+	)
 	return parent
 }
 
@@ -93,7 +96,7 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 				} else if t.Online {
 					state = "online"
 				}
-				rows = append(rows, tblx.Row{
+				row := tblx.Row{
 					t.TerminalID,
 					t.Address,
 					t.Name,
@@ -106,7 +109,11 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 					t.Retransmits,
 					t.BookingsTotal,
 					formatTime(t.LastSeen),
-				})
+				}
+				if t.Disabled {
+					muteRow(row)
+				}
+				rows = append(rows, row)
 			}
 			model := tblx.Table{
 				Title: fmt.Sprintf("Registered Terminals (%d)", len(terms)),

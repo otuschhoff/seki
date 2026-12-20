@@ -46,6 +46,8 @@ type Server struct {
 	probeMu      sync.Mutex
 	probeFlights map[string]*probeFlight
 
+	reloadFn func(ctx context.Context) (TerminalReloadResponse, error)
+
 	mu       sync.Mutex
 	ln       net.Listener
 	srv      *http.Server
@@ -92,6 +94,30 @@ func (s *Server) EventHub() *EventHub {
 	return hub
 }
 
+// SetTerminalReloader registers a callback invoked by POST /v1/terminals/reload
+// to reload terminal definitions from the daemon's configuration file.
+func (s *Server) SetTerminalReloader(fn func(ctx context.Context) (TerminalReloadResponse, error)) {
+	s.mu.Lock()
+	s.reloadFn = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) handleReloadTerminals(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	fn := s.reloadFn
+	s.mu.Unlock()
+	if fn == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "terminal reload is not configured"})
+		return
+	}
+	resp, err := fn(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // Endpoint returns the configured socket or named pipe path.
 func (s *Server) Endpoint() string {
 	return s.endpoint
@@ -109,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/db/sync", s.handleDBSync)
 	mux.HandleFunc("GET /v1/db/badges", s.handleDBBadges)
 	mux.HandleFunc("GET /v1/db/doors", s.handleDBDoors)
+	mux.HandleFunc("POST /v1/terminals/reload", s.handleReloadTerminals)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)

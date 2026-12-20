@@ -3,6 +3,21 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.13] - 2026-12-20
+
+### Added
+- **Terminal CRUD & live hot-reload (`TermProto`, `seki.go`, `control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `TermProto.Engine.ReloadTerminals` and `seki.Daemon.ReloadTerminals` to hot-reload terminal actors without restarting the UDP listener or interrupting unchanged terminals.
+  - Added `POST /v1/terminals/reload` (`control.TerminalReloadResponse`, `Server.SetTerminalReloader`, `Client.ReloadTerminals`) wired in `sekid` to reload terminals from the active config file.
+  - Added `sekictl terminal add`, `terminal modify <id|name|addr|ip>`, `terminal delete <id|name|addr|ip>`, and `terminal reload` with atomic YAML/JSON config persistence, full validation, and automatic live `sekid` hot-reload (with `--no-reload` and offline fallback).
+- **Config auto-discovery & visual status styling (`cmd/sekictl`, `control`):**
+  - Auto-discover `seki.{yaml,yml,json}` and sibling `TimeAccess.{yaml,yml,json}` (CWD → `./local/` → `/etc/seki/`) when `sekid` is unreachable, including config-only fallback for `sekictl doors`.
+  - Enabled TTY-aware `tblx` color output (`NO_COLOR` / `TERM=dumb` compliant): green/red `ACCESS` badges in `doors` and muted grey rows for inactive doors (`!Active` / disabled controller) and disabled terminals in `terminal list`.
+
+### Changed
+- **CLI command group rename (`cmd/sekictl`):** Renamed `terminals` to `terminal` (aliases `term`, `t`) with subcommands `list`, `show`, `add`, `modify`, `delete`, and `reload`.
+- **Config defaults (`config`):** Exported `(*Config).ApplyDefaults()` and defaulted omitted `device_range_start`/`device_range_end` to `did` when `did > 0`.
+
 ## [0.5.12] - 2026-12-20
 
 ### Changed

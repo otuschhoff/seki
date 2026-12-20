@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/otuschhoff/tblx"
@@ -23,12 +26,29 @@ func addTableFlags(cmd *cobra.Command, tf *tableFlags, baseName string) {
 	cobraflags.AddExportFlags(cmd, &tf.export)
 }
 
+func shouldColor(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" || strings.EqualFold(os.Getenv("TERM"), "dumb") {
+		return false
+	}
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 func renderAndExport(cmd *cobra.Command, model tblx.Table, tf tableFlags) error {
 	filtered, err := model.ApplyView(tf.view)
 	if err != nil {
 		return fmt.Errorf("apply table view: %w", err)
 	}
-	if err := tblxcli.RenderToChecked(cmd.OutOrStdout(), filtered, tblxcli.Options{}); err != nil {
+	out := cmd.OutOrStdout()
+	cliOpts := tblxcli.Options{
+		Color:    shouldColor(out),
+		Sanitize: true,
+	}
+	if err := tblxcli.RenderToChecked(out, filtered, cliOpts); err != nil {
 		return fmt.Errorf("render table: %w", err)
 	}
 	if len(tf.export.Requested()) > 0 {
@@ -44,4 +64,15 @@ func formatTime(t time.Time) string {
 		return "-"
 	}
 	return t.Local().Format(isoDateTimeFmt)
+}
+
+func muteRow(row tblx.Row) {
+	for i, cell := range row {
+		if c, ok := cell.(tblx.Cell); ok {
+			c.Tone = tblx.ToneMuted
+			row[i] = c
+		} else {
+			row[i] = tblx.Cell{Value: cell, Text: fmt.Sprint(cell), Tone: tblx.ToneMuted}
+		}
+	}
 }

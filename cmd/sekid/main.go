@@ -19,7 +19,7 @@ import (
 )
 
 // version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.5.12"
+var version = "0.5.13"
 
 type daemonFlags struct {
 	cfgPath        string
@@ -209,6 +209,22 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 
 	ctrlSrv := control.NewServer(endpoint, version, daemon, dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
+	ctrlSrv.SetTerminalReloader(func(_ context.Context) (control.TerminalReloadResponse, error) {
+		newCfg, loadErr := config.Load(f.cfgPath)
+		if loadErr != nil {
+			return control.TerminalReloadResponse{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+		}
+		added, updated, removed, reloadErr := daemon.ReloadTerminals(newCfg.Terminals)
+		if reloadErr != nil {
+			return control.TerminalReloadResponse{}, reloadErr
+		}
+		return control.TerminalReloadResponse{
+			Added:   added,
+			Updated: updated,
+			Removed: removed,
+			Total:   len(newCfg.Terminals),
+		}, nil
+	})
 	if err := ctrlSrv.Start(ctx); err != nil {
 		shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
 		_ = daemon.Stop(shutCtx)

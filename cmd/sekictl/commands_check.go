@@ -124,9 +124,9 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 		Short: "Verify TimeAccess SQL Server connectivity, required tables, and SQL permissions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			accPath := strings.TrimSpace(opts.TimeAccessConfigPath)
+			accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, resolveConfigPath(opts.configPath))
 			if accPath == "" {
-				return errors.New("check db requires --bridge-config <path>")
+				return errors.New("check db requires --bridge-config <path> (or SEKI_BRIDGE_CONFIG / bridge.yaml)")
 			}
 			accCfg, err := TimeAccess.LoadConfig(accPath)
 			if err != nil {
@@ -191,7 +191,7 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 		Short: "Verify InfluxDB v2 configuration, /health reachability, and token/bucket auth",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfgPath := strings.TrimSpace(opts.configPath)
+			cfgPath := resolveConfigPath(opts.configPath)
 			if cfgPath == "" {
 				cfgPath = defaultConfigFile
 			}
@@ -238,7 +238,7 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 		Short: "Run all readiness checks (config, DB schema, InfluxDB, and terminals)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfgPath := strings.TrimSpace(opts.configPath)
+			cfgPath := resolveConfigPath(opts.configPath)
 			if cfgPath == "" {
 				cfgPath = defaultConfigFile
 			}
@@ -271,8 +271,8 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 				addRow("influx", checkStatusSkip, "disabled")
 			}
 
-			// 3. TimeAccess SQL connectivity & schema check (when --bridge-config supplied).
-			if accPath := strings.TrimSpace(opts.TimeAccessConfigPath); accPath != "" {
+			// 3. TimeAccess SQL connectivity & schema check (when --bridge-config or auto-discovered).
+			if accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath); accPath != "" {
 				accCfg, aerr := TimeAccess.LoadConfig(accPath)
 				if aerr != nil {
 					addRow("db", checkStatusFail, aerr.Error())

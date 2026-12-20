@@ -164,20 +164,20 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		t.Fatalf("unexpected ping output:\n%s", out)
 	}
 
-	// 2. terminals list + CSV, JSON, and XLSX exports via tblx
+	// 2. terminal list + CSV, JSON, and XLSX exports via tblx
 	csvPath := filepath.Join(tmp, "terms.csv")
 	jsonPath := filepath.Join(tmp, "terms.json")
 	xlsxPath := filepath.Join(tmp, "terms.xlsx")
-	out, _, err = execCLI(t, "--socket", sock, "terminals", "list",
+	out, _, err = execCLI(t, "--socket", sock, "terminal", "list",
 		"--output-csv="+csvPath,
 		"--output-json="+jsonPath,
 		"--output-xlsx="+xlsxPath,
 	)
 	if err != nil {
-		t.Fatalf("terminals list with exports: %v", err)
+		t.Fatalf("terminal list with exports: %v", err)
 	}
 	if !strings.Contains(out, cfg.Terminals[0].Name) || !strings.Contains(out, "online") {
-		t.Fatalf("unexpected terminals list output:\n%s", out)
+		t.Fatalf("unexpected terminal list output:\n%s", out)
 	}
 	for _, p := range []string{csvPath, jsonPath, xlsxPath} {
 		info, statErr := os.Stat(p)
@@ -186,13 +186,13 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 		}
 	}
 
-	// 3. terminals show
-	out, _, err = execCLI(t, "--socket", sock, "terminals", "show", cfg.Terminals[0].TerminalID())
+	// 3. terminal show
+	out, _, err = execCLI(t, "--socket", sock, "terminal", "show", cfg.Terminals[0].TerminalID())
 	if err != nil {
-		t.Fatalf("terminals show: %v", err)
+		t.Fatalf("terminal show: %v", err)
 	}
 	if !strings.Contains(out, cfg.Terminals[0].IP) || !strings.Contains(out, "100 / 99") {
-		t.Fatalf("unexpected terminals show output:\n%s", out)
+		t.Fatalf("unexpected terminal show output:\n%s", out)
 	}
 
 	// 4. db config
@@ -364,10 +364,10 @@ func TestSekictlOfflineInspection(t *testing.T) {
 
 	deadSock := filepath.Join(tmp, "nonexistent.sock")
 
-	// 1. Explicit --offline: terminals list shows daemon-stopped.
-	out, _, err := execCLI(t, "--offline", "--config", cfgPath, "terminals", "list")
+	// 1. Explicit --offline: terminal list shows daemon-stopped.
+	out, _, err := execCLI(t, "--offline", "--config", cfgPath, "terminal", "list")
 	if err != nil || !strings.Contains(out, "daemon-stopped") || !strings.Contains(out, cfg.Terminals[0].Name) {
-		t.Fatalf("offline terminals list: err=%v out=%s", err, out)
+		t.Fatalf("offline terminal list: err=%v out=%s", err, out)
 	}
 
 	// 2. Automatic fallback when sekid socket is unreachable and --config is supplied.
@@ -398,8 +398,12 @@ func TestSekictlOfflineInspection(t *testing.T) {
 		t.Fatalf("offline db config: err=%v out=%s", err, out)
 	}
 
-	// 6. YAML config init + config validate + config convert round-trip.
-	yamlPath := filepath.Join(tmp, "seki.yaml")
+	// 6. YAML config init + config validate + config convert round-trip (isolated dir without sibling TimeAccess.json).
+	yamlDir := filepath.Join(tmp, "yamlonly")
+	if err := os.MkdirAll(yamlDir, 0o750); err != nil {
+		t.Fatalf("mkdir yamlonly: %v", err)
+	}
+	yamlPath := filepath.Join(yamlDir, "seki.yaml")
 	if _, _, err = execCLI(t, "config", "init", "--out", yamlPath); err != nil {
 		t.Fatalf("config init yaml: %v", err)
 	}
@@ -413,7 +417,7 @@ func TestSekictlOfflineInspection(t *testing.T) {
 	if err != nil || !strings.Contains(out, "192.0.2.101") || !strings.Contains(out, "0008") {
 		t.Fatalf("offline doors by-terminal 0000: err=%v out=%s", err, out)
 	}
-	convertedJSON := filepath.Join(tmp, "converted.json")
+	convertedJSON := filepath.Join(yamlDir, "converted.json")
 	if _, _, err = execCLI(t, "config", "convert", "--in", yamlPath, "--out", convertedJSON); err != nil {
 		t.Fatalf("config convert: %v", err)
 	}
@@ -430,5 +434,107 @@ func TestSekictlOfflineInspection(t *testing.T) {
 	out, _, err = execCLI(t, "debug", "pcap", "encode", "--type", "data11", "--seq", "7", "--payload", "@@ T8")
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(out), "00070011") {
 		t.Fatalf("debug pcap encode: err=%v out=%s", err, out)
+	}
+}
+
+func TestCLITerminalCRUDAndReload(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "seki.yaml")
+	sockPath := filepath.Join(tmp, "sekid.sock")
+
+	initCfg := config.DefaultConfig()
+	initCfg.DataDir = filepath.Join(tmp, "data")
+	initCfg.Terminals = []config.TerminalConfig{
+		{Name: "MainGate", IP: "10.0.0.10", Port: 10001, GID: 0, DID: 0, Model: "AccessCtrl-9290"},
+	}
+	initCfg.ApplyDefaults()
+	raw, err := config.MarshalYAML(initCfg)
+	if err != nil {
+		t.Fatalf("MarshalYAML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	daemon := &stubDaemon{cfg: initCfg}
+	srv := control.NewServer(sockPath, "test", daemon, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reloadCalls := 0
+	srv.SetTerminalReloader(func(_ context.Context) (control.TerminalReloadResponse, error) {
+		reloadCalls++
+		loaded, loadErr := config.Load(cfgPath)
+		if loadErr != nil {
+			return control.TerminalReloadResponse{}, loadErr
+		}
+		daemon.cfg = loaded
+		return control.TerminalReloadResponse{
+			Added: 1,
+			Total: len(loaded.Terminals),
+		}, nil
+	})
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Stop(shutCtx)
+	}()
+
+	// 1. terminal add -> saves YAML and hot-reloads live sekid.
+	out, _, err := execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"terminal", "add",
+		"--name", "SideDoor",
+		"--ip", "10.0.0.11",
+		"--gid", "0",
+		"--did", "1",
+		"--model", "TimeTerm-9300",
+	)
+	if err != nil || !strings.Contains(out, "Added terminal 0001") || !strings.Contains(out, "reloaded sekid") {
+		t.Fatalf("terminal add: err=%v out=%s", err, out)
+	}
+	if reloadCalls != 1 {
+		t.Fatalf("reloadCalls after add = %d, want 1", reloadCalls)
+	}
+
+	// 2. terminal modify -> renames and disables SideDoor, hot-reloads sekid.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"terminal", "modify", "SideDoor",
+		"--name", "SideDoor2",
+		"--disable",
+	)
+	if err != nil || !strings.Contains(out, "Modified terminal 0001") || !strings.Contains(out, "SideDoor2") {
+		t.Fatalf("terminal modify: err=%v out=%s", err, out)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after modify: %v", err)
+	}
+	if len(loaded.Terminals) != 2 || loaded.Terminals[1].Name != "SideDoor2" || !loaded.Terminals[1].Disabled {
+		t.Fatalf("unexpected terminals after modify: %+v", loaded.Terminals)
+	}
+
+	// 3. terminal reload --output json.
+	out, _, err = execCLI(t, "--socket", sockPath, "terminal", "reload", "--output", "json")
+	if err != nil {
+		t.Fatalf("terminal reload json: err=%v out=%s", err, out)
+	}
+	var relResp control.TerminalReloadResponse
+	if err := json.Unmarshal([]byte(out), &relResp); err != nil || relResp.Total != 2 {
+		t.Fatalf("terminal reload json decode: err=%v resp=%+v raw=%s", err, relResp, out)
+	}
+
+	// 4. terminal delete by IP -> removes SideDoor2 and reloads.
+	out, _, err = execCLI(t, "--socket", sockPath, "--config", cfgPath,
+		"terminal", "delete", "10.0.0.11",
+	)
+	if err != nil || !strings.Contains(out, "Deleted terminal 0001") {
+		t.Fatalf("terminal delete: err=%v out=%s", err, out)
+	}
+	loaded, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after delete: %v", err)
+	}
+	if len(loaded.Terminals) != 1 || loaded.Terminals[0].Name != "MainGate" {
+		t.Fatalf("unexpected terminals after delete: %+v", loaded.Terminals)
 	}
 }

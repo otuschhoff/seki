@@ -482,7 +482,25 @@ func (d *Daemon) Addresses() []string {
 
 // Config returns a copy of the daemon's active configuration.
 func (d *Daemon) Config() config.Config {
-	return d.cfg
+	d.mu.Lock()
+	cfg := d.cfg
+	cfg.Terminals = append([]config.TerminalConfig(nil), d.cfg.Terminals...)
+	d.mu.Unlock()
+	return cfg
+}
+
+// ReloadTerminals hot-reloads the daemon's configured TermProto terminals without
+// restarting the UDP socket or interrupting unchanged terminals.
+func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (added, updated, removed int, err error) {
+	added, updated, removed, err = d.engine.ReloadTerminals(terminals)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	d.mu.Lock()
+	d.cfg.Terminals = append([]config.TerminalConfig(nil), terminals...)
+	d.cfg.ApplyDefaults()
+	d.mu.Unlock()
+	return added, updated, removed, nil
 }
 
 // ListOrders returns all retained orders for this daemon's client/stream.

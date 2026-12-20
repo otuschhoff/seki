@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,11 +20,85 @@ import (
 )
 
 const (
+	envConfigPath         = "SEKI_CONFIG"
+	envTimeAccessConfigPath  = "SEKI_BRIDGE_CONFIG"
 	defaultConfigFile     = "seki.json"
 	defaultDataDir        = "./data"
 	defaultDBPingTimeout  = 10 * time.Second
 	offlineTerminalStatus = "daemon-stopped"
 )
+
+var (
+	defaultSekiConfigCandidates = []string{
+		"seki.yaml",
+		"seki.yml",
+		"seki.json",
+		filepath.Join("local", "seki.yaml"),
+		filepath.Join("local", "seki.yml"),
+		filepath.Join("local", "seki.json"),
+		"/etc/seki/seki.yaml",
+		"/etc/seki/seki.yml",
+		"/etc/seki/seki.json",
+	}
+	defaultTimeAccessConfigCandidates = []string{
+		"bridge.yaml",
+		"TimeAccess.yml",
+		"TimeAccess.json",
+		filepath.Join("local", "bridge.yaml"),
+		filepath.Join("local", "TimeAccess.yml"),
+		filepath.Join("local", "TimeAccess.json"),
+		"/etc/seki/bridge.yaml",
+		"/etc/seki/TimeAccess.yml",
+		"/etc/seki/TimeAccess.json",
+	}
+)
+
+func firstExistingFile(paths ...string) string {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// resolveConfigPath returns explicit --config, SEKI_CONFIG, or the first
+// auto-discovered seki config file (or "" if none exist).
+func resolveConfigPath(explicit string) string {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv(envConfigPath)); p != "" {
+		return p
+	}
+	return firstExistingFile(defaultSekiConfigCandidates...)
+}
+
+// resolveTimeAccessConfigPath returns explicit --bridge-config, SEKI_BRIDGE_CONFIG,
+// a sibling TimeAccess.{yaml,yml,json} next to sekiCfgPath, or the first
+// auto-discovered TimeAccess config file (or "" if none exist).
+func resolveTimeAccessConfigPath(explicit, sekiCfgPath string) string {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv(envTimeAccessConfigPath)); p != "" {
+		return p
+	}
+	if sekiCfgPath != "" {
+		dir := filepath.Dir(sekiCfgPath)
+		if p := firstExistingFile(
+			filepath.Join(dir, "bridge.yaml"),
+			filepath.Join(dir, "TimeAccess.yml"),
+			filepath.Join(dir, "TimeAccess.json"),
+		); p != "" {
+			return p
+		}
+	}
+	return firstExistingFile(defaultTimeAccessConfigCandidates...)
+}
 
 // stateReader abstracts read-only state inspection so sekictl can query either
 // a live sekid daemon over IPC (*control.Client) or persistent local files/DB
@@ -53,29 +128,33 @@ var (
 type offlineReader struct {
 	cfgPath        string
 	TimeAccessCfgPath string
+	errOut         io.Writer
 
 	cfgOnce sync.Once
 	cfg     config.Config
 	cfgErr  error
 }
 
-func (o *rootOpts) offline() *offlineReader {
-	cfgPath := strings.TrimSpace(o.configPath)
+func (o *rootOpts) offline(errOut io.Writer) *offlineReader {
+	cfgPath := resolveConfigPath(o.configPath)
+	accPath := resolveTimeAccessConfigPath(o.TimeAccessConfigPath, cfgPath)
 	if cfgPath == "" {
 		cfgPath = defaultConfigFile
 	}
 	return &offlineReader{
 		cfgPath:        cfgPath,
-		TimeAccessCfgPath: strings.TrimSpace(o.TimeAccessConfigPath),
+		TimeAccessCfgPath: accPath,
+		errOut:         errOut,
 	}
 }
 
 // queryState executes fn against live sekid IPC unless --offline is set.
-// If live IPC fails and an explicit --config or --bridge-config was provided,
-// it transparently falls back to offline local-disk/DB inspection.
+// If live IPC is unreachable, it gracefully falls back to offline local-disk/DB
+// inspection using explicit flags, environment variables, or auto-discovered
+// local config files.
 func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, error)) (res T, isOffline bool, err error) {
 	if o.offlineMode {
-		res, err = fn(o.offline())
+		res, err = fn(o.offline(errOut))
 		return res, true, err
 	}
 	cl := o.client()
@@ -84,13 +163,18 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 	if err == nil {
 		return res, false, nil
 	}
-	if strings.TrimSpace(o.configPath) == "" && strings.TrimSpace(o.TimeAccessConfigPath) == "" {
+	cfgPath := resolveConfigPath(o.configPath)
+	accPath := resolveTimeAccessConfigPath(o.TimeAccessConfigPath, cfgPath)
+	if cfgPath == "" && accPath == "" {
 		return res, false, err
 	}
 	if errOut != nil {
-		_, _ = fmt.Fprintf(errOut, "note: sekid unreachable (%v); falling back to offline inspection\n", err)
+		_, _ = fmt.Fprintf(errOut, "note: sekid unreachable; falling back to offline/direct DB inspection\n")
 	}
-	res, offErr := fn(o.offline())
+	if cfgPath == "" {
+		cfgPath = defaultConfigFile
+	}
+	res, offErr := fn(&offlineReader{cfgPath: cfgPath, TimeAccessCfgPath: accPath, errOut: errOut})
 	if offErr != nil {
 		return res, true, fmt.Errorf("live IPC failed (%v) and offline inspection failed: %w", err, offErr)
 	}
@@ -361,18 +445,23 @@ func (r *offlineReader) ListDoors(ctx context.Context) ([]control.DoorInfo, erro
 	}
 	var sqlTerms []TimeAccess.Terminal
 	if r.TimeAccessCfgPath != "" {
-		accCfg, aerr := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
-		if aerr != nil {
-			return nil, aerr
-		}
-		rawStore, serr := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
-		if serr != nil {
-			return nil, serr
-		}
-		defer rawStore.Close()
-		sqlTerms, err = rawStore.LoadActiveTerminals(ctx)
-		if err != nil {
-			return nil, err
+		if accCfg, aerr := TimeAccess.LoadConfig(r.TimeAccessCfgPath); aerr != nil {
+			if r.errOut != nil {
+				_, _ = fmt.Fprintf(r.errOut, "note: skipping SQL door enrichment (%v); showing config-only doors\n", aerr)
+			}
+		} else if rawStore, serr := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN); serr != nil {
+			if r.errOut != nil {
+				_, _ = fmt.Fprintf(r.errOut, "note: SQL unreachable (%v); showing config-only doors\n", serr)
+			}
+		} else {
+			defer rawStore.Close()
+			if terms, terr := rawStore.LoadActiveTerminals(ctx); terr != nil {
+				if r.errOut != nil {
+					_, _ = fmt.Fprintf(r.errOut, "note: failed loading SQL doors (%v); showing config-only doors\n", terr)
+				}
+			} else {
+				sqlTerms = terms
+			}
 		}
 	}
 	return control.BuildDoorMappings(cfg, sqlTerms), nil

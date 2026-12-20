@@ -67,6 +67,7 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			Source:        doorSourceSQLOnly,
 		}
 		if ctrl := findController(gid, did); ctrl != nil {
+			di.Active = st.Active && !ctrl.Disabled
 			di.ControllerID = ctrl.TerminalID()
 			di.ControllerAddr = ctrl.TermProtoAddress()
 			di.ControllerName = ctrl.Name

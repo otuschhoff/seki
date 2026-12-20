@@ -282,14 +282,15 @@ func Load(path string) (Config, error) {
 	if err := UnmarshalConfig(path, raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
-	cfg.applyDefaults()
+	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate config %q: %w", path, err)
 	}
 	return cfg, nil
 }
 
-func (c *Config) applyDefaults() {
+// ApplyDefaults populates omitted optional fields with standard TermProto defaults.
+func (c *Config) ApplyDefaults() {
 	if c.UDPListen == "" {
 		c.UDPListen = fmt.Sprintf(":%d", DefaultUDPPort)
 	}
@@ -341,6 +342,10 @@ func (c *Config) applyDefaults() {
 		}
 		if c.Terminals[i].Mode == 0 {
 			c.Terminals[i].Mode = Mode7E1
+		}
+		if c.Terminals[i].DeviceRangeStart == 0 && c.Terminals[i].DeviceRangeEnd == 0 && c.Terminals[i].DID > 0 {
+			c.Terminals[i].DeviceRangeStart = c.Terminals[i].DID
+			c.Terminals[i].DeviceRangeEnd = c.Terminals[i].DID
 		}
 	}
 }

@@ -96,7 +96,7 @@ func newConfigValidateCmd(opts *rootOpts) *cobra.Command {
 		Short: "Validate a seki JSON or YAML configuration file",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfgPath := opts.configPath
+			cfgPath := resolveConfigPath(opts.configPath)
 			if cfgPath == "" {
 				cfgPath = defaultConfigFile
 			}

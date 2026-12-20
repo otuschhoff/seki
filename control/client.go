@@ -102,6 +102,13 @@ func (c *Client) ProbeTerminals(ctx context.Context, id string) ([]TerminalProbe
 	return resp.Results, err
 }
 
+// ReloadTerminals requests sekid to reload terminal definitions from its config file.
+func (c *Client) ReloadTerminals(ctx context.Context) (TerminalReloadResponse, error) {
+	var resp TerminalReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/terminals/reload", nil, &resp)
+	return resp, err
+}
+
 // DBConfig returns the redacted TimeAccess SQL connection configuration.
 func (c *Client) DBConfig(ctx context.Context) (DBConfigResponse, error) {
 	var resp DBConfigResponse

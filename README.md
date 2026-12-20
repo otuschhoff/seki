@@ -62,8 +62,12 @@ make build
 # Inspect live daemon, terminals, TimeAccess DB health, and real-time events via sekictl
 ./bin/sekictl ping
 ./bin/sekictl monitor --history 20 --level info
-./bin/sekictl terminals list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
-./bin/sekictl terminals show 0100
+./bin/sekictl terminal list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
+./bin/sekictl terminal show 0100
+./bin/sekictl terminal add --name "Side Door" --ip 192.0.2.105 --gid 0 --did 5 --model "TimeTerm-9300"
+./bin/sekictl terminal modify 0005 --disable
+./bin/sekictl terminal delete 0005
+./bin/sekictl terminal reload
 ./bin/sekictl db config
 ./bin/sekictl db health
 ```
@@ -92,7 +96,7 @@ sudo systemctl enable --now sekid.service
 # 4. Inspect status via systemd or sekictl
 sudo systemctl status sekid.service
 sudo -u seki sekictl ping
-sudo -u seki sekictl terminals list
+sudo -u seki sekictl terminal list
 ```
 
 ## Least-Privilege SQL Server Grants (`TimeAccess`)

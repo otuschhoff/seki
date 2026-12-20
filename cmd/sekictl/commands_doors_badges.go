@@ -144,19 +144,27 @@ func newDoorsListCmd(opts *rootOpts) *cobra.Command {
 				if terminalFilter != "" && !control.MatchDoorController(d, terminalFilter) {
 					continue
 				}
-				rows = append(rows, tblx.Row{
+				accessTone := tblx.ToneCritical
+				if d.AccessEnabled {
+					accessTone = tblx.ToneSuccess
+				}
+				row := tblx.Row{
 					d.DoorID,
 					d.Address,
 					d.Index,
 					d.Name,
-					d.AccessEnabled,
+					tblx.Cell{Value: d.AccessEnabled, Text: strconv.FormatBool(d.AccessEnabled), Tone: accessTone},
 					d.Active,
 					d.ControllerID,
 					d.ControllerAddr,
 					d.ControllerName,
 					d.ControllerIP,
 					d.Source,
-				})
+				}
+				if !d.Active {
+					muteRow(row)
+				}
+				rows = append(rows, row)
 			}
 			model := tblx.Table{
 				Title: fmt.Sprintf("Doors -> Controller Terminals (%d)", len(rows)),

@@ -91,6 +91,14 @@ type TerminalProbeResponse struct {
 	Results []TerminalProbeResult `json:"results"`
 }
 
+// TerminalReloadResponse is returned by POST /v1/terminals/reload.
+type TerminalReloadResponse struct {
+	Added   int `json:"added"`
+	Updated int `json:"updated"`
+	Removed int `json:"removed"`
+	Total   int `json:"total"`
+}
+
 // DBConfigResponse is returned by GET /v1/db/config (always password-redacted).
 type DBConfigResponse struct {
 	Configured    bool     `json:"configured"`

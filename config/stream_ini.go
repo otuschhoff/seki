@@ -197,7 +197,7 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	cfg.applyDefaults()
+	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate imported ini %q: %w", path, err)
 	}
