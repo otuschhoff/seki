@@ -116,8 +116,12 @@ func (m *MemoryStore) LoadActiveEmployees(_ context.Context, filter []BadgeQueue
 func (m *MemoryStore) LoadBadgeDirectory(_ context.Context) ([]BadgeDirectoryEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]BadgeDirectoryEntry, 0, len(m.Employees))
-	for _, e := range m.Employees {
+	return employeesToBadgeDirectory(m.Employees), nil
+}
+
+func employeesToBadgeDirectory(emps []Employee) []BadgeDirectoryEntry {
+	out := make([]BadgeDirectoryEntry, 0, len(emps))
+	for _, e := range emps {
 		out = append(out, BadgeDirectoryEntry{
 			BadgeID:     strings.TrimSpace(e.BadgeID),
 			CompanyID:   e.CompanyID,
@@ -128,7 +132,7 @@ func (m *MemoryStore) LoadBadgeDirectory(_ context.Context) ([]BadgeDirectoryEnt
 			Active:      e.Active && !e.DeletedBadge,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func (m *MemoryStore) LoadAccessRules(_ context.Context) ([]AccessRule, error) {

@@ -35,6 +35,12 @@ type MSSQLStore struct {
 	db         *sql.DB
 	cacheMu    sync.RWMutex
 	badgeCache map[string]badgeCacheEntry
+
+	schemaMu     sync.Mutex
+	schemaProbed bool
+	hasVorname   bool
+	hasEmail     bool
+	hasWebUser   bool
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -407,8 +413,9 @@ var requiredTimeAccessTables = []struct {
 	perms []string
 }{
 	{"dbo.TERMINALS", []string{"SELECT"}},
-	{"dbo.PEAUSWEIS", []string{"SELECT"}},
-	{"dbo.PEZUTRITT", []string{"SELECT"}},
+	{"dbo.PERSONAL", []string{"SELECT"}},
+	{"dbo.ZUTRITT", []string{"SELECT"}},
+	{"dbo.ZUTRITTSGRUPPEN", []string{"SELECT"}},
 	{"dbo.BUCHUNGSDATEI", []string{"INSERT"}},
 	{"dbo.ZUTRITTSDATEN", []string{"INSERT"}},
 	{"dbo.FLAGS", []string{"SELECT", "DELETE"}},
@@ -434,8 +441,9 @@ SELECT
 	COALESCE(HAS_PERMS_BY_NAME(v.tbl, 'OBJECT', v.perm), 0) AS has_perm
 FROM (VALUES
 	('dbo.TERMINALS',            'SELECT'),
-	('dbo.PEAUSWEIS',            'SELECT'),
-	('dbo.PEZUTRITT',            'SELECT'),
+	('dbo.PERSONAL',             'SELECT'),
+	('dbo.ZUTRITT',              'SELECT'),
+	('dbo.ZUTRITTSGRUPPEN',      'SELECT'),
 	('dbo.BUCHUNGSDATEI',        'INSERT'),
 	('dbo.ZUTRITTSDATEN',        'INSERT'),
 	('dbo.FLAGS',                'SELECT'),
@@ -489,6 +497,33 @@ FROM (VALUES
 	return out, nil
 }
 
+func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (hasVorname, hasEmail, hasWebUser bool, err error) {
+	s.schemaMu.Lock()
+	defer s.schemaMu.Unlock()
+	if s.schemaProbed {
+		return s.hasVorname, s.hasEmail, s.hasWebUser, nil
+	}
+	var v, e, w int
+	const probeQ = `SELECT
+		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEVNAME') IS NOT NULL THEN 1 ELSE 0 END,
+		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBEMAIL') IS NOT NULL
+		     THEN 1 ELSE 0 END,
+		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBFINR') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBPENR') IS NOT NULL
+		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBNAME') IS NOT NULL
+		     THEN 1 ELSE 0 END`
+	if err := s.db.QueryRowContext(ctx, probeQ).Scan(&v, &e, &w); err != nil {
+		return false, false, false, fmt.Errorf("probe badge directory schema: %w", err)
+	}
+	s.hasVorname = v != 0
+	s.hasEmail = e != 0
+	s.hasWebUser = w != 0
+	s.schemaProbed = true
+	return s.hasVorname, s.hasEmail, s.hasWebUser, nil
+}
+
 // LoadBadgeDirectory queries dbo.PERSONAL (and optionally dbo.WEBBENUTZER when
 // present) to return badge-to-user mappings including first name, email, and
 // portal login name when those columns exist in the target schema.
@@ -499,32 +534,26 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 	qCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
 
-	// Probe optional identity columns in one round-trip so schema variations
-	// across TimeAccess versions never cause invalid-column SQL errors.
-	var hasVorname, hasEmail, hasWebUser int
-	const probeQ = `SELECT
-		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEVORNAME') IS NOT NULL THEN 1 ELSE 0 END,
-		CASE WHEN COL_LENGTH('dbo.PERSONAL', 'PEEMAIL') IS NOT NULL THEN 1 ELSE 0 END,
-		CASE WHEN OBJECT_ID('dbo.WEBBENUTZER', 'U') IS NOT NULL
-		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBFINR') IS NOT NULL
-		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBPENR') IS NOT NULL
-		      AND COL_LENGTH('dbo.WEBBENUTZER', 'WBBENUTZER') IS NOT NULL
-		     THEN 1 ELSE 0 END`
-	_ = s.db.QueryRowContext(qCtx, probeQ).Scan(&hasVorname, &hasEmail, &hasWebUser)
+	hasVorname, hasEmail, hasWebUser, err := s.probeBadgeSchema(qCtx)
+	if err != nil {
+		return nil, err
+	}
 
 	firstExpr := "''"
-	if hasVorname != 0 {
-		firstExpr = "COALESCE(P1.PEVORNAME, '')"
+	if hasVorname {
+		firstExpr = "COALESCE(P1.PEVNAME, '')"
 	}
 	emailExpr := "''"
-	if hasEmail != 0 {
-		emailExpr = "COALESCE(P1.PEEMAIL, '')"
-	}
 	loginExpr := "''"
 	webJoin := ""
-	if hasWebUser != 0 {
-		loginExpr = "COALESCE(W.WBBENUTZER, '')"
-		webJoin = "LEFT JOIN dbo.WEBBENUTZER W ON W.WBFINR = P1.PEFINR AND W.WBPENR = P1.PENR"
+	if hasWebUser {
+		loginExpr = "COALESCE(W.WBNAME, '')"
+		if hasEmail {
+			emailExpr = "COALESCE(W.WBEMAIL, '')"
+			webJoin = "OUTER APPLY (SELECT TOP 1 WBNAME, WBEMAIL FROM dbo.WEBBENUTZER W0 WHERE W0.WBFINR = P1.PEFINR AND W0.WBPENR = P1.PENR ORDER BY W0.WBAKTIV DESC, W0.WBNAME) W"
+		} else {
+			webJoin = "OUTER APPLY (SELECT TOP 1 WBNAME FROM dbo.WEBBENUTZER W0 WHERE W0.WBFINR = P1.PEFINR AND W0.WBPENR = P1.PENR ORDER BY W0.WBAKTIV DESC, W0.WBNAME) W"
+		}
 	}
 
 	q := fmt.Sprintf(`SELECT

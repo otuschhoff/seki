@@ -22,14 +22,25 @@ func isSecretKey(key string) bool {
 	return false
 }
 
-// ImportStreamINI parses a stream*.ini stream configuration file (stripping any
-// plaintext *Password* fields) and produces a clean Config struct.
+// ImportStreamINI parses a stream*.ini stream configuration file (supporting UTF-16BE,
+// UTF-16LE, and UTF-8/ASCII encodings, and stripping any plaintext *Password* fields)
+// and produces a clean Config struct.
 func ImportStreamINI(path, clientName, streamName string) (Config, error) {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("open ini %q: %w", path, err)
+		return Config{}, fmt.Errorf("read ini %q: %w", path, err)
 	}
-	defer f.Close()
+	var text string
+	switch {
+	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
+		text = charset.DecodeUTF16BE(raw[2:])
+	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
+		text = charset.DecodeUTF16LE(raw[2:])
+	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
+		text = string(raw[3:])
+	default:
+		text = string(raw)
+	}
 
 	cfg := DefaultConfig()
 	cfg.ClientName = clientName
@@ -40,7 +51,7 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 
 	sections := make(map[string]map[string]string)
 	curSec := ""
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -71,6 +82,14 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 	}
 	slices.Sort(secNames)
 
+	defaultPort := DefaultUDPPort
+	if hostSec := sections["HOST"]; hostSec != nil {
+		if p, err := strconv.Atoi(hostSec["UDPPort"]); err == nil && p > 0 {
+			defaultPort = p
+			cfg.UDPListen = fmt.Sprintf(":%d", p)
+		}
+	}
+
 	for _, sec := range secNames {
 		kv := sections[sec]
 		if hip := kv["HostIPAddress"]; hip != "" {
@@ -85,52 +104,89 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			}
 			cfg.AppPush.Blacklist = list
 		}
-		if ip := kv["IPAddress"]; ip != "" && kv["GID"] != "" {
-			if kv["BaseTerminal"] != "" {
-				continue // RS-485 sub-terminals share their master controller's IP and DeviceRangeEnd
-			}
-			gid, err := strconv.Atoi(kv["GID"])
-			if err != nil {
-				return Config{}, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
-			}
-			did := 0
-			if kv["DID"] != "" {
-				did, err = strconv.Atoi(kv["DID"])
-				if err != nil {
-					return Config{}, fmt.Errorf("section [%s] invalid DID %q: %w", sec, kv["DID"], err)
-				}
-			}
-			port := DefaultUDPPort
-			if kv["Port"] != "" {
-				port, err = strconv.Atoi(kv["Port"])
-				if err != nil {
-					return Config{}, fmt.Errorf("section [%s] invalid Port %q: %w", sec, kv["Port"], err)
-				}
-			}
-			rangeEnd := did
-			if strings.EqualFold(kv["SubterminalSupportEnabled"], "Y") && kv["SubterminalsRange"] != "" {
-				if r, err := strconv.Atoi(kv["SubterminalsRange"]); err == nil && r > rangeEnd {
-					rangeEnd = r
-				}
-			}
-			enc := charset.ISO88591
-			if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
-				enc = charset.DIN66003
-			}
-			cfg.Terminals = append(cfg.Terminals, TerminalConfig{
-				Name:             sec,
-				IP:               ip,
-				Port:             port,
-				GID:              gid,
-				DID:              did,
-				DeviceRangeStart: did,
-				DeviceRangeEnd:   rangeEnd,
-				Model:            kv["Type"],
-				ProgramNumber:    kv["ProgramNumber"],
-				Encoding:         enc,
-				Disabled:         strings.EqualFold(kv["TemporarilyDisabled"], "Y"),
-			})
+		if kv["GID"] == "" {
+			continue
 		}
+		if kv["BaseTerminal"] != "" {
+			continue // RS-485 sub-terminals share their master controller's IP and DeviceRangeEnd
+		}
+		var adapterKV map[string]string
+		ip := kv["IPAddress"]
+		if ip == "" && kv["NetworkAdapter"] != "" {
+			adapterKV = sections[kv["NetworkAdapter"]]
+			if adapterKV != nil {
+				ip = adapterKV["AdapterIPAddress"]
+			}
+		}
+		if ip == "" {
+			continue
+		}
+		gid, err := strconv.Atoi(kv["GID"])
+		if err != nil {
+			return Config{}, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
+		}
+		did := 0
+		if kv["DID"] != "" {
+			did, err = strconv.Atoi(kv["DID"])
+			if err != nil {
+				return Config{}, fmt.Errorf("section [%s] invalid DID %q: %w", sec, kv["DID"], err)
+			}
+		}
+		port := defaultPort
+		if kv["Port"] != "" {
+			port, err = strconv.Atoi(kv["Port"])
+			if err != nil {
+				return Config{}, fmt.Errorf("section [%s] invalid Port %q: %w", sec, kv["Port"], err)
+			}
+		}
+		rangeStart := did
+		rangeEnd := did
+		var subEnabled bool
+		var subRangeStr string
+		if adapterKV != nil {
+			// When a NETWORKADAPTER section is present, its SubterminalSupportEnabled/Range
+			// is authoritative (the TERMINAL section may advertise hardware capability even when disabled).
+			subEnabled = strings.EqualFold(adapterKV["SubterminalSupportEnabled"], "Y")
+			subRangeStr = adapterKV["SubterminalsRange"]
+		} else {
+			subEnabled = strings.EqualFold(kv["SubterminalSupportEnabled"], "Y")
+			subRangeStr = kv["SubterminalsRange"]
+		}
+		if subEnabled && subRangeStr != "" {
+			if r, err := strconv.Atoi(subRangeStr); err == nil && r > rangeEnd {
+				rangeEnd = r
+			}
+		}
+		bps := 0
+		if adapterKV != nil && adapterKV["BPS"] != "" {
+			if v, err := strconv.Atoi(adapterKV["BPS"]); err == nil && v > 0 {
+				bps = v
+			}
+		}
+		enc := charset.ISO88591
+		if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
+			enc = charset.DIN66003
+		}
+		name := kv["Name"]
+		if name == "" {
+			name = sec
+		}
+		disabled := strings.EqualFold(kv["TemporarilyDisabled"], "Y") ||
+			(adapterKV != nil && strings.EqualFold(adapterKV["TemporarilyDisabled"], "Y"))
+		cfg.Terminals = append(cfg.Terminals, TerminalConfig{
+			Name:             name,
+			IP:               ip,
+			Port:             port,
+			GID:              gid,
+			DID:              did,
+			DeviceRangeStart: rangeStart,
+			DeviceRangeEnd:   rangeEnd,
+			Model:            kv["Type"],
+			ProgramNumber:    kv["ProgramNumber"],
+			BPS:              bps,
+			Encoding:         enc,
+			Disabled:         disabled,
+		})
 	}
 	slices.SortFunc(cfg.Terminals, func(a, b TerminalConfig) int {
 		if c := cmp.Compare(a.GID, b.GID); c != 0 {

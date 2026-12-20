@@ -1,5 +1,6 @@
 bin/
 data/
+local/
 captures/
 go.work
 go.work.sum

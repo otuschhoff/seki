@@ -308,4 +308,15 @@ func TestBuildDoorMappingsBidirectional(t *testing.T) {
 	if !foundMain || !foundSrv || foundGroup {
 		t.Fatalf("foundMain=%v foundSrv=%v foundGroup=%v", foundMain, foundSrv, foundGroup)
 	}
+
+	// Standalone terminal (GID=3, DID=1, DeviceRange=0..0) must not emit a phantom DID=0 door (0300).
+	standaloneCfg := config.Config{
+		Terminals: []config.TerminalConfig{
+			{Name: "SiteB-Term", IP: "198.51.100.11", Port: 30464, GID: 3, DID: 1},
+		},
+	}
+	standaloneDoors := BuildDoorMappings(standaloneCfg, nil)
+	if len(standaloneDoors) != 1 || standaloneDoors[0].DoorID != "0301" {
+		t.Fatalf("expected only door 0301 for standalone terminal, got %+v", standaloneDoors)
+	}
 }

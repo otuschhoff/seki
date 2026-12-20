@@ -33,6 +33,7 @@ func newDBBadgesCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			hasBadgeFilter := strings.TrimSpace(badgeFilter) != ""
 			wantBadge := strings.TrimLeft(strings.TrimSpace(badgeFilter), "0")
 			wantSearch := strings.ToLower(strings.TrimSpace(search))
 			wantGroup := strings.TrimSpace(groupFilter)
@@ -42,7 +43,7 @@ func newDBBadgesCmd(opts *rootOpts) *cobra.Command {
 				if activeOnly && !e.Active {
 					continue
 				}
-				if wantBadge != "" && strings.TrimLeft(e.BadgeID, "0") != wantBadge {
+				if hasBadgeFilter && strings.TrimLeft(e.BadgeID, "0") != wantBadge {
 					continue
 				}
 				if wantGroup != "" && !strings.EqualFold(e.AccessGroup, wantGroup) {

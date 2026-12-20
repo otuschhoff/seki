@@ -3,6 +3,18 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.11] - 2026-12-20
+
+### Added
+- **Kerberos SQL authentication via `github.com/otuschhoff/gokrb5/v9` (`adapters/timeaccess/krb5_auth.go`, `go.mod`):**
+  - Registered a custom `go-mssqldb` `"krb5"` `IntegratedAuthenticator` powered by `github.com/otuschhoff/gokrb5/v9` (`v9.7.12`), supporting credential caches (`KRB5CCNAME`/`krb5-credcachefile`), keytabs, and password auth without pulling in legacy `jcmturner/gokrb5/v8`.
+
+### Fixed
+- **Live `stream01.ini` & `TimeAccess` alignment (`config`, `control`, `adapters/timeaccess`, `cmd/sekictl`):**
+  - Added UTF-16BE/UTF-16LE BOM decoding and `NETWORKADAPTER_<ip>` resolution (with authoritative adapter `SubterminalSupportEnabled`/`SubterminalsRange`) in `config.ImportStreamINI`.
+  - Fixed `control.BuildDoorMappings` so standalone terminals (`DeviceRange=0..0`) no longer emit a phantom `DID=0` door, and added regression coverage in `TestBuildDoorMappingsBidirectional`.
+  - Aligned `MSSQLStore.VerifySchema` (`dbo.PERSONAL`, `dbo.ZUTRITT`, `dbo.ZUTRITTSGRUPPEN`) and `MSSQLStore.LoadBadgeDirectory` (`PERSONAL.PEVNAME`, `WEBBENUTZER.WBNAME`/`WBEMAIL` via `OUTER APPLY (SELECT TOP 1 ...)` with cached schema probing) to live `TimeAccess`, deduplicated `employeesToBadgeDirectory`, and fixed `--badge 0` filtering.
+
 ## [0.5.10] - 2026-12-19
 
 ### Added

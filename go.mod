@@ -4,6 +4,7 @@ go 1.27.1
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/microsoft/go-mssqldb v1.8.2
+	github.com/otuschhoff/gokrb5/v9 v9.7.12
 	github.com/otuschhoff/tblx v0.7.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/sys v0.51.0

@@ -24,6 +24,10 @@ const (
 // When sqlTerms is nil/empty (e.g. without --bridge-config), all configured
 // RS-485 sub-terminal slots from cfg.Terminals are still emitted as config-only
 // entries so door-to-terminal topology remains inspectable offline.
+func hasSubTerminalRange(tc config.TerminalConfig) bool {
+	return tc.DeviceRangeEnd > tc.DeviceRangeStart || tc.DeviceRangeStart > 0
+}
+
 func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []DoorInfo {
 	findController := func(gid, did int) *config.TerminalConfig {
 		for i := range cfg.Terminals {
@@ -31,7 +35,7 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			if tc.GID != gid {
 				continue
 			}
-			if tc.DID == did || (did >= tc.DeviceRangeStart && did <= tc.DeviceRangeEnd) {
+			if tc.DID == did || (hasSubTerminalRange(*tc) && did >= tc.DeviceRangeStart && did <= tc.DeviceRangeEnd) {
 				return tc
 			}
 		}
@@ -75,20 +79,21 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 
 	// Emit any configured controller/sub-terminal slots not already covered by SQL.
 	for _, tc := range cfg.Terminals {
-		start, end := tc.DeviceRangeStart, tc.DeviceRangeEnd
-		if end < start {
-			start, end = tc.DID, tc.DID
-		}
-		dids := make([]int, 0, end-start+2)
-		hasSelf := false
-		for d := start; d <= end; d++ {
-			if d == tc.DID {
-				hasSelf = true
+		var dids []int
+		if hasSubTerminalRange(tc) {
+			dids = make([]int, 0, tc.DeviceRangeEnd-tc.DeviceRangeStart+2)
+			hasSelf := false
+			for d := tc.DeviceRangeStart; d <= tc.DeviceRangeEnd; d++ {
+				if d == tc.DID {
+					hasSelf = true
+				}
+				dids = append(dids, d)
 			}
-			dids = append(dids, d)
-		}
-		if !hasSelf {
-			dids = append([]int{tc.DID}, dids...)
+			if !hasSelf {
+				dids = append([]int{tc.DID}, dids...)
+			}
+		} else {
+			dids = []int{tc.DID}
 		}
 		for _, did := range dids {
 			addr, err := TermProto.FormatAddress(tc.GID, did)
@@ -156,7 +161,6 @@ func MatchDoorController(d DoorInfo, query string) bool {
 	}
 	return strings.EqualFold(d.ControllerID, want) ||
 		d.ControllerAddr == want ||
-		strings.EqualFold(d.ControllerName, want) ||
 		strings.EqualFold(d.ControllerIP, want) ||
 		strings.Contains(strings.ToLower(d.ControllerName), strings.ToLower(want))
 }
