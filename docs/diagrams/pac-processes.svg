@@ -1,0 +1,249 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="816" viewBox="0 0 1440 816">
+
+  <defs>
+    <filter id="sh" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#1E293B" flood-opacity="0.09"/>
+    </filter>
+    <marker id="arr-steel" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3F628C"/>
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3F7A5A"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8C6230"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4B5282"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8C4343"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="816" fill="#F8FAFC"/>
+
+  <rect x="0" y="0" width="1440" height="72" fill="#243447"/>
+  <text x="28" y="33" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="20" font-weight="bold" fill="#F8FAFC">Physical Access Control — Typical Operational Processes</text>
+  <text x="28" y="55" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.5" fill="#CBD5E1">1) Live Swipe &amp; Booking Ingestion   •   2) Access &amp; Badge Provisioning Sync   •   3) Operator Inspection, CRUD &amp; Live Hot-Reload</text>
+
+
+  <rect x="24" y="92" width="1392" height="232" rx="12" fill="#F0F8F3" stroke="#A7CEB8" stroke-width="1.3" stroke-dasharray="6,4"/>
+  <text x="38" y="113" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" letter-spacing="0.4" fill="#2D5941">PROCESS 1 — LIVE SWIPE &amp; BOOKING INGESTION (CRASH-SAFE AT-LEAST-ONCE)</text>
+
+  <rect x="40" y="128" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="40" y="128" width="216" height="32" rx="8" fill="#8C6230" stroke="#785326" stroke-width="0.9"/>
+  <rect x="40" y="150" width="216" height="10" fill="#8C6230"/>
+  <text x="52" y="149" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">1. Badge Swipe</text>
+  <rect x="190.0" y="134.5" width="58.0" height="19" rx="5" fill="#785326" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="219.0" y="147.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">DOOR</text>
+  <text x="52" y="178" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Employee swipes at door</text>
+  <text x="52" y="195" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Controller sends UDP</text>
+  <text x="52" y="212" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  DataEight (:30464)</text>
+  <text x="52" y="229" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Carries GID/DID, seq,</text>
+  <text x="52" y="246" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  code (B1/Z1) &amp; badge</text>
+  <rect x="326" y="128" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="326" y="128" width="216" height="32" rx="8" fill="#41638F" stroke="#355178" stroke-width="0.9"/>
+  <rect x="326" y="150" width="216" height="10" fill="#41638F"/>
+  <text x="338" y="149" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">2. Actor &amp; Audit</text>
+  <rect x="476.0" y="134.5" width="58.0" height="19" rx="5" fill="#355178" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="505.0" y="147.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">SEKID</text>
+  <text x="338" y="178" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">sekid terminalActor</text>
+  <text x="338" y="195" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Deduplicates seq no.</text>
+  <text x="338" y="212" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Logs terminal-*.ndjson</text>
+  <text x="338" y="229" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Parses fixed-width</text>
+  <text x="338" y="246" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  booking payload</text>
+  <rect x="612" y="128" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="612" y="128" width="216" height="32" rx="8" fill="#4B5282" stroke="#3F4570" stroke-width="0.9"/>
+  <rect x="612" y="150" width="216" height="10" fill="#4B5282"/>
+  <text x="624" y="149" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">3. SQL Persist</text>
+  <rect x="762.0" y="134.5" width="58.0" height="19" rx="5" fill="#3F4570" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="791.0" y="147.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">SQL</text>
+  <text x="624" y="178" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">sql01 TimeAccess</text>
+  <text x="624" y="195" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Maps badge -&gt; PENR</text>
+  <text x="624" y="212" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  (5m badgeCache)</text>
+  <text x="624" y="229" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Inserts BUCHUNGSDATEI</text>
+  <text x="624" y="246" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  or ZUTRITTSDATEN</text>
+  <rect x="898" y="128" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="898" y="128" width="216" height="32" rx="8" fill="#8C6230" stroke="#785326" stroke-width="0.9"/>
+  <rect x="898" y="150" width="216" height="10" fill="#8C6230"/>
+  <text x="910" y="149" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">4. Outage Spool</text>
+  <rect x="1037.6" y="134.5" width="68.4" height="19" rx="5" fill="#785326" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1071.8" y="147.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">FALLBACK</text>
+  <text x="910" y="178" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Only if SQL unreachable</text>
+  <text x="910" y="195" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Appends + fsyncs to</text>
+  <text x="910" y="212" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  timeaccess_bookings.spool</text>
+  <text x="910" y="229" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• 64-line batched FIFO</text>
+  <text x="910" y="246" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  replay when SQL returns</text>
+  <rect x="1184" y="128" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="1184" y="128" width="216" height="32" rx="8" fill="#3F7A5A" stroke="#2D5941" stroke-width="0.9"/>
+  <rect x="1184" y="150" width="216" height="10" fill="#3F7A5A"/>
+  <text x="1196" y="149" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">5. Terminal ACK</text>
+  <rect x="1334.0" y="134.5" width="58.0" height="19" rx="5" fill="#2D5941" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1363.0" y="147.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">ACK</text>
+  <text x="1196" y="178" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">DataEightAck over UDP</text>
+  <text x="1196" y="195" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Sent ONLY after SQL</text>
+  <text x="1196" y="212" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  or spool fsync succeeds</text>
+  <text x="1196" y="229" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Terminal clears local</text>
+  <text x="1196" y="246" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#2D5941">  buffer; zero swipe loss</text>
+  <path d="M 256 204 L 324 204" fill="none" stroke="#8C6230" stroke-width="2.2" marker-end="url(#arr-amber)"/>
+  <rect x="253.1" y="176.0" width="73.8" height="20" rx="9" fill="#FFFFFF" stroke="#D4BA98" stroke-width="0.9"/>
+  <text x="290.0" y="189.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#785326">DataEight</text>
+  <path d="M 542 204 L 610 204" fill="none" stroke="#3F628C" stroke-width="2.2" marker-end="url(#arr-steel)"/>
+  <rect x="548.0" y="176.0" width="56.0" height="20" rx="9" fill="#FFFFFF" stroke="#93B3D4" stroke-width="0.9"/>
+  <text x="576.0" y="189.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#355178">Parsed</text>
+  <path d="M 828 204 L 896 204" fill="none" stroke="#8C6230" stroke-width="2.2" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <rect x="831.3" y="176.0" width="61.4" height="20" rx="9" fill="#FFFFFF" stroke="#D4BA98" stroke-width="0.9"/>
+  <text x="862.0" y="189.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#785326">SQL err</text>
+  <path d="M 1114 204 L 1182 204" fill="none" stroke="#3F7A5A" stroke-width="2.2" marker-end="url(#arr-sage)"/>
+  <rect x="1117.3" y="176.0" width="61.4" height="20" rx="9" fill="#FFFFFF" stroke="#A7CEB8" stroke-width="0.9"/>
+  <text x="1148.0" y="189.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#2D5941">fsynced</text>
+  <path d="M 720 280 L 720 306 L 1292 306 L 1292 282" fill="none" stroke="#3F7A5A" stroke-width="2.2" marker-end="url(#arr-sage)"/>
+  <rect x="897.8" y="296.0" width="216.4" height="20" rx="9" fill="#FFFFFF" stroke="#A7CEB8" stroke-width="0.9"/>
+  <text x="1006.0" y="309.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#2D5941">SQL OK -&gt; immediate DataEightAck</text>
+
+  <rect x="24" y="346" width="1392" height="206" rx="12" fill="#EFF4F9" stroke="#93B3D4" stroke-width="1.3" stroke-dasharray="6,4"/>
+  <text x="38" y="367" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" letter-spacing="0.4" fill="#355178">PROCESS 2 — ACCESS &amp; BADGE PROVISIONING SYNC (SCHEDULED &amp; ON-DEMAND)</text>
+
+  <rect x="40" y="382" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="40" y="382" width="216" height="32" rx="8" fill="#4B5282" stroke="#3F4570" stroke-width="0.9"/>
+  <rect x="40" y="404" width="216" height="10" fill="#4B5282"/>
+  <text x="52" y="403" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">1. HR / Admin Edit</text>
+  <rect x="190.0" y="388.5" width="58.0" height="19" rx="5" fill="#3F4570" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="219.0" y="401.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">SQL</text>
+  <text x="52" y="432" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">TimeAccess UI</text>
+  <text x="52" y="449" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Issues/revokes badge</text>
+  <text x="52" y="466" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  in dbo.PERSONAL</text>
+  <text x="52" y="483" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Edits groups/rules in</text>
+  <text x="52" y="500" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  ZUTRITT &amp; sets FLAGS</text>
+  <rect x="326" y="382" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="326" y="382" width="216" height="32" rx="8" fill="#41638F" stroke="#355178" stroke-width="0.9"/>
+  <rect x="326" y="404" width="216" height="10" fill="#41638F"/>
+  <text x="338" y="403" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">2. Sync Trigger</text>
+  <rect x="476.0" y="388.5" width="58.0" height="19" rx="5" fill="#355178" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="505.0" y="401.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">POLL</text>
+  <text x="338" y="432" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">sekid TimeAccess Bridge</text>
+  <text x="338" y="449" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• FLAGS 5555/5556 (10s)</text>
+  <text x="338" y="466" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Badge queue (1m)</text>
+  <text x="338" y="483" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Scheduled 3h sync</text>
+  <text x="338" y="500" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  or sekictl db sync</text>
+  <rect x="612" y="382" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="612" y="382" width="216" height="32" rx="8" fill="#41638F" stroke="#355178" stroke-width="0.9"/>
+  <rect x="612" y="404" width="216" height="10" fill="#41638F"/>
+  <text x="624" y="403" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">3. Build Records</text>
+  <rect x="762.0" y="388.5" width="58.0" height="19" rx="5" fill="#355178" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="791.0" y="401.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">BUILD</text>
+  <text x="624" y="432" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">In-memory generation</text>
+  <text x="624" y="449" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Y0 (auth) / Y1 (revoke)</text>
+  <text x="624" y="466" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• &gt;3p door access rules</text>
+  <text x="624" y="483" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Clock (U1) &amp; DST sync</text>
+  <text x="624" y="500" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Grouped by controller</text>
+  <rect x="898" y="382" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="898" y="382" width="216" height="32" rx="8" fill="#8C6230" stroke="#785326" stroke-width="0.9"/>
+  <rect x="898" y="404" width="216" height="10" fill="#8C6230"/>
+  <text x="910" y="403" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">4. Controller Push</text>
+  <rect x="1048.0" y="388.5" width="58.0" height="19" rx="5" fill="#785326" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1077.0" y="401.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">PUSH</text>
+  <text x="910" y="432" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Parallel per controller IP</text>
+  <text x="910" y="449" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Sequential per device</text>
+  <text x="910" y="466" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• DataEleven UDP :30464</text>
+  <text x="910" y="483" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Trailing Y9 / &gt;9 commit</text>
+  <text x="910" y="500" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Retries on timeout</text>
+  <rect x="1184" y="382" width="216" height="152" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="1184" y="382" width="216" height="32" rx="8" fill="#3F7A5A" stroke="#2D5941" stroke-width="0.9"/>
+  <rect x="1184" y="404" width="216" height="10" fill="#3F7A5A"/>
+  <text x="1196" y="403" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">5. Audit &amp; Event</text>
+  <rect x="1334.0" y="388.5" width="58.0" height="19" rx="5" fill="#2D5941" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1363.0" y="401.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">DONE</text>
+  <text x="1196" y="432" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Verification &amp; logging</text>
+  <text x="1196" y="449" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Writes config-*.ndjson</text>
+  <text x="1196" y="466" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  with per-record ACK</text>
+  <text x="1196" y="483" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Inserts dbo.EREIGNIS</text>
+  <text x="1196" y="500" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#2D5941">• Invalidates IPC cache</text>
+  <path d="M 256 458 L 324 458" fill="none" stroke="#4B5282" stroke-width="2.2" marker-end="url(#arr-indigo)"/>
+  <rect x="262.0" y="430.0" width="56.0" height="20" rx="9" fill="#FFFFFF" stroke="#B8BCE0" stroke-width="0.9"/>
+  <text x="290.0" y="443.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#3F4570">FLAGS</text>
+  <path d="M 542 458 L 610 458" fill="none" stroke="#3F628C" stroke-width="2.2" marker-end="url(#arr-steel)"/>
+  <rect x="548.0" y="430.0" width="56.0" height="20" rx="9" fill="#FFFFFF" stroke="#93B3D4" stroke-width="0.9"/>
+  <text x="576.0" y="443.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#355178">SELECT</text>
+  <path d="M 828 458 L 896 458" fill="none" stroke="#3F628C" stroke-width="2.2" marker-end="url(#arr-steel)"/>
+  <rect x="831.3" y="430.0" width="61.4" height="20" rx="9" fill="#FFFFFF" stroke="#93B3D4" stroke-width="0.9"/>
+  <text x="862.0" y="443.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#355178">batches</text>
+  <path d="M 1114 458 L 1182 458" fill="none" stroke="#3F7A5A" stroke-width="2.2" marker-end="url(#arr-sage)"/>
+  <rect x="1120.0" y="430.0" width="56.0" height="20" rx="9" fill="#FFFFFF" stroke="#A7CEB8" stroke-width="0.9"/>
+  <text x="1148.0" y="443.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#2D5941">ACK OK</text>
+
+  <rect x="24" y="574" width="1392" height="214" rx="12" fill="#F3F4FA" stroke="#B8BCE0" stroke-width="1.3" stroke-dasharray="6,4"/>
+  <text x="38" y="595" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" letter-spacing="0.4" fill="#3F4570">PROCESS 3 — OPERATOR INSPECTION, CRUD &amp; ZERO-DOWNTIME HOT-RELOAD</text>
+
+  <rect x="40" y="610" width="216" height="156" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="40" y="610" width="216" height="32" rx="8" fill="#3F7A5A" stroke="#2D5941" stroke-width="0.9"/>
+  <rect x="40" y="632" width="216" height="10" fill="#3F7A5A"/>
+  <text x="52" y="631" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">1. sekictl CLI</text>
+  <rect x="190.0" y="616.5" width="58.0" height="19" rx="5" fill="#2D5941" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="219.0" y="629.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">CLI</text>
+  <text x="52" y="660" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Day-to-day operations</text>
+  <text x="52" y="677" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• badge / door / group</text>
+  <text x="52" y="694" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• terminal / door / group</text>
+  <text x="52" y="711" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  add / modify / delete</text>
+  <text x="52" y="728" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• check / audit / monitor</text>
+  <rect x="326" y="610" width="216" height="156" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="326" y="610" width="216" height="32" rx="8" fill="#41638F" stroke="#355178" stroke-width="0.9"/>
+  <rect x="326" y="632" width="216" height="10" fill="#41638F"/>
+  <text x="338" y="631" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">2. IPC or Offline</text>
+  <rect x="476.0" y="616.5" width="58.0" height="19" rx="5" fill="#355178" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="505.0" y="629.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">IPC</text>
+  <text x="338" y="660" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Control API / Fallback</text>
+  <text x="338" y="677" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Connects to sekid IPC</text>
+  <text x="338" y="694" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Coalesced 5s DB cache</text>
+  <text x="338" y="711" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Auto --offline SQL if</text>
+  <text x="338" y="728" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  daemon is unreachable</text>
+  <rect x="612" y="610" width="216" height="156" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="612" y="610" width="216" height="32" rx="8" fill="#4B5282" stroke="#3F4570" stroke-width="0.9"/>
+  <rect x="612" y="632" width="216" height="10" fill="#4B5282"/>
+  <text x="624" y="631" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">3. AD Enrichment</text>
+  <rect x="762.0" y="616.5" width="58.0" height="19" rx="5" fill="#3F4570" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="791.0" y="629.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">AD</text>
+  <text x="624" y="660" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Kerberos LDAPS lookup</text>
+  <text x="624" y="677" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Matches WBNAME, PEMAIL,</text>
+  <text x="624" y="694" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">  PENR, or (givenName,sn)</text>
+  <text x="624" y="711" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Lowercased sAMAccount</text>
+  <text x="624" y="728" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#785326">• Unmatched -&gt; yellow</text>
+  <rect x="898" y="610" width="216" height="156" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="898" y="610" width="216" height="32" rx="8" fill="#8C6230" stroke="#785326" stroke-width="0.9"/>
+  <rect x="898" y="632" width="216" height="10" fill="#8C6230"/>
+  <text x="910" y="631" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">4. Atomic Config</text>
+  <rect x="1048.0" y="616.5" width="58.0" height="19" rx="5" fill="#785326" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1077.0" y="629.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">YAML</text>
+  <text x="910" y="660" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">CRUD writes seki.yaml</text>
+  <text x="910" y="677" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Validates schema first</text>
+  <text x="910" y="694" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Atomic temp+fsync+mv</text>
+  <text x="910" y="711" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">• Calls POST /v1/*/reload</text>
+  <text x="910" y="728" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  if daemon is live</text>
+  <rect x="1184" y="610" width="216" height="156" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#sh)"/>
+  <rect x="1184" y="610" width="216" height="32" rx="8" fill="#3F7A5A" stroke="#2D5941" stroke-width="0.9"/>
+  <rect x="1184" y="632" width="216" height="10" fill="#3F7A5A"/>
+  <text x="1196" y="631" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12.0" font-weight="bold" fill="#FFFFFF">5. Live Reload</text>
+  <rect x="1334.0" y="616.5" width="58.0" height="19" rx="5" fill="#2D5941" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="0.8"/>
+  <text x="1363.0" y="629.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#FFFFFF">LIVE</text>
+  <text x="1196" y="660" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#1E293B">Zero-downtime update</text>
+  <text x="1196" y="677" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Serialized reloadMu</text>
+  <text x="1196" y="694" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">• Unchanged actors keep</text>
+  <text x="1196" y="711" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#475569">  running without drop</text>
+  <text x="1196" y="728" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="10.8" fill="#2D5941">• Cache gen incremented</text>
+  <path d="M 256 688 L 324 688" fill="none" stroke="#3F7A5A" stroke-width="2.2" marker-end="url(#arr-sage)"/>
+  <rect x="256.2" y="660.0" width="67.6" height="20" rx="9" fill="#FFFFFF" stroke="#A7CEB8" stroke-width="0.9"/>
+  <text x="290.0" y="673.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#2D5941">GET/POST</text>
+  <path d="M 542 688 L 610 688" fill="none" stroke="#4B5282" stroke-width="2.2" marker-end="url(#arr-indigo)"/>
+  <rect x="542.2" y="660.0" width="67.6" height="20" rx="9" fill="#FFFFFF" stroke="#B8BCE0" stroke-width="0.9"/>
+  <text x="576.0" y="673.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#3F4570">SQL + AD</text>
+  <path d="M 828 688 L 896 688" fill="none" stroke="#8C6230" stroke-width="2.2" marker-end="url(#arr-amber)"/>
+  <rect x="825.1" y="660.0" width="73.8" height="20" rx="9" fill="#FFFFFF" stroke="#D4BA98" stroke-width="0.9"/>
+  <text x="862.0" y="673.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#785326">CRUD edit</text>
+  <path d="M 1114 688 L 1182 688" fill="none" stroke="#3F7A5A" stroke-width="2.2" marker-end="url(#arr-sage)"/>
+  <rect x="1117.3" y="660.0" width="61.4" height="20" rx="9" fill="#FFFFFF" stroke="#A7CEB8" stroke-width="0.9"/>
+  <text x="1148.0" y="673.5" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="bold" fill="#2D5941">/reload</text>
+</svg>

@@ -24,11 +24,15 @@ import (
 
 const (
 	adLookupTimeout        = 8 * time.Second
+	adDialTimeout          = 3 * time.Second
 	adCacheTTL             = 5 * time.Minute
 	adNegativeCacheBackoff = 30 * time.Second
 	adSearchPageSize       = 500
-	adLDAPPortsLDAPS       = "636"
-	adLDAPPortsLDAP        = "389"
+	adPortLDAPS            = "636"
+	adPortLDAP             = "389"
+	gssFlagAcceptorSubkey  = 0b100
+	saslSecurityLayerLen   = 4
+	smtpProxyPrefix        = "smtp:"
 )
 
 // adUser holds the subset of Active Directory attributes needed to correlate
@@ -89,8 +93,8 @@ func buildADUserIndex(users []adUser) *adUserIndex {
 		}
 		for _, proxy := range u.ProxyEmails {
 			addr := strings.TrimSpace(proxy)
-			if len(addr) > 5 && strings.EqualFold(addr[:5], "smtp:") {
-				addr = strings.ToLower(strings.TrimSpace(addr[5:]))
+			if len(addr) > len(smtpProxyPrefix) && strings.EqualFold(addr[:len(smtpProxyPrefix)], smtpProxyPrefix) {
+				addr = strings.ToLower(strings.TrimSpace(addr[len(smtpProxyPrefix):]))
 				if addr != "" {
 					putUnique(idx.byEmail, addr, sam)
 				}
@@ -162,11 +166,13 @@ func (idx *adUserIndex) Match(e BadgeDirectoryEntry) string {
 }
 
 type adDirectoryCache struct {
-	login *krb5V9Login
+	login   *krb5V9Login
+	fetchFn func(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 
 	mu        sync.Mutex
 	index     *adUserIndex
 	expiresAt time.Time
+	inFlight  chan struct{}
 }
 
 func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
@@ -177,62 +183,76 @@ func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
 	if !strings.EqualFold(strings.TrimSpace(cfg.Parameters["authenticator"]), "krb5") {
 		return nil
 	}
-	login := &krb5V9Login{
-		configFile:         strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
-		keytabFile:         strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
-		credCache:          strings.TrimSpace(cfg.Parameters[krb5ParamCredCacheFile]),
-		realm:              strings.TrimSpace(cfg.Parameters[krb5ParamRealm]),
-		username:           cfg.User,
-		password:           cfg.Password,
-		dnsLookupKDC:       true,
-		udpPreferenceLimit: 1,
+	login, err := parseKrb5V9Login(cfg)
+	if err != nil {
+		return nil
 	}
-	if login.realm == "" {
-		if user, rlm, ok := strings.Cut(login.username, "@"); ok {
-			login.username = user
-			login.realm = rlm
-		}
+	return &adDirectoryCache{
+		login:   login,
+		fetchFn: fetchADUsersKrb5,
 	}
-	if v, ok := cfg.Parameters[krb5ParamDNSLookupKDC]; ok {
-		if parsed, perr := strconv.ParseBool(v); perr == nil {
-			login.dnsLookupKDC = parsed
-		}
-	}
-	if v, ok := cfg.Parameters[krb5ParamUDPPreferenceLimit]; ok {
-		if parsed, perr := strconv.Atoi(v); perr == nil {
-			login.udpPreferenceLimit = parsed
-		}
-	}
-	return &adDirectoryCache{login: login}
 }
 
 func (c *adDirectoryCache) getIndex(ctx context.Context) *adUserIndex {
 	if c == nil || c.login == nil {
 		return nil
 	}
-	now := time.Now()
-	c.mu.Lock()
-	if now.Before(c.expiresAt) {
+	for {
+		now := time.Now()
+		c.mu.Lock()
+		if now.Before(c.expiresAt) {
+			idx := c.index
+			c.mu.Unlock()
+			return idx
+		}
+		if waitCh := c.inFlight; waitCh != nil {
+			c.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				c.mu.Lock()
+				idx := c.index
+				c.mu.Unlock()
+				return idx
+			}
+		}
+		done := make(chan struct{})
+		c.inFlight = done
+		fetchFn := c.fetchFn
+		if fetchFn == nil {
+			fetchFn = fetchADUsersKrb5
+		}
+		c.mu.Unlock()
+
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adLookupTimeout)
+		users, err := c.safeFetch(fetchCtx, fetchFn)
+		cancel()
+
+		c.mu.Lock()
+		if err != nil {
+			// Negative-cache briefly so unreachable AD does not repeatedly stall CLI/API calls.
+			c.expiresAt = time.Now().Add(adNegativeCacheBackoff)
+		} else {
+			c.index = buildADUserIndex(users)
+			c.expiresAt = time.Now().Add(adCacheTTL)
+		}
 		idx := c.index
+		c.inFlight = nil
+		close(done)
 		c.mu.Unlock()
 		return idx
 	}
-	c.mu.Unlock()
+}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, adLookupTimeout)
-	defer cancel()
-	users, err := fetchADUsersKrb5(fetchCtx, c.login)
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err != nil {
-		// Negative-cache briefly so unreachable AD does not repeatedly stall CLI/API calls.
-		c.expiresAt = time.Now().Add(adNegativeCacheBackoff)
-		return c.index
-	}
-	c.index = buildADUserIndex(users)
-	c.expiresAt = time.Now().Add(adCacheTTL)
-	return c.index
+func (c *adDirectoryCache) safeFetch(ctx context.Context, fn func(context.Context, *krb5V9Login) ([]adUser, error)) (users []adUser, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			users = nil
+			err = fmt.Errorf("ad ldap lookup panic: %v", r)
+		}
+	}()
+	return fn(ctx, c.login)
 }
 
 // krb5LDAPClient implements ldap.GSSAPIClient using github.com/otuschhoff/gokrb5/v9.
@@ -302,25 +322,25 @@ func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte
 		return nil, err
 	}
 	key := c.ekey
-	if wt.Flags&0b100 != 0 {
+	if wt.Flags&gssFlagAcceptorSubkey != 0 {
 		key = c.subkey
 	}
 	if _, err := wt.Verify(key, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
 		return nil, err
 	}
-	if len(wt.Payload) != 4 {
+	if len(wt.Payload) != saslSecurityLayerLen {
 		return nil, errors.New("ad ldap: unexpected SASL GSSAPI server wrap payload length")
 	}
 	// Request no SASL security layer (transport confidentiality is provided by LDAPS/StartTLS).
-	payload := make([]byte, 4+len(authzid))
-	copy(payload[4:], authzid)
+	payload := make([]byte, saslSecurityLayerLen+len(authzid))
+	copy(payload[saslSecurityLayerLen:], authzid)
 
 	etype, err := crypto.GetEtype(key.KeyType)
 	if err != nil {
 		return nil, err
 	}
 	resp := &gssapi.WrapToken{
-		Flags:     0b100,
+		Flags:     gssFlagAcceptorSubkey,
 		EC:        uint16(etype.GetHMACBitLength() / 8),
 		SndSeqNum: 1,
 		Payload:   payload,
@@ -479,14 +499,14 @@ func queryADController(ctx context.Context, host string, cl *krbclient.Client) (
 }
 
 func dialADLDAP(ctx context.Context, host string) (*ldap.Conn, error) {
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	dialer := &net.Dialer{Timeout: adDialTimeout}
 	tlsCfg := &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
 	}
 
 	// Prefer LDAPS (:636) with system CA verification; fall back to LDAP (:389) + StartTLS.
-	if rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adLDAPPortsLDAPS)); err == nil {
+	if rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adPortLDAPS)); err == nil {
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if herr := tlsConn.HandshakeContext(ctx); herr == nil {
 			lconn := ldap.NewConn(tlsConn, true)
@@ -496,7 +516,7 @@ func dialADLDAP(ctx context.Context, host string) (*ldap.Conn, error) {
 		_ = rawConn.Close()
 	}
 
-	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adLDAPPortsLDAP))
+	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adPortLDAP))
 	if err != nil {
 		return nil, fmt.Errorf("dial AD %s: %w", host, err)
 	}

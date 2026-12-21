@@ -147,14 +147,38 @@ func VerifyFile(path string, targetPort uint16) (Report, error) {
 	return VerifyBytes(raw, targetPort)
 }
 
+// VerifyAndDecodeFile reads a .pcap or .pcapng file once, validating byte-for-byte
+// TermProto round-tripping and returning all decoded frames in a single pass.
+func VerifyAndDecodeFile(path string, targetPort uint16) (Report, []DecodedFrame, error) {
+	raw, err := readCaptureFile(path)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	return VerifyAndDecodeBytes(raw, targetPort)
+}
+
 // VerifyBytes validates raw .pcap or .pcapng bytes.
 func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
+	rep, _, err := verifyAndDecode(raw, targetPort, false)
+	return rep, err
+}
+
+// VerifyAndDecodeBytes validates and decodes raw .pcap or .pcapng bytes in a single pass.
+func VerifyAndDecodeBytes(raw []byte, targetPort uint16) (Report, []DecodedFrame, error) {
+	return verifyAndDecode(raw, targetPort, true)
+}
+
+func verifyAndDecode(raw []byte, targetPort uint16, collectFrames bool) (Report, []DecodedFrame, error) {
 	rep := Report{ByBlockType: make(map[TermProto.BlockType]int)}
 	frames, err := readCaptureFrames(raw)
 	if err != nil {
-		return rep, err
+		return rep, nil, err
 	}
 
+	var decoded []DecodedFrame
+	if collectFrames {
+		decoded = make([]DecodedFrame, 0, len(frames))
+	}
 	rep.TotalFrames = len(frames)
 	for i, frame := range frames {
 		payload, ok := extractUDPPayload(frame, targetPort)
@@ -165,10 +189,33 @@ func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 		pkt, err := TermProto.Decode(payload)
 		if err != nil {
 			rep.DecodeErrors = append(rep.DecodeErrors, fmt.Sprintf("frame %d: %v", i+1, err))
+			if collectFrames {
+				decoded = append(decoded, DecodedFrame{
+					FrameIndex: i + 1,
+					PayloadLen: len(payload),
+					RawHex:     hex.EncodeToString(payload),
+					Error:      err.Error(),
+				})
+			}
 			continue
 		}
 		rep.DecodedOK++
 		rep.ByBlockType[pkt.Type]++
+
+		if collectFrames {
+			df := DecodedFrame{
+				FrameIndex: i + 1,
+				Seq:        pkt.Seq,
+				BlockType:  pkt.Type,
+				AckStatus:  pkt.AckStatus,
+				PayloadLen: len(payload),
+				RawHex:     hex.EncodeToString(payload),
+			}
+			if len(pkt.RawPayload) > 0 {
+				df.Payload = pkt.PayloadString(charset.ISO88591)
+			}
+			decoded = append(decoded, df)
+		}
 
 		reencoded, err := TermProto.Encode(pkt)
 		if err != nil {
@@ -181,7 +228,7 @@ func VerifyBytes(raw []byte, targetPort uint16) (Report, error) {
 			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("frame %d (type=%d seq=%d): byte mismatch (orig=%dB, reenc=%dB)", i+1, pkt.Type, pkt.Seq, len(payload), len(reencoded)))
 		}
 	}
-	return rep, nil
+	return rep, decoded, nil
 }
 
 func readPCAP(raw []byte, bo binary.ByteOrder) ([][]byte, error) {

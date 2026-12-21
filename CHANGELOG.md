@@ -3,6 +3,15 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.25] - 2026-12-21
+
+### Added
+- **Read-only legacy parity verification (`cmd/sekictl`, `pcapverify`):** Added `sekictl debug diff-sync` to compare reference staging/PCAP artifacts (`--send-rec`, `--zutritt-dir`, `--bookings`, `--pcap`) against live SQL `seki` output and `ParseBooking` without sending terminal packets or writing to SQL. Added single-pass `pcapverify.VerifyAndDecodeFile` / `VerifyAndDecodeBytes`.
+- **Architecture & process diagrams (`docs/diagrams`):** Added SVG + PNG diagrams for Physical Access Control architecture and typical operational processes.
+
+### Fixed
+- **AD directory cache singleflight & panic recovery (`adapters/timeaccess`):** Coalesced concurrent AD LDAP lookups behind an `inFlight` gate with context-aware waiting, wrapped AD fetch calls in `recover()`, deduplicated Kerberos DSN parsing via shared `parseKrb5V9Login`, and named LDAP/SASL constants.
+
 ## [0.5.24] - 2026-12-21
 
 ### Added

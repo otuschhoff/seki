@@ -1,6 +1,11 @@
 package TimeAccess
 
-import "testing"
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
 
 func TestADUserIndexMatch(t *testing.T) {
 	t.Parallel()
@@ -95,5 +100,52 @@ func TestADUserIndexMatch(t *testing.T) {
 				t.Fatalf("Match(%+v) = %q, want %q", tc.entry, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestADDirectoryCache_SingleflightAndPanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	cache := &adDirectoryCache{
+		login: &krb5V9Login{realm: "EXAMPLE.COM"},
+		fetchFn: func(_ context.Context, _ *krb5V9Login) ([]adUser, error) {
+			calls.Add(1)
+			<-gate
+			return []adUser{{SAMAccountName: "JDoe", Mail: "jdoe@example.com"}}, nil
+		},
+	}
+
+	var wg sync.WaitGroup
+	results := make([]*adUserIndex, 6)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = cache.getIndex(context.Background())
+		}()
+	}
+	close(gate)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced AD fetch, got %d", got)
+	}
+	for i, idx := range results {
+		if idx == nil || idx.Match(BadgeDirectoryEntry{Email: "jdoe@example.com"}) != "jdoe" {
+			t.Fatalf("caller %d got unexpected index: %v", i, idx)
+		}
+	}
+
+	// Verify panic inside fetchFn degrades gracefully without crashing.
+	panicCache := &adDirectoryCache{
+		login: &krb5V9Login{realm: "EXAMPLE.COM"},
+		fetchFn: func(_ context.Context, _ *krb5V9Login) ([]adUser, error) {
+			panic("simulated asn1 panic")
+		},
+	}
+	if idx := panicCache.getIndex(context.Background()); idx != nil {
+		t.Fatalf("expected nil index on recovered panic, got %v", idx)
 	}
 }

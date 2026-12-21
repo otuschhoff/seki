@@ -56,7 +56,7 @@ type krb5V9Auth struct {
 
 var _ integratedauth.IntegratedAuthenticator = (*krb5V9Auth)(nil)
 
-func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, error) {
+func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 	login := &krb5V9Login{
 		configFile:         strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
 		keytabFile:         strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
@@ -89,6 +89,14 @@ func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, er
 			return nil, fmt.Errorf("invalid %q parameter %q: %w", krb5ParamUDPPreferenceLimit, v, err)
 		}
 		login.udpPreferenceLimit = parsed
+	}
+	return login, nil
+}
+
+func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, error) {
+	login, err := parseKrb5V9Login(cfg)
+	if err != nil {
+		return nil, err
 	}
 	return &krb5V9Auth{login: login}, nil
 }
