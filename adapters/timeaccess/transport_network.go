@@ -22,18 +22,13 @@ import (
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
-// LegacyBridgeACK16 is the exact 16-byte UTF-16BE "<ACK>\r\n\0" reply expected by terminal push client.
-var LegacyBridgeACK16 = []byte{
-	0x00, '<', 0x00, 'A', 0x00, 'C', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
-}
-
-// LegacyBridgeNAK16 is the UTF-16BE "<NAK>\r\n\0" reply signaling a transient downstream error
-// so Seki retains the booking in its spool and retries.
-var LegacyBridgeNAK16 = []byte{
-	0x00, '<', 0x00, 'N', 0x00, 'A', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
-}
-
 const (
+	// LegacyBridgeACK16 is the exact 16-byte UTF-16BE "<ACK>\r\n\0" reply expected by terminal push client.
+	LegacyBridgeACK16 = "\x00<\x00A\x00C\x00K\x00>\x00\r\x00\n\x00\x00"
+	// LegacyBridgeNAK16 is the UTF-16BE "<NAK>\r\n\0" reply signaling a transient downstream error
+	// so Seki retains the booking in its spool and retries.
+	LegacyBridgeNAK16 = "\x00<\x00N\x00A\x00K\x00>\x00\r\x00\n\x00\x00"
+
 	netDialTimeout        = 5 * time.Second
 	netIOTimeout          = 15 * time.Second
 	bookingReadTimeout    = 5 * time.Minute
@@ -41,6 +36,7 @@ const (
 	maxBookingConns       = 16
 	maxUTF16LineBytes     = 64 * 1024
 	maxLeadingNULs        = 4
+	initBookingLineBufCap = 256
 	rejectLogInterval     = 100
 	handshakeMarker       = "<-c"
 	disconnectMarker      = "<-e"
@@ -156,7 +152,7 @@ func (t *NetworkTransport) closeHelperConn() {
 func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 	defer func() {
 		if r := recover(); r != nil {
-			t.logger.Error("panic recovered in booking acceptLoop", "panic", r, "stack", string(debug.Stack()))
+			t.logger.ErrorContext(ctx, "panic recovered in booking acceptLoop", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	for {
@@ -165,7 +161,7 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			t.logger.Warn("booking listener accept error", "err", err)
+			t.logger.WarnContext(ctx, "booking listener accept error", "err", err)
 			continue
 		}
 		select {
@@ -173,76 +169,86 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 		default:
 			n := t.rejectedConns.Add(1)
 			if n == 1 || n%rejectLogInterval == 0 {
-				t.logger.Warn("max concurrent booking connections reached; rejecting", "remote", conn.RemoteAddr().String(), "rejected_total", n)
+				t.logger.WarnContext(ctx, "max concurrent booking connections reached; rejecting", "remote", conn.RemoteAddr().String(), "rejected_total", n)
 			}
 			_ = conn.Close()
 			continue
 		}
-		t.wg.Add(1)
-		go func(c net.Conn) {
-			defer func() {
-				<-t.sem
-				t.wg.Done()
-			}()
-			t.handleBookingConn(ctx, c)
-		}(conn)
+		t.wg.Go(func() {
+			defer func() { <-t.sem }()
+			t.handleBookingConn(ctx, conn)
+		})
 	}
+}
+
+func (t *NetworkTransport) writeBookingAck(conn net.Conn, frame string) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
+	if _, err := io.WriteString(conn, frame); err != nil {
+		return fmt.Errorf("write booking frame: %w", err)
+	}
+	return nil
+}
+
+// handleBookingLine processes one decoded UTF-16BE booking/control line and
+// returns true if the connection should continue reading subsequent lines.
+func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn, trimmed string) bool {
+	if trimmed == "" || strings.Contains(trimmed, handshakeMarker) || strings.Contains(trimmed, statusKeepaliveMarker) {
+		if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+			t.logger.WarnContext(ctx, "booking handshake ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+			return false
+		}
+		return true
+	}
+	if strings.Contains(trimmed, disconnectMarker) {
+		if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+			t.logger.DebugContext(ctx, "booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+		}
+		return false
+	}
+	// Persist booking BEFORE sending <ACK> so a transient SQL failure causes Seki
+	// to retain the swipe in its spool and retry instead of losing data.
+	if t.onBook != nil {
+		if err := t.onBook(ctx, trimmed); err != nil {
+			t.logger.ErrorContext(ctx, "booking handler error; returning <NAK>",
+				"prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
+			if werr := t.writeBookingAck(conn, LegacyBridgeNAK16); werr != nil {
+				t.logger.WarnContext(ctx, "booking NAK write error", "remote", conn.RemoteAddr().String(), "err", werr)
+			}
+			return false
+		}
+	}
+	if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+		t.logger.WarnContext(ctx, "booking ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+		return false
+	}
+	return true
 }
 
 func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	defer func() {
 		if r := recover(); r != nil {
-			t.logger.Error("panic recovered in booking connection handler", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
+			t.logger.ErrorContext(ctx, "panic recovered in booking connection handler",
+				"remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	stopCancel := context.AfterFunc(ctx, func() {
-		_ = conn.SetReadDeadline(time.Now())
+		_ = conn.SetDeadline(time.Now())
 	})
 	defer stopCancel()
 
 	r := bufio.NewReader(conn)
-	lineBuf := make([]byte, 0, 256)
+	lineBuf := make([]byte, 0, initBookingLineBufCap)
 	for ctx.Err() == nil {
 		_ = conn.SetReadDeadline(time.Now().Add(bookingReadTimeout))
 		line, err := charset.ReadUTF16BELine(r, maxUTF16LineBytes, maxLeadingNULs, &lineBuf)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-				t.logger.Warn("booking connection read error", "remote", conn.RemoteAddr().String(), "err", err)
+				t.logger.WarnContext(ctx, "booking connection read error", "remote", conn.RemoteAddr().String(), "err", err)
 			}
 			return
 		}
-		trimmed := strings.TrimRight(line, "\r\n\x00")
-		if trimmed == "" || strings.Contains(trimmed, handshakeMarker) || strings.Contains(trimmed, statusKeepaliveMarker) {
-			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-			if _, err := conn.Write(LegacyBridgeACK16); err != nil {
-				t.logger.Warn("booking handshake ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
-				return
-			}
-			continue
-		}
-		if strings.Contains(trimmed, disconnectMarker) {
-			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-			if _, err := conn.Write(LegacyBridgeACK16); err != nil {
-				t.logger.DebugContext(ctx, "booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
-			}
-			return
-		}
-		// Persist booking BEFORE sending <ACK> so a transient SQL failure causes Seki
-		// to retain the swipe in its spool and retry instead of losing data.
-		if t.onBook != nil {
-			if err := t.onBook(ctx, trimmed); err != nil {
-				t.logger.Error("booking handler error; returning <NAK>", "prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
-				_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-				if _, werr := conn.Write(LegacyBridgeNAK16); werr != nil {
-					t.logger.Warn("booking NAK write error", "remote", conn.RemoteAddr().String(), "err", werr)
-				}
-				return
-			}
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-		if _, err := conn.Write(LegacyBridgeACK16); err != nil {
-			t.logger.Warn("booking ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+		if !t.handleBookingLine(ctx, conn, strings.TrimRight(line, "\r\n\x00")) {
 			return
 		}
 	}
@@ -275,7 +281,7 @@ type helperOrderXML struct {
 func marshalHelperCmd(cmd helperCmdXML) (string, error) {
 	b, err := xml.Marshal(cmd)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("marshal HelperCommand %s: %w", cmd.Command, err)
 	}
 	return "<?xml version=\"1.0\"?>\r\n" + string(b) + "\r\n", nil
 }
@@ -308,7 +314,7 @@ func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (st
 	}
 	fehlerPath := filepath.Join(t.cfg.StagingDir, "Fehler.dat")
 	if err := fsutil.AtomicWriteFile(fehlerPath, []byte("Auftrag Beendet: "+status+"\r\n"), fsutil.FilePerm); err != nil {
-		t.logger.Warn("failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
+		t.logger.WarnContext(ctx, "failed writing Fehler.dat status file", "path", fehlerPath, "err", err)
 	}
 	return status, nil
 }
@@ -336,12 +342,7 @@ func (t *NetworkTransport) ensureHelperConnLocked(ctx context.Context) (net.Conn
 	return t.helperConn, t.helperReader, nil
 }
 
-func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayload, filePath string) (string, error) {
-	conn, r, err := t.ensureHelperConnLocked(ctx)
-	if err != nil {
-		return "", err
-	}
-
+func (t *NetworkTransport) resolveHelperTargetLocked(ctx context.Context, conn net.Conn, r *bufio.Reader) (string, []string, error) {
 	clientName := t.cfg.ClientName
 	if clientName == "" {
 		clientName = t.cachedClient
@@ -349,10 +350,10 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 	if clientName == "" {
 		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadClients"})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if len(ans.Clients) == 0 {
-			return "", errors.New("ReadClients returned no clients")
+			return "", nil, errors.New("ReadClients returned no clients")
 		}
 		clientName = ans.Clients[0].ClientName
 		t.cachedClient = clientName
@@ -365,7 +366,7 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 	if len(streams) == 0 {
 		ans, err := t.sendHelperCmd(ctx, conn, r, helperCmdXML{Command: "ReadStreams", Client: clientName})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		for _, s := range ans.Streams {
 			if !strings.HasPrefix(s.StreamName, "BCFT") {
@@ -375,7 +376,19 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 		t.cachedStreams = streams
 	}
 	if len(streams) == 0 {
-		return "", errors.New("no non-BCFT streams available")
+		return "", nil, errors.New("no non-BCFT streams available")
+	}
+	return clientName, streams, nil
+}
+
+func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayload, filePath string) (string, error) {
+	conn, r, err := t.ensureHelperConnLocked(ctx)
+	if err != nil {
+		return "", err
+	}
+	clientName, streams, err := t.resolveHelperTargetLocked(ctx, conn, r)
+	if err != nil {
+		return "", err
 	}
 
 	gidStr, didStr := "*", "*"
@@ -482,7 +495,7 @@ func (t *NetworkTransport) sendHelperCmd(ctx context.Context, conn net.Conn, r *
 	defer stopCancel()
 
 	_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
-	if _, err := conn.Write(charset.EncodeUTF16BE(xmlReq)); err != nil {
+	if _, err = conn.Write(charset.EncodeUTF16BE(xmlReq)); err != nil {
 		return helperAnswer{}, fmt.Errorf("write HelperCommand: %w", err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(netIOTimeout))

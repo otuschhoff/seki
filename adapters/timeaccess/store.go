@@ -53,6 +53,8 @@ type AccessGroupLoader interface {
 
 // Store abstracts all SQL Server operations against TimeAccess so the
 // bridge can run against live SQL Server (MSSQLStore) or in-memory (MemoryStore) for tests.
+//
+//nolint:interfacebloat // cohesive SQL persistence boundary for TimeAccess
 type Store interface {
 	LoadActiveTerminals(ctx context.Context) ([]Terminal, error)
 	LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error)
@@ -98,6 +100,7 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
+// LoadActiveTerminals returns all active terminals from the in-memory fixture.
 func (m *MemoryStore) LoadActiveTerminals(_ context.Context) ([]Terminal, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -110,6 +113,7 @@ func (m *MemoryStore) LoadActiveTerminals(_ context.Context) ([]Terminal, error)
 	return out, nil
 }
 
+// LoadActiveEmployees returns all (or filtered) employees from the in-memory fixture.
 func (m *MemoryStore) LoadActiveEmployees(_ context.Context, filter []BadgeQueueItem) ([]Employee, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -154,6 +158,7 @@ func employeesToBadgeDirectory(emps []Employee) []BadgeDirectoryEntry {
 	return out
 }
 
+// LoadAccessRules returns a copy of the in-memory access rules.
 func (m *MemoryStore) LoadAccessRules(_ context.Context) ([]AccessRule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -162,6 +167,7 @@ func (m *MemoryStore) LoadAccessRules(_ context.Context) ([]AccessRule, error) {
 	return out, nil
 }
 
+// LoadAccessGroups returns a copy of the in-memory access groups.
 func (m *MemoryStore) LoadAccessGroups(_ context.Context) ([]AccessGroup, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -170,6 +176,7 @@ func (m *MemoryStore) LoadAccessGroups(_ context.Context) ([]AccessGroup, error)
 	return out, nil
 }
 
+// PopBadgeQueue drains and returns queued badge-sync items.
 func (m *MemoryStore) PopBadgeQueue(_ context.Context) ([]BadgeQueueItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -182,6 +189,7 @@ func (m *MemoryStore) PopBadgeQueue(_ context.Context) ([]BadgeQueueItem, error)
 	return out, nil
 }
 
+// PollAndClearFlag atomically clears flag flnr and reports whether it was set.
 func (m *MemoryStore) PollAndClearFlag(_ context.Context, flnr int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -192,6 +200,7 @@ func (m *MemoryStore) PollAndClearFlag(_ context.Context, flnr int) (bool, error
 	return true, nil
 }
 
+// InsertBooking appends b to Bookings or returns InsertErr if configured.
 func (m *MemoryStore) InsertBooking(_ context.Context, b ParsedBooking) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -202,6 +211,7 @@ func (m *MemoryStore) InsertBooking(_ context.Context, b ParsedBooking) error {
 	return nil
 }
 
+// WriteEvent appends msg to the in-memory Events log.
 func (m *MemoryStore) WriteEvent(_ context.Context, _ int, msg string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -209,6 +219,7 @@ func (m *MemoryStore) WriteEvent(_ context.Context, _ int, msg string) error {
 	return nil
 }
 
+// Close is a no-op for MemoryStore.
 func (m *MemoryStore) Close() error { return nil }
 
 // RecordedBookings returns a snapshot of all inserted bookings.

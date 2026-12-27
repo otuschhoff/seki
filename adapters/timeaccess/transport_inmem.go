@@ -92,7 +92,29 @@ func (t *InMemoryTransport) Stop(ctx context.Context) error {
 	if d == nil {
 		return nil
 	}
-	return d.Stop(ctx)
+	if err := d.Stop(ctx); err != nil {
+		return fmt.Errorf("stop embedded seki daemon: %w", err)
+	}
+	return nil
+}
+
+func appendSubTerminalMasterCommits(byAddr map[string][]string, allAddrs []string) {
+	for _, subAddr := range allAddrs {
+		if _, explicit := byAddr[subAddr]; explicit {
+			continue
+		}
+		gid, did, ok := TermProto.ParseAddress(subAddr)
+		if !ok || did == 0 {
+			continue
+		}
+		masterAddr, err := TermProto.FormatAddress(gid, 0)
+		if err != nil {
+			continue
+		}
+		if len(byAddr[masterAddr]) > 0 {
+			byAddr[subAddr] = []string{subAddr + TermProto.MasterCommitCmd}
+		}
+	}
 }
 
 // SyncMasterRecords sends employee master records directly to the embedded
@@ -109,24 +131,12 @@ func (t *InMemoryTransport) SyncMasterRecords(ctx context.Context, employees []E
 	// On full syncs, mirror standard TermProto controller behavior by appending "<subAddr> Y9" commits
 	// for configured RS-485 sub-terminals whose master controller (DID=0) received records.
 	if fullSync {
-		for _, subAddr := range d.Addresses() {
-			if _, explicit := byAddr[subAddr]; explicit {
-				continue
-			}
-			gid, did, ok := TermProto.ParseAddress(subAddr)
-			if !ok || did == 0 {
-				continue
-			}
-			masterAddr, err := TermProto.FormatAddress(gid, 0)
-			if err != nil {
-				continue
-			}
-			if len(byAddr[masterAddr]) > 0 {
-				byAddr[subAddr] = []string{subAddr + TermProto.MasterCommitCmd}
-			}
-		}
+		appendSubTerminalMasterCommits(byAddr, d.Addresses())
 	}
-	return d.SendBatches(ctx, byAddr)
+	if err := d.SendBatches(ctx, byAddr); err != nil {
+		return fmt.Errorf("send master record batches: %w", err)
+	}
+	return nil
 }
 
 // BroadcastCommit sends "<addr> >9" directly to every configured terminal.
@@ -135,7 +145,10 @@ func (t *InMemoryTransport) BroadcastCommit(ctx context.Context) error {
 	if d == nil {
 		return errors.New("inmem transport not started")
 	}
-	return d.BroadcastCommit(ctx)
+	if err := d.BroadcastCommit(ctx); err != nil {
+		return fmt.Errorf("broadcast commit: %w", err)
+	}
+	return nil
 }
 
 // SyncDateTime sends "<addr> U1YYMMDDHHMMSS" directly to every configured terminal.
@@ -144,7 +157,10 @@ func (t *InMemoryTransport) SyncDateTime(ctx context.Context, now time.Time) err
 	if d == nil {
 		return errors.New("inmem transport not started")
 	}
-	return d.SyncDateTime(ctx, now)
+	if err := d.SyncDateTime(ctx, now); err != nil {
+		return fmt.Errorf("sync date/time: %w", err)
+	}
+	return nil
 }
 
 // SyncDST sends the 3-step DST schedule directly to every configured terminal.
@@ -153,7 +169,10 @@ func (t *InMemoryTransport) SyncDST(ctx context.Context, now time.Time) error {
 	if d == nil {
 		return errors.New("inmem transport not started")
 	}
-	return d.SyncDST(ctx, now)
+	if err := d.SyncDST(ctx, now); err != nil {
+		return fmt.Errorf("sync DST: %w", err)
+	}
+	return nil
 }
 
 // SyncAccessRules sends per-terminal access rules (>3p + >9) directly to the

@@ -57,6 +57,61 @@ type adUserIndex struct {
 	byFullName   map[string]string // lower(givenName)+"\x00"+lower(sn) -> sAMAccountName ("" if ambiguous)
 }
 
+func putUniqueADMapping(m map[string]string, key, sam string) {
+	if key == "" || sam == "" {
+		return
+	}
+	if prev, exists := m[key]; !exists {
+		m[key] = sam
+	} else if !strings.EqualFold(prev, sam) {
+		m[key] = "" // mark ambiguous so we never misattribute a user
+	}
+}
+
+func indexEmployeeKey(m map[string]string, raw, sam string) {
+	emp := strings.TrimSpace(raw)
+	if emp == "" {
+		return
+	}
+	putUniqueADMapping(m, emp, sam)
+	if trimmed := strings.TrimLeft(emp, "0"); trimmed != "" && trimmed != emp {
+		putUniqueADMapping(m, trimmed, sam)
+	}
+}
+
+func (idx *adUserIndex) addUser(u adUser) {
+	sam := strings.ToLower(strings.TrimSpace(u.SAMAccountName))
+	if sam == "" {
+		return
+	}
+	idx.bySAM[sam] = sam
+
+	if mail := strings.ToLower(strings.TrimSpace(u.Mail)); mail != "" {
+		putUniqueADMapping(idx.byEmail, mail, sam)
+	}
+	if upn := strings.ToLower(strings.TrimSpace(u.UPN)); upn != "" {
+		putUniqueADMapping(idx.byEmail, upn, sam)
+		if local, _, ok := strings.Cut(upn, "@"); ok && local != "" {
+			putUniqueADMapping(idx.byUPNPrefix, local, sam)
+		}
+	}
+	for _, proxy := range u.ProxyEmails {
+		addr := strings.TrimSpace(proxy)
+		if len(addr) > len(smtpProxyPrefix) && strings.EqualFold(addr[:len(smtpProxyPrefix)], smtpProxyPrefix) {
+			if clean := strings.ToLower(strings.TrimSpace(addr[len(smtpProxyPrefix):])); clean != "" {
+				putUniqueADMapping(idx.byEmail, clean, sam)
+			}
+		}
+	}
+	indexEmployeeKey(idx.byEmployeeID, u.EmployeeNumber, sam)
+	indexEmployeeKey(idx.byEmployeeID, u.EmployeeID, sam)
+	fn := strings.ToLower(strings.TrimSpace(u.GivenName))
+	sn := strings.ToLower(strings.TrimSpace(u.Surname))
+	if fn != "" && sn != "" {
+		putUniqueADMapping(idx.byFullName, fn+"\x00"+sn, sam)
+	}
+}
+
 func buildADUserIndex(users []adUser) *adUserIndex {
 	idx := &adUserIndex{
 		bySAM:        make(map[string]string, len(users)),
@@ -65,61 +120,28 @@ func buildADUserIndex(users []adUser) *adUserIndex {
 		byEmployeeID: make(map[string]string, len(users)),
 		byFullName:   make(map[string]string, len(users)),
 	}
-	putUnique := func(m map[string]string, key, sam string) {
-		if key == "" || sam == "" {
-			return
-		}
-		if prev, exists := m[key]; !exists {
-			m[key] = sam
-		} else if !strings.EqualFold(prev, sam) {
-			m[key] = "" // mark ambiguous so we never misattribute a user
-		}
-	}
-
 	for _, u := range users {
-		sam := strings.ToLower(strings.TrimSpace(u.SAMAccountName))
-		if sam == "" {
-			continue
-		}
-		idx.bySAM[sam] = sam
-
-		if mail := strings.ToLower(strings.TrimSpace(u.Mail)); mail != "" {
-			putUnique(idx.byEmail, mail, sam)
-		}
-		if upn := strings.ToLower(strings.TrimSpace(u.UPN)); upn != "" {
-			putUnique(idx.byEmail, upn, sam)
-			if local, _, ok := strings.Cut(upn, "@"); ok && local != "" {
-				putUnique(idx.byUPNPrefix, local, sam)
-			}
-		}
-		for _, proxy := range u.ProxyEmails {
-			addr := strings.TrimSpace(proxy)
-			if len(addr) > len(smtpProxyPrefix) && strings.EqualFold(addr[:len(smtpProxyPrefix)], smtpProxyPrefix) {
-				addr = strings.ToLower(strings.TrimSpace(addr[len(smtpProxyPrefix):]))
-				if addr != "" {
-					putUnique(idx.byEmail, addr, sam)
-				}
-			}
-		}
-		if empNo := strings.TrimSpace(u.EmployeeNumber); empNo != "" {
-			putUnique(idx.byEmployeeID, empNo, sam)
-			if trimmed := strings.TrimLeft(empNo, "0"); trimmed != "" && trimmed != empNo {
-				putUnique(idx.byEmployeeID, trimmed, sam)
-			}
-		}
-		if empID := strings.TrimSpace(u.EmployeeID); empID != "" {
-			putUnique(idx.byEmployeeID, empID, sam)
-			if trimmed := strings.TrimLeft(empID, "0"); trimmed != "" && trimmed != empID {
-				putUnique(idx.byEmployeeID, trimmed, sam)
-			}
-		}
-		fn := strings.ToLower(strings.TrimSpace(u.GivenName))
-		sn := strings.ToLower(strings.TrimSpace(u.Surname))
-		if fn != "" && sn != "" {
-			putUnique(idx.byFullName, fn+"\x00"+sn, sam)
-		}
+		idx.addUser(u)
 	}
 	return idx
+}
+
+func (idx *adUserIndex) matchLogin(raw string) string {
+	login := strings.ToLower(strings.TrimSpace(raw))
+	if login == "" {
+		return ""
+	}
+	// Strip optional DOMAIN\ prefix if present.
+	if _, user, ok := strings.Cut(login, `\`); ok && user != "" {
+		login = user
+	}
+	if sam := idx.bySAM[login]; sam != "" {
+		return sam
+	}
+	if sam := idx.byEmail[login]; sam != "" {
+		return sam
+	}
+	return idx.byUPNPrefix[login]
 }
 
 // Match resolves the most specific unambiguous AD sAMAccountName for e.
@@ -128,20 +150,8 @@ func (idx *adUserIndex) Match(e BadgeDirectoryEntry) string {
 		return ""
 	}
 	// 1. Direct login match (WBNAME -> sAMAccountName, UPN, or UPN local-part).
-	if login := strings.ToLower(strings.TrimSpace(e.LoginName)); login != "" {
-		// Strip optional DOMAIN\ prefix if present.
-		if _, user, ok := strings.Cut(login, `\`); ok && user != "" {
-			login = user
-		}
-		if sam := idx.bySAM[login]; sam != "" {
-			return sam
-		}
-		if sam := idx.byEmail[login]; sam != "" {
-			return sam
-		}
-		if sam := idx.byUPNPrefix[login]; sam != "" {
-			return sam
-		}
+	if sam := idx.matchLogin(e.LoginName); sam != "" {
+		return sam
 	}
 	// 2. Email match (PEMAIL -> mail, userPrincipalName, or proxyAddresses smtp:).
 	if email := strings.ToLower(strings.TrimSpace(e.Email)); email != "" {
@@ -159,9 +169,7 @@ func (idx *adUserIndex) Match(e BadgeDirectoryEntry) string {
 	fn := strings.ToLower(strings.TrimSpace(e.FirstName))
 	sn := strings.ToLower(strings.TrimSpace(e.DisplayName))
 	if fn != "" && sn != "" {
-		if sam := idx.byFullName[fn+"\x00"+sn]; sam != "" {
-			return sam
-		}
+		return idx.byFullName[fn+"\x00"+sn]
 	}
 	return ""
 }
@@ -246,14 +254,21 @@ func (c *adDirectoryCache) getIndex(ctx context.Context) *adUserIndex {
 	}
 }
 
-func (c *adDirectoryCache) safeFetch(ctx context.Context, fn func(context.Context, *krb5V9Login) ([]adUser, error)) (users []adUser, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			users = nil
-			err = fmt.Errorf("ad ldap lookup panic: %v", r)
-		}
+func (c *adDirectoryCache) safeFetch(ctx context.Context, fn func(context.Context, *krb5V9Login) ([]adUser, error)) ([]adUser, error) {
+	var (
+		users []adUser
+		err   error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				users = nil
+				err = fmt.Errorf("ad ldap lookup panic: %v", r)
+			}
+		}()
+		users, err = fn(ctx, c.login)
 	}()
-	return fn(ctx, c.login)
+	return users, err
 }
 
 // krb5LDAPClient implements ldap.GSSAPIClient using github.com/otuschhoff/gokrb5/v9.
@@ -280,23 +295,23 @@ func (c *krb5LDAPClient) InitSecContextWithOptions(target string, input []byte, 
 	if input == nil {
 		tkt, ekey, err := c.cl.GetServiceTicket(target)
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("get krb5 service ticket %q: %w", target, err)
 		}
 		c.ekey = ekey
 		token, err := spnego.NewKRB5TokenAPREQ(c.cl, tkt, ekey, gssFlags, apOptions)
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("build krb5 AP-REQ: %w", err)
 		}
 		out, err := token.Marshal()
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("marshal krb5 AP-REQ: %w", err)
 		}
 		return out, true, nil
 	}
 
 	var token spnego.KRB5Token
 	if err := token.Unmarshal(input); err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("unmarshal krb5 server token: %w", err)
 	}
 	if token.IsKRBError() {
 		return nil, true, token.KRBError
@@ -306,11 +321,11 @@ func (c *krb5LDAPClient) InitSecContextWithOptions(target string, input []byte, 
 		completed = true
 		encpart, err := crypto.DecryptEncPart(token.APRep.EncPart, c.ekey, keyusage.AP_REP_ENCPART)
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("decrypt krb5 AP-REP: %w", err)
 		}
 		var part messages.EncAPRepPart
 		if err := part.Unmarshal(encpart); err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("unmarshal krb5 AP-REP part: %w", err)
 		}
 		c.subkey = part.Subkey
 	}
@@ -320,14 +335,14 @@ func (c *krb5LDAPClient) InitSecContextWithOptions(target string, input []byte, 
 func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte, error) {
 	var wt gssapi.WrapToken
 	if err := wt.Unmarshal(input, true); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshal SASL GSSAPI wrap token: %w", err)
 	}
 	key := c.ekey
 	if wt.Flags&gssFlagAcceptorSubkey != 0 {
 		key = c.subkey
 	}
 	if _, err := wt.Verify(key, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("verify SASL GSSAPI wrap token: %w", err)
 	}
 	if len(wt.Payload) != saslSecurityLayerLen {
 		return nil, errors.New("ad ldap: unexpected SASL GSSAPI server wrap payload length")
@@ -338,7 +353,7 @@ func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte
 
 	etype, err := crypto.GetEtype(key.KeyType)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve krb5 etype %d: %w", key.KeyType, err)
 	}
 	const bitsPerByte = 8
 	ecBytes := etype.GetHMACBitLength() / bitsPerByte
@@ -351,10 +366,14 @@ func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte
 		SndSeqNum: 1,
 		Payload:   payload,
 	}
-	if err := resp.SetCheckSum(key, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
-		return nil, err
+	if err = resp.SetCheckSum(key, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
+		return nil, fmt.Errorf("sign SASL GSSAPI wrap token: %w", err)
 	}
-	return resp.Marshal()
+	out, err := resp.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("marshal SASL GSSAPI wrap token: %w", err)
+	}
+	return out, nil
 }
 
 func fetchADUsersKrb5(ctx context.Context, login *krb5V9Login) ([]adUser, error) {
@@ -375,7 +394,7 @@ func fetchADUsersKrb5(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 		return nil, err
 	}
 	defer cl.Destroy()
-	if err := cl.Login(); err != nil {
+	if err = cl.Login(); err != nil {
 		return nil, fmt.Errorf("ad ldap krb5 login: %w", err)
 	}
 
@@ -440,7 +459,7 @@ func queryADController(ctx context.Context, host string, cl *krbclient.Client) (
 	}
 
 	gssClient := &krb5LDAPClient{cl: cl}
-	if err := conn.GSSAPIBind(gssClient, "ldap/"+host, ""); err != nil {
+	if err = conn.GSSAPIBind(gssClient, "ldap/"+host, ""); err != nil {
 		return nil, fmt.Errorf("ad ldap GSSAPI bind %s: %w", host, err)
 	}
 

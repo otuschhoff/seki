@@ -90,12 +90,14 @@ func NewBridge(cfg Config, store Store, transport Transport, logger *slog.Logger
 }
 
 // Transport returns the underlying Transport (useful for inspecting bound test addresses).
+//
+//nolint:ireturn // Bridge is intentionally parameterized by the Transport interface
 func (b *Bridge) Transport() Transport {
 	return b.transport
 }
 
 // Metrics returns counters for monitoring.
-func (b *Bridge) Metrics() (received, stored, syncsOK, syncsErr uint64) {
+func (b *Bridge) Metrics() (uint64, uint64, uint64, uint64) {
 	return b.bookingsReceived.Load(), b.bookingsStored.Load(), b.syncsCompleted.Load(), b.syncsFailed.Load()
 }
 
@@ -114,7 +116,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	if err := b.transport.Start(runCtx, b.HandleBooking); err != nil {
 		cancel()
-		return err
+		return fmt.Errorf("start TimeAccess transport: %w", err)
 	}
 	b.cancel = cancel
 	b.started = true
@@ -142,7 +144,10 @@ func (b *Bridge) Stop(ctx context.Context) error {
 	b.wg.Wait()
 	stopErr := b.transport.Stop(ctx)
 	b.closeAuditFile()
-	return stopErr
+	if stopErr != nil {
+		return fmt.Errorf("stop TimeAccess transport: %w", stopErr)
+	}
+	return nil
 }
 
 // Run starts the bridge, blocks until ctx is canceled, and shuts down gracefully.
@@ -173,7 +178,7 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 	}
 	if err := b.store.InsertBooking(ctx, parsed); err != nil {
 		b.logger.ErrorContext(ctx, "failed inserting booking into SQL", "terminal", parsed.Terminal, "code", parsed.Code, "err", err)
-		return err
+		return fmt.Errorf("insert booking: %w", err)
 	}
 	b.bookingsStored.Add(1)
 	return nil
@@ -191,25 +196,34 @@ func safePrefix(s string, maxRunes int) string {
 	return s
 }
 
+func (b *Bridge) ensureAuditFileLocked(day string) bool {
+	if b.auditFile != nil && b.auditDay == day {
+		return true
+	}
+	if b.auditFile != nil {
+		if err := b.auditFile.Close(); err != nil {
+			b.logger.Warn("failed closing previous booking audit log", "day", b.auditDay, "err", err)
+		}
+		b.auditFile = nil
+	}
+	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", day))
+	//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational archive access
+	f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+	if err != nil {
+		b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
+		return false
+	}
+	b.auditFile = f
+	b.auditDay = day
+	return true
+}
+
 func (b *Bridge) appendAuditLine(line string) {
 	b.auditMu.Lock()
 	defer b.auditMu.Unlock()
 	day := time.Now().In(b.loc).Format(bookingAuditDateLayout)
-	if b.auditFile == nil || b.auditDay != day {
-		if b.auditFile != nil {
-			if err := b.auditFile.Close(); err != nil {
-				b.logger.Warn("failed closing previous booking audit log", "day", b.auditDay, "err", err)
-			}
-			b.auditFile = nil
-		}
-		fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", day))
-		f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
-		if err != nil {
-			b.logger.Warn("failed opening booking audit log", "path", fname, "err", err)
-			return
-		}
-		b.auditFile = f
-		b.auditDay = day
+	if !b.ensureAuditFileLocked(day) {
+		return
 	}
 	if _, err := b.auditFile.WriteString(line + "\r\n"); err != nil {
 		b.logger.Warn("failed writing booking audit log", "day", day, "err", err)
@@ -258,7 +272,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		return fmt.Errorf("build SEND.REC: %w", err)
 	}
 
-	if _, err := b.transport.ExecuteOrder(ctx, OrderPayload{
+	if _, err = b.transport.ExecuteOrder(ctx, OrderPayload{
 		OrderType: "MasterRecordDownload",
 		FileName:  "SEND.REC",
 		Data:      sendRec,
@@ -272,12 +286,16 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	// Partial badge-queue pushes only send SEND.REC; full syncs also send PARA.rec, time/DST, and ZUTRITT.*.
 	if len(badgeFilter) > 0 {
 		b.syncsCompleted.Add(1)
-		if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
+		if err = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
 			b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 		}
 		return nil
 	}
 
+	return b.syncNetworkFullTail(ctx, employees, terminals)
+}
+
+func (b *Bridge) syncNetworkFullTail(ctx context.Context, employees []Employee, terminals []Terminal) error {
 	if _, err := b.transport.ExecuteOrder(ctx, OrderPayload{
 		OrderType: "TransparentDataDownload",
 		FileName:  "PARA.rec",
@@ -399,7 +417,7 @@ func (b *Bridge) syncDirect(ctx context.Context, dp DirectProvisioner, employees
 
 	b.syncsCompleted.Add(1)
 	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("sekid: full terminal sync complete (%d employees, %d access-rule terminals)", len(employees), termCount)); err != nil {
-		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+		b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 	}
 	return nil
 }

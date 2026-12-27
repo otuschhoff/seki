@@ -92,7 +92,7 @@ type BufferStats struct {
 	PendingCount  int64     `json:"pending_count"`
 	ReplayedTotal uint64    `json:"replayed_total"`
 	LastError     string    `json:"last_error,omitempty"`
-	LastReplayAt  time.Time `json:"last_replay_at,omitempty"`
+	LastReplayAt  time.Time `json:"last_replay_at,omitzero"`
 }
 
 // BufferedStore wraps any Store with a crash-safe local JSONL booking buffer.
@@ -218,53 +218,96 @@ func (s *BufferedStore) Stats() BufferStats {
 // Ping checks the underlying store's health if it implements Pinger.
 func (s *BufferedStore) Ping(ctx context.Context) error {
 	if p, ok := s.inner.(Pinger); ok {
-		return p.Ping(ctx)
+		if err := p.Ping(ctx); err != nil {
+			return fmt.Errorf("ping TimeAccess store: %w", err)
+		}
 	}
 	return nil
 }
 
+// LoadActiveTerminals delegates terminal loading to the underlying [Store].
 func (s *BufferedStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
-	return s.inner.LoadActiveTerminals(ctx)
+	out, err := s.inner.LoadActiveTerminals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load active terminals: %w", err)
+	}
+	return out, nil
 }
 
+// LoadActiveEmployees delegates employee loading to the underlying [Store].
 func (s *BufferedStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
-	return s.inner.LoadActiveEmployees(ctx, filter)
+	out, err := s.inner.LoadActiveEmployees(ctx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("load active employees: %w", err)
+	}
+	return out, nil
 }
 
+// LoadBadgeDirectory returns enriched badge directory rows from the underlying
+// [BadgeDirectoryLoader] when supported, falling back to LoadActiveEmployees.
 func (s *BufferedStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEntry, error) {
 	if loader, ok := s.inner.(BadgeDirectoryLoader); ok {
-		return loader.LoadBadgeDirectory(ctx)
+		out, err := loader.LoadBadgeDirectory(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load badge directory: %w", err)
+		}
+		return out, nil
 	}
 	emps, err := s.inner.LoadActiveEmployees(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load active employees for badge directory: %w", err)
 	}
 	return employeesToBadgeDirectory(emps), nil
 }
 
+// LoadAccessRules delegates access-rule loading to the underlying [Store].
 func (s *BufferedStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
-	return s.inner.LoadAccessRules(ctx)
+	out, err := s.inner.LoadAccessRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load access rules: %w", err)
+	}
+	return out, nil
 }
 
+// LoadAccessGroups delegates access-group loading to the underlying [AccessGroupLoader] when supported.
 func (s *BufferedStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error) {
 	if loader, ok := s.inner.(AccessGroupLoader); ok {
-		return loader.LoadAccessGroups(ctx)
+		out, err := loader.LoadAccessGroups(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load access groups: %w", err)
+		}
+		return out, nil
 	}
 	return nil, nil
 }
 
+// PopBadgeQueue delegates badge-queue draining to the underlying [Store].
 func (s *BufferedStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error) {
-	return s.inner.PopBadgeQueue(ctx)
+	out, err := s.inner.PopBadgeQueue(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pop badge queue: %w", err)
+	}
+	return out, nil
 }
 
+// PollAndClearFlag delegates FLAGS polling to the underlying [Store].
 func (s *BufferedStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
-	return s.inner.PollAndClearFlag(ctx, flnr)
+	ok, err := s.inner.PollAndClearFlag(ctx, flnr)
+	if err != nil {
+		return false, fmt.Errorf("poll flag %d: %w", flnr, err)
+	}
+	return ok, nil
 }
 
+// WriteEvent delegates EREIGNIS logging to the underlying [Store].
 func (s *BufferedStore) WriteEvent(ctx context.Context, level int, msg string) error {
-	return s.inner.WriteEvent(ctx, level, msg)
+	if err := s.inner.WriteEvent(ctx, level, msg); err != nil {
+		return fmt.Errorf("write TimeAccess event: %w", err)
+	}
+	return nil
 }
 
+// Close stops the replay loop, closes the local append file, and closes the underlying [Store].
 func (s *BufferedStore) Close() error {
 	s.StopReplay()
 	s.fileMu.Lock()
@@ -285,13 +328,13 @@ func (s *BufferedStore) InsertBooking(ctx context.Context, b ParsedBooking) erro
 		return nil
 	}
 	if s.pending.Load() == 0 {
-		if err := s.inner.InsertBooking(ctx, b); err == nil {
+		err := s.inner.InsertBooking(ctx, b)
+		if err == nil {
 			return nil
-		} else {
-			s.recordError(err)
-			s.logger.Warn("TimeAccess SQL insert failed; buffering booking locally for catch-up",
-				"terminal", b.Terminal, "code", b.Code, "err", err)
 		}
+		s.recordError(err)
+		s.logger.WarnContext(ctx, "TimeAccess SQL insert failed; buffering booking locally for catch-up",
+			"terminal", b.Terminal, "code", b.Code, "err", err)
 	}
 	if err := s.appendBuffer(b); err != nil {
 		return fmt.Errorf("durable buffer append failed: %w", err)
@@ -303,6 +346,30 @@ func (s *BufferedStore) InsertBooking(ctx context.Context, b ParsedBooking) erro
 type bufferedLine struct {
 	raw       []byte
 	endOffset int64
+	oversized bool
+}
+
+// replayBufferedItem unmarshals and inserts one buffered line. Corrupt or
+// oversized lines are logged and skipped (returning inserted=false, err=nil)
+// so a single bad line never permanently blocks FIFO catch-up.
+func (s *BufferedStore) replayBufferedItem(ctx context.Context, item bufferedLine) (bool, error) {
+	if item.oversized {
+		s.logger.WarnContext(ctx, "skipping oversized corrupted buffered booking line", "limit", bufferScannerMaxBytes)
+		return false, nil
+	}
+	trimmed := strings.TrimSpace(string(item.raw))
+	if trimmed == "" {
+		return false, nil
+	}
+	var b ParsedBooking
+	if err := json.Unmarshal([]byte(trimmed), &b); err != nil {
+		s.logger.WarnContext(ctx, "skipping corrupt buffered booking line", "err", err)
+		return false, nil
+	}
+	if err := s.inner.InsertBooking(ctx, b); err != nil {
+		return false, fmt.Errorf("replay buffered booking: %w", err)
+	}
+	return true, nil
 }
 
 // DrainOnce attempts to replay all currently buffered bookings to SQL Server in FIFO order.
@@ -333,25 +400,19 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 				s.advanceOffsetBatch(lastOffset, processed)
 				return replayed, ctx.Err()
 			}
-			trimmed := strings.TrimSpace(string(item.raw))
-			if trimmed != "" {
-				var b ParsedBooking
-				if jerr := json.Unmarshal([]byte(trimmed), &b); jerr != nil {
-					s.logger.Warn("skipping corrupt buffered booking line", "err", jerr)
-				} else {
-					if ierr := s.inner.InsertBooking(ctx, b); ierr != nil {
-						s.advanceOffsetBatch(lastOffset, processed)
-						s.recordError(ierr)
-						return replayed, ierr
-					}
-					replayed++
-					s.replayed.Add(1)
-				}
+			inserted, ierr := s.replayBufferedItem(ctx, item)
+			if ierr != nil {
+				s.advanceOffsetBatch(lastOffset, processed)
+				s.recordError(ierr)
+				return replayed, ierr
+			}
+			if inserted {
+				replayed++
+				s.replayed.Add(1)
 			}
 			lastOffset = item.endOffset
 			processed++
 		}
-
 		s.advanceOffsetBatch(lastOffset, processed)
 	}
 
@@ -360,12 +421,43 @@ func (s *BufferedStore) DrainOnce(ctx context.Context) (int, error) {
 		s.lastError = ""
 		s.lastReplayAt = time.Now().UTC()
 		s.errMu.Unlock()
-		s.logger.Info("replayed buffered bookings to TimeAccess SQL", "count", replayed, "remaining", s.pending.Load())
+		s.logger.InfoContext(ctx, "replayed buffered bookings to TimeAccess SQL", "count", replayed, "remaining", s.pending.Load())
 	}
 	return replayed, nil
 }
 
-func (s *BufferedStore) readNextBufferedBatch(maxLines int) (batch []bufferedLine, done bool, err error) {
+// readBoundedBufferLine reads one newline-terminated line from r while capping
+// memory at maxBytes so a corrupted/unterminated buffer file can never cause OOM.
+func readBoundedBufferLine(r *bufio.Reader, maxBytes int) ([]byte, int64, bool, bool, error) {
+	var buf []byte
+	var consumed int64
+	oversized := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		consumed += int64(len(frag))
+		if !oversized {
+			if len(buf)+len(frag) > maxBytes {
+				oversized = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if err != nil {
+			wrapped := fmt.Errorf("read buffer line: %w", err)
+			if len(frag) > 0 && frag[len(frag)-1] == '\n' {
+				return buf, consumed, true, oversized, wrapped
+			}
+			return nil, consumed, false, oversized, wrapped
+		}
+		return buf, consumed, true, oversized, nil
+	}
+}
+
+func (s *BufferedStore) readNextBufferedBatch(maxLines int) ([]bufferedLine, bool, error) {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 
@@ -375,13 +467,13 @@ func (s *BufferedStore) readNextBufferedBatch(maxLines int) (batch []bufferedLin
 			s.pending.Store(0)
 			return nil, true, nil
 		}
-		return nil, false, err
+		return nil, false, fmt.Errorf("open booking buffer %q: %w", s.bufferPath, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("stat booking buffer %q: %w", s.bufferPath, err)
 	}
 	if s.offset > info.Size() {
 		s.offset = 0
@@ -395,29 +487,25 @@ func (s *BufferedStore) readNextBufferedBatch(maxLines int) (batch []bufferedLin
 		return nil, true, nil
 	}
 	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("seek booking buffer %q: %w", s.bufferPath, err)
 	}
 
 	r := bufio.NewReaderSize(f, bufferScannerMaxBytes)
 	curOffset := s.offset
-	batch = make([]bufferedLine, 0, maxLines)
+	batch := make([]bufferedLine, 0, maxLines)
 	for len(batch) < maxLines {
-		line, rerr := r.ReadBytes('\n')
-		if len(line) == 0 && errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			if len(batch) > 0 {
-				break
+		line, consumed, complete, oversized, rerr := readBoundedBufferLine(r, bufferScannerMaxBytes)
+		if !complete {
+			if rerr != nil && !errors.Is(rerr, io.EOF) && len(batch) == 0 {
+				return nil, false, rerr
 			}
-			return nil, false, rerr
-		}
-		// If a trailing line lacks '\n', wait until complete.
-		if len(line) == 0 || line[len(line)-1] != '\n' {
 			break
 		}
-		curOffset += int64(len(line))
-		batch = append(batch, bufferedLine{raw: line, endOffset: curOffset})
+		curOffset += consumed
+		batch = append(batch, bufferedLine{raw: line, endOffset: curOffset, oversized: oversized})
+		if rerr != nil {
+			break
+		}
 	}
 	return batch, len(batch) == 0, nil
 }
@@ -481,28 +569,29 @@ func (s *BufferedStore) triggerReplay() {
 func (s *BufferedStore) appendBuffer(b ParsedBooking) error {
 	raw, err := json.Marshal(b)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal buffered booking: %w", err)
 	}
 	raw = append(raw, '\n')
 
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	if s.appendFile == nil {
+		//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational inspection by sekictl
 		f, err := os.OpenFile(s.bufferPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
-			return err
+			return fmt.Errorf("open booking buffer %q: %w", s.bufferPath, err)
 		}
 		s.appendFile = f
 	}
 	if _, err := s.appendFile.Write(raw); err != nil {
 		_ = s.appendFile.Close()
 		s.appendFile = nil
-		return err
+		return fmt.Errorf("write booking buffer: %w", err)
 	}
 	if err := s.appendFile.Sync(); err != nil {
 		_ = s.appendFile.Close()
 		s.appendFile = nil
-		return err
+		return fmt.Errorf("sync booking buffer: %w", err)
 	}
 	s.pending.Add(1)
 	return nil
@@ -526,6 +615,7 @@ func (s *BufferedStore) loadOffset() int64 {
 }
 
 func loadOffsetFromFile(offsetPath string) int64 {
+	//nolint:gosec // G304: offsetPath is derived from the configured local booking buffer path
 	raw, err := os.ReadFile(offsetPath)
 	if err != nil {
 		return 0
@@ -548,6 +638,7 @@ func (s *BufferedStore) countPendingLocked() int64 {
 }
 
 func countPendingFromFile(bufferPath string, offset int64) int64 {
+	//nolint:gosec // G304: bufferPath is the configured local booking buffer path
 	f, err := os.Open(bufferPath)
 	if err != nil {
 		return 0

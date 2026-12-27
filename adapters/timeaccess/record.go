@@ -16,9 +16,12 @@ import (
 type BookingKind string
 
 const (
-	BookingKindTime   BookingKind = "time"   // B1/B2/B0/B3..B6/BA/BB -> BUCHUNGSDATEI
-	BookingKindAccess BookingKind = "access" // A0/a0 -> ZUTRITTSDATEN
-	BookingKindStatus BookingKind = "status" // non-booking status/feedback record (SV1, >3E, >9, b0, etc.)
+	// BookingKindTime classifies time-attendance swipes (B0..B6/BA/BB -> BUCHUNGSDATEI).
+	BookingKindTime BookingKind = "time"
+	// BookingKindAccess classifies door access swipes (A0/a0 -> ZUTRITTSDATEN).
+	BookingKindAccess BookingKind = "access"
+	// BookingKindStatus classifies non-booking status/feedback records (SV1, >3E, >9, b0, etc.).
+	BookingKindStatus BookingKind = "status"
 
 	// allTerminalsIndex is TimeAccess's sentinel ZUTERMINAL value meaning "all access-enabled terminals".
 	allTerminalsIndex     = 32123
@@ -43,8 +46,27 @@ const (
 	WIDENameWidth         = 55                 // 71-char prefix + 55-char name + 49-char trailing balances = 175 chars
 	archivedHourIdx       = 12                 // 0-based index of hour-tens char in 30/31-char bookings_*.dat archive lines
 	archivedMinTimestampL = 16
-	defaultBadgePos       = 26
-	defaultBadgeLen       = 5
+
+	// 1-based fixed-width default booking field positions/lengths.
+	defaultTerminalPos  = 1
+	defaultTerminalLen  = 2
+	defaultOnlineKzPos  = 3
+	defaultBuchkzPos    = 4
+	defaultBuchkzLen    = 2
+	defaultYearPos      = 7
+	defaultYearLen      = 2
+	defaultMonthPos     = 9
+	defaultDayPos       = 11
+	defaultHourPos      = 13
+	defaultMinutePos    = 15
+	defaultErrorBytePos = 17
+	defaultCompanyPos   = 18
+	defaultCompanyLen   = 7
+	defaultBadgePos     = 26
+	defaultBadgeLen     = 5
+	minBookingRecordLen = 4
+	twoDigitFieldLen    = 2
+	centuryOffset       = 2000
 )
 
 // BookingLayout defines 1-based fixed-width field positions matching TimeAccess's
@@ -86,20 +108,20 @@ type BookingLayout struct {
 //   - 26..30: 5-digit badge ID (pos 26, len 5; avoids truncating 5-digit badges >= 10000)
 func DefaultBookingLayout() BookingLayout {
 	return BookingLayout{
-		TerminalPos:    1,
-		TerminalLen:    2,
-		OnlineKzPos:    3,
-		BuchkzPos:      4,
-		BuchkzLen:      2,
-		YearPos:        7,
-		YearLen:        2,
-		MonthPos:       9,
-		DayPos:         11,
-		HourPos:        13,
-		MinutePos:      15,
-		ErrorBytePos:   17,
-		CompanyPos:     18,
-		CompanyLen:     7,
+		TerminalPos:    defaultTerminalPos,
+		TerminalLen:    defaultTerminalLen,
+		OnlineKzPos:    defaultOnlineKzPos,
+		BuchkzPos:      defaultBuchkzPos,
+		BuchkzLen:      defaultBuchkzLen,
+		YearPos:        defaultYearPos,
+		YearLen:        defaultYearLen,
+		MonthPos:       defaultMonthPos,
+		DayPos:         defaultDayPos,
+		HourPos:        defaultHourPos,
+		MinutePos:      defaultMinutePos,
+		ErrorBytePos:   defaultErrorBytePos,
+		CompanyPos:     defaultCompanyPos,
+		CompanyLen:     defaultCompanyLen,
 		BadgePos:       defaultBadgePos,
 		BadgeLen:       defaultBadgeLen,
 		AccessCodes:    []string{"A0", "a0"},
@@ -168,12 +190,12 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 		loc = time.Local
 	}
 	line := strings.TrimRight(raw, "\r\n\x00")
-	if len(line) < 4 {
+	if len(line) < minBookingRecordLen {
 		return ParsedBooking{}, fmt.Errorf("booking record too short (%d bytes): %q", len(line), line)
 	}
 	for _, pfx := range layout.StatusPrefixes {
-		if len(line) >= 2+len(pfx) && line[2:2+len(pfx)] == pfx {
-			return ParsedBooking{Kind: BookingKindStatus, Raw: line, Terminal: line[:2]}, nil
+		if len(line) >= TermProto.AddrLen+len(pfx) && line[TermProto.AddrLen:TermProto.AddrLen+len(pfx)] == pfx {
+			return ParsedBooking{Kind: BookingKindStatus, Raw: line, Terminal: line[:TermProto.AddrLen]}, nil
 		}
 	}
 
@@ -197,16 +219,16 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 			Terminal:    termAddr,
 			GID:         gid,
 			DID:         did,
-			TerminalIdx: gid*256 + did,
+			TerminalIdx: gid*TermProtoGIDStride + did,
 			Code:        code,
 		}, nil
 	}
 
 	yrStr := substr1(line, layout.YearPos, layout.YearLen)
-	moStr := substr1(line, layout.MonthPos, 2)
-	dyStr := substr1(line, layout.DayPos, 2)
-	hrStr := substr1(line, layout.HourPos, 2)
-	mnStr := substr1(line, layout.MinutePos, 2)
+	moStr := substr1(line, layout.MonthPos, twoDigitFieldLen)
+	dyStr := substr1(line, layout.DayPos, twoDigitFieldLen)
+	hrStr := substr1(line, layout.HourPos, twoDigitFieldLen)
+	mnStr := substr1(line, layout.MinutePos, twoDigitFieldLen)
 
 	yr, err1 := strconv.Atoi(yrStr)
 	mo, err2 := strconv.Atoi(moStr)
@@ -216,8 +238,8 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
 		return ParsedBooking{}, fmt.Errorf("invalid timestamp fields (%s-%s-%s %s:%s) in %q", yrStr, moStr, dyStr, hrStr, mnStr, line)
 	}
-	if layout.YearLen == 2 {
-		yr += 2000
+	if layout.YearLen == twoDigitFieldLen {
+		yr += centuryOffset
 	}
 	ts := time.Date(yr, time.Month(mo), dy, hr, mn, 0, 0, loc)
 
@@ -227,7 +249,7 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 		Terminal:    termAddr,
 		GID:         gid,
 		DID:         did,
-		TerminalIdx: gid*256 + did,
+		TerminalIdx: gid*TermProtoGIDStride + did,
 		Code:        code,
 		Timestamp:   ts,
 		CompanyID:   strings.TrimSpace(substr1(line, layout.CompanyPos, layout.CompanyLen)),
@@ -277,12 +299,12 @@ func (t Terminal) IsNetworkMaster() bool {
 }
 
 // TermProtoAddress returns the 2-byte TermProto address (TELINIE + TENR) and numeric GID/DID.
-func (t Terminal) TermProtoAddress() (addr string, gid, did int, ok bool) {
+func (t Terminal) TermProtoAddress() (string, int, int, bool) {
 	if len(t.Line) != 1 || len(t.Number) != 1 {
 		return "", 0, 0, false
 	}
-	addr = t.Line + t.Number
-	gid, did, ok = TermProto.ParseAddress(addr)
+	addr := t.Line + t.Number
+	gid, did, ok := TermProto.ParseAddress(addr)
 	return addr, gid, did, ok
 }
 

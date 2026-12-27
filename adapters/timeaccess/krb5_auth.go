@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	krb5ParamConfigFile         = "krb5-configfile"
-	krb5ParamKeytabFile         = "krb5-keytabfile"
+	krb5ParamConfigFile = "krb5-configfile"
+	krb5ParamKeytabFile = "krb5-keytabfile"
+	//nolint:gosec // G101: DSN parameter name, not a hardcoded credential
 	krb5ParamCredCacheFile      = "krb5-credcachefile"
 	krb5ParamRealm              = "krb5-realm"
 	krb5ParamDNSLookupKDC       = "krb5-dnslookupkdc"
@@ -30,6 +31,7 @@ const (
 	krb5DNSTimeout              = 3 * time.Second
 )
 
+//nolint:gochecknoinits // registers the gokrb5/v9 provider with go-mssqldb integratedauth at import time
 func init() {
 	if err := integratedauth.SetIntegratedAuthenticationProvider("krb5", integratedauth.ProviderFunc(newKrb5V9Auth)); err != nil {
 		panic(fmt.Errorf("register krb5 v9 integratedauth provider: %w", err))
@@ -93,6 +95,7 @@ func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 	return login, nil
 }
 
+//nolint:ireturn // implements go-mssqldb integratedauth.ProviderFunc signature
 func newKrb5V9Auth(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, error) {
 	login, err := parseKrb5V9Login(cfg)
 	if err != nil {
@@ -110,9 +113,9 @@ func (k *krb5V9Auth) InitialBytes() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cl.Login(); err != nil {
+	if err = cl.Login(); err != nil {
 		cl.Destroy()
-		return nil, err
+		return nil, fmt.Errorf("krb5 login: %w", err)
 	}
 
 	k.krbClient = cl
@@ -120,9 +123,13 @@ func (k *krb5V9Auth) InitialBytes() ([]byte, error) {
 	tkn, err := k.spnegoInit.InitSecContext()
 	if err != nil {
 		k.Free()
-		return nil, err
+		return nil, fmt.Errorf("krb5 SPNEGO InitSecContext: %w", err)
 	}
-	return tkn.Marshal()
+	out, err := tkn.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("krb5 SPNEGO marshal: %w", err)
+	}
+	return out, nil
 }
 
 // buildKrb5V9Client constructs a gokrb5/v9 client supporting all credential
@@ -153,7 +160,11 @@ func buildKrb5V9Client(login *krb5V9Login, krbCfg *krbconfig.Config) (*krbclient
 		if err != nil {
 			return nil, fmt.Errorf("krb5: load credential cache %q: %w", login.credCache, err)
 		}
-		return krbclient.NewFromCCache(cc, krbCfg)
+		cl, err := krbclient.NewFromCCache(cc, krbCfg)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: client from ccache: %w", err)
+		}
+		return cl, nil
 	}
 
 	// 3. Explicit username + password.
@@ -161,25 +172,32 @@ func buildKrb5V9Client(login *krb5V9Login, krbCfg *krbconfig.Config) (*krbclient
 		if realm == "" {
 			return nil, errors.New("krb5: realm is required with username/password")
 		}
-		return krbclient.NewWithPassword(login.username, realm, []byte(login.password), krbCfg)
+		cl, err := krbclient.NewWithPassword(login.username, realm, []byte(login.password), krbCfg)
+		if err != nil {
+			return nil, fmt.Errorf("krb5: client with password: %w", err)
+		}
+		return cl, nil
 	}
 
-	// 4. Implicit/ambient credentials via native gokrb5/v9 resolvers, preferring keytab:
-	//    a) Default client keytab (KRB5_CLIENT_KTNAME / default_client_keytab_name)
+	return buildImplicitKrb5V9Client(login.username, realm, krbCfg)
+}
+
+func buildImplicitKrb5V9Client(username, realm string, krbCfg *krbconfig.Config) (*krbclient.Client, error) {
+	// 4a. Default client keytab (KRB5_CLIENT_KTNAME / default_client_keytab_name).
 	if kt, err := keytab.LoadDefaultClient(krbCfg); err == nil && len(kt.Principals()) > 0 {
-		if cl, cerr := clientFromKeytab(kt, login.username, realm, krbCfg); cerr == nil {
+		if cl, cerr := clientFromKeytab(kt, username, realm, krbCfg); cerr == nil {
 			return cl, nil
 		}
 	}
-	//    b) Default keytab when KRB5_KTNAME is explicitly configured in the environment
+	// 4b. Default keytab when KRB5_KTNAME is explicitly configured in the environment.
 	if strings.TrimSpace(os.Getenv("KRB5_KTNAME")) != "" {
 		if kt, err := keytab.LoadDefault(krbCfg); err == nil && len(kt.Principals()) > 0 {
-			if cl, cerr := clientFromKeytab(kt, login.username, realm, krbCfg); cerr == nil {
+			if cl, cerr := clientFromKeytab(kt, username, realm, krbCfg); cerr == nil {
 				return cl, nil
 			}
 		}
 	}
-	//    c) Default credential cache (KRB5CCNAME / default_ccache_name / OS default)
+	// 4c. Default credential cache (KRB5CCNAME / default_ccache_name / OS default).
 	cl, err := krbclient.NewFromDefaultCCache(krbCfg)
 	if err != nil {
 		return nil, fmt.Errorf("krb5: no usable keytab or default credential cache found: %w", err)
@@ -187,38 +205,51 @@ func buildKrb5V9Client(login *krb5V9Login, krbCfg *krbconfig.Config) (*krbclient
 	return cl, nil
 }
 
-func clientFromKeytab(kt *keytab.Keytab, username, realm string, krbCfg *krbconfig.Config) (*krbclient.Client, error) {
-	if username == "" || realm == "" {
-		principals := kt.Principals()
-		if len(principals) == 0 {
-			return nil, errors.New("krb5: keytab contains no principals")
-		}
-		matched := principals[0]
-		if username != "" {
-			for _, p := range principals {
-				if strings.EqualFold(strings.Join(p.Components, "/"), username) {
-					matched = p
-					break
-				}
+func resolveKeytabPrincipal(kt *keytab.Keytab, username, realm string) (string, string, error) {
+	if username != "" && realm != "" {
+		return username, realm, nil
+	}
+	principals := kt.Principals()
+	if len(principals) == 0 {
+		return "", "", errors.New("krb5: keytab contains no principals")
+	}
+	matched := principals[0]
+	if username != "" {
+		for _, p := range principals {
+			if strings.EqualFold(strings.Join(p.Components, "/"), username) {
+				matched = p
+				break
 			}
 		}
-		if username == "" {
-			username = strings.Join(matched.Components, "/")
-		}
-		if realm == "" {
-			realm = matched.Realm
-		}
+	}
+	if username == "" {
+		username = strings.Join(matched.Components, "/")
+	}
+	if realm == "" {
+		realm = matched.Realm
+	}
+	return username, realm, nil
+}
+
+func clientFromKeytab(kt *keytab.Keytab, username, realm string, krbCfg *krbconfig.Config) (*krbclient.Client, error) {
+	username, realm, err := resolveKeytabPrincipal(kt, username, realm)
+	if err != nil {
+		return nil, err
 	}
 	if username == "" || realm == "" {
 		return nil, errors.New("krb5: username and realm are required with keytab")
 	}
-	return krbclient.NewWithKeytab(username, realm, kt, krbCfg)
+	cl, err := krbclient.NewWithKeytab(username, realm, kt, krbCfg)
+	if err != nil {
+		return nil, fmt.Errorf("krb5: client with keytab: %w", err)
+	}
+	return cl, nil
 }
 
 func (k *krb5V9Auth) NextBytes(in []byte) ([]byte, error) {
 	var resp spnego.SPNEGOToken
 	if err := resp.Unmarshal(in); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("krb5 SPNEGO unmarshal: %w", err)
 	}
 	ok, status := resp.Verify()
 	if ok || status.Code == gssapi.StatusContinueNeeded {

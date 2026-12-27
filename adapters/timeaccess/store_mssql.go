@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	// Register the pure-Go SQL Server driver ("sqlserver") with database/sql.
 	_ "github.com/microsoft/go-mssqldb"
 )
 
@@ -104,6 +105,7 @@ func (s *MSSQLStore) Ping(ctx context.Context) error {
 	return nil
 }
 
+// Close closes the underlying SQL Server connection pool.
 func (s *MSSQLStore) Close() error {
 	if s.db == nil {
 		return nil
@@ -111,6 +113,7 @@ func (s *MSSQLStore) Close() error {
 	return s.db.Close()
 }
 
+// LoadActiveTerminals queries active rows from dbo.TERMINALS ordered by TEINDEX.
 func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error) {
 	qCtx, cancel, err := s.queryCtx(ctx)
 	if err != nil {
@@ -143,6 +146,8 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 	return out, rows.Err()
 }
 
+// LoadActiveEmployees queries current dbo.PERSONAL badge records, chunking
+// large badge-queue filters below SQL Server's 2,100-parameter limit.
 func (s *MSSQLStore) LoadActiveEmployees(ctx context.Context, filter []BadgeQueueItem) ([]Employee, error) {
 	if len(filter) <= maxFilterBatch {
 		return s.loadActiveEmployeesBatch(ctx, filter)
@@ -192,6 +197,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 			clauses = append(clauses, fmt.Sprintf("(P1.PEFINR = @%s AND P1.PENR = @%s)", p1, p2))
 			args = append(args, sql.Named(p1, item.CompanyID), sql.Named(p2, item.EmployeeNo))
 		}
+		//nolint:gosec // G202: all filter values are bound via parameterized @fN/@pN sql.Named placeholders
 		q += " AND (" + strings.Join(clauses, " OR ") + ")"
 	} else {
 		q += " AND (COALESCE(P1.PEAKTIV, 0) <> 0 OR COALESCE(P1.PEAUSWEIS, 0) <> 0)"
@@ -230,6 +236,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	return out, nil
 }
 
+// LoadAccessRules queries effective access rules from dbo.ZUTRITT joined with dbo.ZUTRITTSGRUPPEN.
 func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) {
 	qCtx, cancel, err := s.queryCtx(ctx)
 	if err != nil {
@@ -339,6 +346,7 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 	return out, rows.Err()
 }
 
+// PollAndClearFlag atomically clears dbo.FLAGS row flnr if currently TRUE and reports whether it was set.
 func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, error) {
 	qCtx, cancel, err := s.queryCtx(ctx)
 	if err != nil {
@@ -360,6 +368,7 @@ func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, erro
 	return n > 0, nil
 }
 
+// InsertBooking persists a parsed time or access booking into BUCHUNGSDATEI or ZUTRITTSDATEN.
 func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if b.Kind == BookingKindStatus {
 		return nil
@@ -383,14 +392,13 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
 			zdb = 0
 		}
-		_, err := s.db.ExecContext(qCtx, q,
+		if _, err = s.db.ExecContext(qCtx, q,
 			sql.Named("finr", finr),
 			sql.Named("penr", penr),
 			sql.Named("zeit", b.Timestamp),
 			sql.Named("ti", b.TerminalIdx),
 			sql.Named("zdb", zdb),
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("insert ZUTRITTSDATEN: %w", err)
 		}
 		return nil
@@ -508,6 +516,7 @@ func safeFloatToInt(v float64) (int, error) {
 	return int(math.Round(v)), nil
 }
 
+// WriteEvent records an operational event row in dbo.EREIGNIS.
 func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) error {
 	qCtx, cancel, err := s.queryCtx(ctx)
 	if err != nil {
@@ -516,6 +525,8 @@ func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) erro
 	defer cancel()
 
 	const q = `INSERT INTO dbo.EREIGNIS (Ebene, Datum, Benutzer, Nachricht) VALUES (@lvl, GETDATE(), 'Online', @msg)`
-	_, err = s.db.ExecContext(qCtx, q, sql.Named("lvl", level), sql.Named("msg", msg))
-	return err
+	if _, err := s.db.ExecContext(qCtx, q, sql.Named("lvl", level), sql.Named("msg", msg)); err != nil {
+		return fmt.Errorf("insert EREIGNIS: %w", err)
+	}
+	return nil
 }

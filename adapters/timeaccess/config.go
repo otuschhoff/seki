@@ -94,9 +94,9 @@ func DefaultConfig(mode TransportMode) Config {
 		Streams:            []string{"STREAM01"},
 		Timezone:           config.DefaultTimezone,
 		SyncTimes:          []string{"04:00", "07:00", "10:00", "13:00", "16:00", "19:00"},
-		PollFlagsInterval:  config.Duration(10 * time.Second),
-		BadgeQueueInterval: config.Duration(1 * time.Minute),
-		OrderPollTimeout:   config.Duration(60 * time.Second),
+		PollFlagsInterval:  config.Duration(defaultPollFlagsInterval),
+		BadgeQueueInterval: config.Duration(defaultBadgeQueueInterval),
+		OrderPollTimeout:   config.Duration(defaultOrderPollTimeout),
 		SendDateTime:       true,
 		SendDST:            true,
 		WriteAuditLog:      true,
@@ -109,6 +109,12 @@ func DefaultConfig(mode TransportMode) Config {
 	return cfg
 }
 
+const (
+	defaultPollFlagsInterval  = 10 * time.Second
+	defaultBadgeQueueInterval = 1 * time.Minute
+	defaultOrderPollTimeout   = 60 * time.Second
+)
+
 // EnvSQLDSN is an optional environment variable that overrides Config.SQLDSN
 // when loading configuration so database credentials do not need to be stored in JSON files.
 const EnvSQLDSN = "TIMEACCESS_SQL_DSN"
@@ -116,6 +122,7 @@ const EnvSQLDSN = "TIMEACCESS_SQL_DSN"
 // LoadConfig reads, applies defaults to, and validates a JSON or YAML Config file.
 // If TIMEACCESS_SQL_DSN is set in the environment, it overrides sql_dsn from the file.
 func LoadConfig(path string) (Config, error) {
+	//nolint:gosec // G304: path is an operator-supplied TimeAccess configuration file path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read TimeAccess config %q: %w", path, err)
@@ -140,13 +147,13 @@ func (c *Config) ApplyDefaults() {
 		c.Mode = ModeInMemory
 	}
 	if c.PollFlagsInterval == 0 {
-		c.PollFlagsInterval = config.Duration(10 * time.Second)
+		c.PollFlagsInterval = config.Duration(defaultPollFlagsInterval)
 	}
 	if c.BadgeQueueInterval == 0 {
-		c.BadgeQueueInterval = config.Duration(1 * time.Minute)
+		c.BadgeQueueInterval = config.Duration(defaultBadgeQueueInterval)
 	}
 	if c.OrderPollTimeout == 0 {
-		c.OrderPollTimeout = config.Duration(60 * time.Second)
+		c.OrderPollTimeout = config.Duration(defaultOrderPollTimeout)
 	}
 	if c.AuditDir == "" {
 		c.AuditDir = "./data"
@@ -162,8 +169,7 @@ func (c *Config) ApplyDefaults() {
 	}
 }
 
-// Validate checks mode-specific required settings and time formats.
-func (c Config) Validate() error {
+func (c Config) validateMode() error {
 	switch c.Mode {
 	case ModeInMemory:
 		if c.Seki == nil {
@@ -172,6 +178,7 @@ func (c Config) Validate() error {
 		if err := c.Seki.Validate(); err != nil {
 			return fmt.Errorf("invalid embedded seki config: %w", err)
 		}
+		return nil
 	case ModeNetwork:
 		if strings.TrimSpace(c.HelperAddr) == "" {
 			return errors.New("helper_addr is required when mode is \"network\"")
@@ -187,8 +194,16 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(c.StagingDir) == "" {
 			return errors.New("staging_dir is required when mode is \"network\"")
 		}
+		return nil
 	default:
 		return fmt.Errorf("invalid mode %q (want %q or %q)", c.Mode, ModeInMemory, ModeNetwork)
+	}
+}
+
+// Validate checks mode-specific required settings and time formats.
+func (c Config) Validate() error {
+	if err := c.validateMode(); err != nil {
+		return err
 	}
 	if tz := strings.TrimSpace(c.Timezone); tz != "" {
 		if _, err := time.LoadLocation(tz); err != nil {

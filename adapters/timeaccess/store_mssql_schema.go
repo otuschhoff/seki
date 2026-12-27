@@ -16,19 +16,30 @@ type TableCheck struct {
 	Error    string   `json:"error,omitempty"`
 }
 
-var requiredTimeAccessTables = []struct {
+const (
+	sqlPermSelect = "SELECT"
+	sqlPermInsert = "INSERT"
+	sqlPermUpdate = "UPDATE"
+	sqlPermDelete = "DELETE"
+)
+
+type TimeAccessTableSpec struct {
 	table string
 	perms []string
-}{
-	{"dbo.TERMINALS", []string{"SELECT"}},
-	{"dbo.PERSONAL", []string{"SELECT"}},
-	{"dbo.ZUTRITT", []string{"SELECT"}},
-	{"dbo.ZUTRITTSGRUPPEN", []string{"SELECT"}},
-	{"dbo.BUCHUNGSDATEI", []string{"INSERT"}},
-	{"dbo.ZUTRITTSDATEN", []string{"INSERT"}},
-	{"dbo.FLAGS", []string{"SELECT", "UPDATE"}},
-	{"dbo.AUSWEISWARTESCHLANGE", []string{"SELECT", "DELETE"}},
-	{"dbo.EREIGNIS", []string{"INSERT"}},
+}
+
+func requiredTimeAccessTableSpecs() []TimeAccessTableSpec {
+	return []TimeAccessTableSpec{
+		{"dbo.TERMINALS", []string{sqlPermSelect}},
+		{"dbo.PERSONAL", []string{sqlPermSelect}},
+		{"dbo.ZUTRITT", []string{sqlPermSelect}},
+		{"dbo.ZUTRITTSGRUPPEN", []string{sqlPermSelect}},
+		{"dbo.BUCHUNGSDATEI", []string{sqlPermInsert}},
+		{"dbo.ZUTRITTSDATEN", []string{sqlPermInsert}},
+		{"dbo.FLAGS", []string{sqlPermSelect, sqlPermUpdate}},
+		{"dbo.AUSWEISWARTESCHLANGE", []string{sqlPermSelect, sqlPermDelete}},
+		{"dbo.EREIGNIS", []string{sqlPermInsert}},
+	}
 }
 
 // VerifySchema performs a single read-only SQL round-trip verifying that every
@@ -67,9 +78,10 @@ FROM (VALUES
 	}
 	defer func() { _ = rows.Close() }()
 
-	byTable := make(map[string]*TableCheck, len(requiredTimeAccessTables))
-	out := make([]TableCheck, len(requiredTimeAccessTables))
-	for i, spec := range requiredTimeAccessTables {
+	specs := requiredTimeAccessTableSpecs()
+	byTable := make(map[string]*TableCheck, len(specs))
+	out := make([]TableCheck, len(specs))
+	for i, spec := range specs {
 		out[i] = TableCheck{
 			Table:    spec.table,
 			Required: append([]string(nil), spec.perms...),
@@ -105,7 +117,7 @@ FROM (VALUES
 	return out, nil
 }
 
-func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (hasVorname, hasEmail, hasWebUser, hasFirmen, hasAccessGroups bool, err error) {
+func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (bool, bool, bool, bool, bool, error) {
 	s.schemaMu.Lock()
 	defer s.schemaMu.Unlock()
 	if s.schemaProbed {

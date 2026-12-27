@@ -120,11 +120,9 @@ func TestADDirectoryCache_SingleflightAndPanicRecovery(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make([]*adUserIndex, 6)
 	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i] = cache.getIndex(context.Background())
-		}()
+		})
 	}
 	close(gate)
 	wg.Wait()

@@ -2,10 +2,13 @@ package TimeAccess
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -271,5 +274,88 @@ func TestBufferedStore_PartialBatchFailureCheckpointsProgress(t *testing.T) {
 	got := mem.RecordedBookings()
 	if len(got) != 3 || got[0].BadgeID != "00001" || got[1].BadgeID != "00002" || got[2].BadgeID != "00003" {
 		t.Fatalf("expected exact FIFO [00001, 00002, 00003] with no duplicates, got %+v", got)
+	}
+}
+
+// TestBufferedStoreSkipsOversizedCorruptLineAndPreservesPartialEOF verifies that
+// readBoundedBufferLine prevents OOM on corrupt oversized lines (> bufferScannerMaxBytes),
+// skips them cleanly so subsequent valid bookings still replay in FIFO order, and
+// leaves an unterminated trailing partial line untouched until its newline arrives.
+func TestBufferedStoreSkipsOversizedCorruptLineAndPreservesPartialEOF(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bufPath := filepath.Join(dir, "corrupt.spool")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	valid1, err := json.Marshal(ParsedBooking{
+		Kind:      BookingKindTime,
+		Terminal:  "@@",
+		Code:      "B1",
+		BadgeID:   "00113",
+		Timestamp: time.Now().UTC(),
+		Raw:       "valid1",
+	})
+	if err != nil {
+		t.Fatalf("marshal valid1: %v", err)
+	}
+	valid2, err := json.Marshal(ParsedBooking{
+		Kind:      BookingKindTime,
+		Terminal:  "@@",
+		Code:      "B2",
+		BadgeID:   "00402",
+		Timestamp: time.Now().UTC(),
+		Raw:       "valid2",
+	})
+	if err != nil {
+		t.Fatalf("marshal valid2: %v", err)
+	}
+
+	// Seed: oversized corrupt line (>64 KiB) + valid1 + unterminated valid2 (no trailing '\n').
+	var seed strings.Builder
+	seed.WriteString(strings.Repeat("X", bufferScannerMaxBytes+2048))
+	seed.WriteByte('\n')
+	seed.Write(valid1)
+	seed.WriteByte('\n')
+	seed.Write(valid2) // intentionally missing '\n'
+	if err := os.WriteFile(bufPath, []byte(seed.String()), 0o600); err != nil {
+		t.Fatalf("write seed buffer: %v", err)
+	}
+
+	mem := NewMemoryStore()
+	bs, err := NewBufferedStore(mem, bufPath, time.Hour, logger)
+	if err != nil {
+		t.Fatalf("NewBufferedStore: %v", err)
+	}
+	defer func() { _ = bs.Close() }()
+
+	n, derr := bs.DrainOnce(t.Context())
+	if derr != nil {
+		t.Fatalf("DrainOnce 1: %v", derr)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 replayed (skipping oversized, waiting on partial EOF), got %d", n)
+	}
+
+	// Finish the trailing line with '\n' and drain again -> valid2 replays and buffer compacts.
+	f, err := os.OpenFile(bufPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	if _, err := f.WriteString("\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("append newline: %v", err)
+	}
+	_ = f.Close()
+
+	n2, derr := bs.DrainOnce(t.Context())
+	if derr != nil {
+		t.Fatalf("DrainOnce 2: %v", derr)
+	}
+	if n2 != 1 {
+		t.Fatalf("expected 1 replayed after completing partial line, got %d", n2)
+	}
+	got := mem.RecordedBookings()
+	if len(got) != 2 || got[0].BadgeID != "00113" || got[1].BadgeID != "00402" {
+		t.Fatalf("unexpected replayed bookings: %+v", got)
 	}
 }

@@ -152,7 +152,11 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *InMemoryTransport, got %T", bridge.Transport())
 	}
-	term, err := sim.NewTerminal("127.0.0.1:0", inmem.Daemon().UDPAddr().String(), logger)
+	udpAddr := inmem.Daemon().UDPAddr()
+	if udpAddr == nil {
+		t.Fatal("inmem UDPAddr returned nil")
+	}
+	term, err := sim.NewTerminal("127.0.0.1:0", udpAddr.String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)
 	}
@@ -238,7 +242,11 @@ func TestBridgeNetworkEndToEnd(t *testing.T) {
 
 	// Start standalone seki.Daemon pointing its :3005 AppPush at NetworkTransport's listener.
 	sekiDir := t.TempDir()
-	sekiCfg := testSekiConfig(sekiDir, nt.BookingAddr().String(), "127.0.0.1:0")
+	bookingAddr := nt.BookingAddr()
+	if bookingAddr == nil {
+		t.Fatal("BookingAddr returned nil")
+	}
+	sekiCfg := testSekiConfig(sekiDir, bookingAddr.String(), "127.0.0.1:0")
 	sekiCfg.StagingDir = stagingDir
 
 	daemon, err := seki.New(sekiCfg, seki.WithLogger(logger))
@@ -251,9 +259,17 @@ func TestBridgeNetworkEndToEnd(t *testing.T) {
 	defer daemon.Stop(context.Background())
 
 	// Wire NetworkTransport's HelperAddr to standalone daemon's bound :3001 port.
-	nt.cfg.HelperAddr = daemon.HelperAddr().String()
+	helperAddr := daemon.HelperAddr()
+	if helperAddr == nil {
+		t.Fatal("HelperAddr returned nil")
+	}
+	nt.cfg.HelperAddr = helperAddr.String()
 
-	term, err := sim.NewTerminal("127.0.0.1:0", daemon.UDPAddr().String(), logger)
+	daemonUDP := daemon.UDPAddr()
+	if daemonUDP == nil {
+		t.Fatal("daemon UDPAddr returned nil")
+	}
+	term, err := sim.NewTerminal("127.0.0.1:0", daemonUDP.String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)
 	}
@@ -384,7 +400,11 @@ func TestNetworkTransportACKAfterPersist(t *testing.T) {
 	}
 	defer nt.Stop(context.Background())
 
-	conn, err := net.DialTimeout("tcp", nt.BookingAddr().String(), time.Second)
+	bAddr := nt.BookingAddr()
+	if bAddr == nil {
+		t.Fatal("BookingAddr returned nil")
+	}
+	conn, err := net.DialTimeout("tcp", bAddr.String(), time.Second)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -398,7 +418,7 @@ func TestNetworkTransportACKAfterPersist(t *testing.T) {
 	if _, err := io.ReadFull(conn, reply); err != nil {
 		t.Fatalf("read handshake reply: %v", err)
 	}
-	if !bytes.Equal(reply, LegacyBridgeACK16) {
+	if !bytes.Equal(reply, []byte(LegacyBridgeACK16)) {
 		t.Fatalf("expected ACK for handshake, got %x", reply)
 	}
 
@@ -409,7 +429,7 @@ func TestNetworkTransportACKAfterPersist(t *testing.T) {
 	if _, err := io.ReadFull(conn, reply); err != nil {
 		t.Fatalf("read booking reply: %v", err)
 	}
-	if !bytes.Equal(reply, LegacyBridgeNAK16) {
+	if !bytes.Equal(reply, []byte(LegacyBridgeNAK16)) {
 		t.Fatalf("expected NAK when persistence fails, got %x", reply)
 	}
 }
