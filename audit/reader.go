@@ -7,14 +7,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
-	defaultReadLimit = 100
-	maxReadLimit     = 5000
-	scanInitBufSize  = 4096
+	defaultReadLimit     = 100
+	maxReadLimit         = 5000
+	scanInitBufSize      = 4096
+	minInboundRecordLen  = 5
+	shortBookingMinLen   = 22
+	bookingBadgeWidth    = 5
+	y0SevenDigitMinLen   = 12 // 7-digit badge + 3-char header + 2-digit group (e.g. "000011300410...")
+	y0SevenDigitBadgeLen = 7
+	y0CompactSeqStart    = 5
+	y0CompactSeqEnd      = 7
+	y0CompactGroupEnd    = 9
 )
 
 // ListFiles lists audit NDJSON files filtered by stream ("config", "terminal", or "" for both).
@@ -75,29 +86,11 @@ func (t *Trail) ReadConfigEntries(fileName string, limit int, terminal, badge, c
 
 // ReadConfigEntriesFromDir reads config audit entries from dir without constructing a Trail writer.
 func ReadConfigEntriesFromDir(dir, fileName string, limit int, terminal, badge, changeType string) ([]ConfigEntry, error) {
-	targets, err := resolveTargetsInDir(dir, StreamConfig, configPrefix, fileName)
-	if err != nil {
-		return nil, err
-	}
-	terminal = strings.ToLower(strings.TrimSpace(terminal))
-	badge = strings.TrimLeft(strings.TrimSpace(badge), "0")
-	changeType = strings.ToLower(strings.TrimSpace(changeType))
-
-	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e ConfigEntry) bool {
-		if terminal != "" &&
-			!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
-			!strings.Contains(strings.ToLower(e.TerminalName), terminal) &&
-			!strings.EqualFold(e.Address, terminal) {
-			return false
-		}
-		if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
-			return false
-		}
-		if changeType != "" && !strings.EqualFold(e.ChangeType, changeType) {
-			return false
-		}
-		return true
-	})
+	return readFilteredEntries(dir, StreamConfig, configPrefix, fileName, limit, terminal, badge, changeType,
+		func(e ConfigEntry) (string, string, string, string, string) {
+			return e.TerminalID, e.TerminalName, e.Address, e.Badge, e.ChangeType
+		},
+	)
 }
 
 // ReadTerminalEntries reads up to limit terminal-originated swipe/event audit entries matching filters.
@@ -107,25 +100,39 @@ func (t *Trail) ReadTerminalEntries(fileName string, limit int, terminal, badge,
 
 // ReadTerminalEntriesFromDir reads terminal audit entries from dir without constructing a Trail writer.
 func ReadTerminalEntriesFromDir(dir, fileName string, limit int, terminal, badge, eventType string) ([]TerminalEntry, error) {
-	targets, err := resolveTargetsInDir(dir, StreamTerminal, terminalPrefix, fileName)
+	return readFilteredEntries(dir, StreamTerminal, terminalPrefix, fileName, limit, terminal, badge, eventType,
+		func(e TerminalEntry) (string, string, string, string, string) {
+			return e.TerminalID, e.TerminalIP, e.Address, e.Badge, e.EventType
+		},
+	)
+}
+
+func readFilteredEntries[T any](
+	dir, stream, prefix, fileName string,
+	limit int,
+	terminal, badge, kindFilter string,
+	extract func(T) (string, string, string, string, string),
+) ([]T, error) {
+	targets, err := resolveTargetsInDir(dir, stream, prefix, fileName)
 	if err != nil {
 		return nil, err
 	}
 	terminal = strings.ToLower(strings.TrimSpace(terminal))
 	badge = strings.TrimLeft(strings.TrimSpace(badge), "0")
-	eventType = strings.ToLower(strings.TrimSpace(eventType))
+	kindFilter = strings.ToLower(strings.TrimSpace(kindFilter))
 
-	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e TerminalEntry) bool {
+	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e T) bool {
+		termID, termSecondary, addr, bdg, kind := extract(e)
 		if terminal != "" &&
-			!strings.Contains(strings.ToLower(e.TerminalID), terminal) &&
-			!strings.Contains(strings.ToLower(e.TerminalIP), terminal) &&
-			!strings.EqualFold(e.Address, terminal) {
+			!strings.Contains(strings.ToLower(termID), terminal) &&
+			!strings.Contains(strings.ToLower(termSecondary), terminal) &&
+			!strings.EqualFold(addr, terminal) {
 			return false
 		}
-		if badge != "" && strings.TrimLeft(e.Badge, "0") != badge {
+		if badge != "" && strings.TrimLeft(bdg, "0") != badge {
 			return false
 		}
-		if eventType != "" && !strings.EqualFold(e.EventType, eventType) {
+		if kindFilter != "" && !strings.EqualFold(kind, kindFilter) {
 			return false
 		}
 		return true
@@ -133,16 +140,16 @@ func ReadTerminalEntriesFromDir(dir, fileName string, limit int, terminal, badge
 }
 
 func readAuditEntries[T any](targets []string, singleFile bool, limit int, match func(T) bool) ([]T, error) {
-	var out []T
+	out := make([]T, 0)
 	for _, path := range targets {
 		f, err := os.Open(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return nil, err
+			return nil, fmt.Errorf("open audit file %q: %w", filepath.Base(path), err)
 		}
-		var fileEntries []T
+		fileEntries := make([]T, 0)
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, scanInitBufSize), scanMaxLineSize)
 		for sc.Scan() {
@@ -177,9 +184,7 @@ func readAuditEntries[T any](targets []string, singleFile bool, limit int, match
 			break
 		}
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out, nil
 }
 
@@ -200,8 +205,8 @@ func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error)
 		return nil, err
 	}
 	targets := make([]string, 0, len(files))
-	for i := len(files) - 1; i >= 0; i-- {
-		targets = append(targets, filepath.Join(dir, files[i].Name))
+	for _, fi := range slices.Backward(files) {
+		targets = append(targets, filepath.Join(dir, fi.Name))
 	}
 	return targets, nil
 }
@@ -218,24 +223,16 @@ func clampLimit(limit int) int {
 
 // ParseOutboundCommand classifies a TermProto outbound command record (prefixed with
 // 2-byte TermProto address + space) into (changeType, badge, details).
-func ParseOutboundCommand(record string) (changeType, badge, details string) {
+// Supports both 7-digit production SEND.REC Y0 records ("Y0<badge:7>004<group:2>...")
+// and compact 5-digit Y0 records ("Y0<badge:5><seq:2><group:2>").
+func ParseOutboundCommand(record string) (string, string, string) {
 	body := strings.TrimSpace(record)
-	if len(record) >= 3 {
-		body = strings.TrimSpace(record[2:])
+	if len(record) >= TermProto.AddrLen+1 {
+		body = strings.TrimSpace(record[TermProto.AddrLen:])
 	}
 	switch {
 	case strings.HasPrefix(body, "Y0"):
-		rest := body[2:]
-		if len(rest) >= 5 {
-			badge = rest[:5]
-			if len(rest) >= 9 {
-				details = fmt.Sprintf("seq=%s group=%s", rest[5:7], rest[7:9])
-			} else if len(rest) > 5 {
-				details = rest[5:]
-			}
-		} else {
-			badge = rest
-		}
+		badge, details := parseY0Payload(body[2:])
 		return "badge_authorize", badge, details
 	case strings.HasPrefix(body, "Y1"):
 		return "badge_revoke", strings.TrimSpace(body[2:]), ""
@@ -243,10 +240,18 @@ func ParseOutboundCommand(record string) (changeType, badge, details string) {
 		return "master_commit", "", ""
 	case strings.HasPrefix(body, ">3p"):
 		return "access_rule", "", body[3:]
+	case strings.HasPrefix(body, ">3lk"):
+		return "reader_label", "", body[4:]
+	case strings.HasPrefix(body, ">3L"):
+		return "reader_list", "", body[3:]
 	case strings.HasPrefix(body, ">3E01"):
 		return "dst_schedule", "", body[5:]
+	case strings.HasPrefix(body, ">8E01"):
+		return "dst_read", "", body[5:]
 	case body == ">9":
 		return "param_commit", "", ""
+	case body == "-00":
+		return "buffer_reset", "", ""
 	case strings.HasPrefix(body, "U1"):
 		return "clock_sync", "", body[2:]
 	case body == "T0":
@@ -262,33 +267,59 @@ func ParseOutboundCommand(record string) (changeType, badge, details string) {
 	}
 }
 
+func parseY0Payload(rest string) (string, string) {
+	// Production 7-digit Y0 layout: <badge:7><flag:2>4<group:2><mask...>
+	// (e.g. "000011300410FFFFFFFF00..." or "000011301400FFFF00...").
+	if len(rest) >= y0SevenDigitMinLen && rest[9] == '4' {
+		return rest[:y0SevenDigitBadgeLen], fmt.Sprintf("flags=%s group=%s", rest[7:10], rest[10:12])
+	}
+	// Compact 5-digit Y0 layout: <badge:5><seq:2><group:2>.
+	if len(rest) >= bookingBadgeWidth {
+		badge := rest[:bookingBadgeWidth]
+		if len(rest) >= y0CompactGroupEnd {
+			return badge, fmt.Sprintf("seq=%s group=%s", rest[y0CompactSeqStart:y0CompactSeqEnd], rest[y0CompactSeqEnd:y0CompactGroupEnd])
+		}
+		if len(rest) > bookingBadgeWidth {
+			return badge, rest[bookingBadgeWidth:]
+		}
+		return badge, ""
+	}
+	return rest, ""
+}
+
 // ParseInboundRecord classifies a TermProto inbound DataEight record into
 // (addr, eventType, code, badge).
-func ParseInboundRecord(record string) (addr, eventType, code, badge string) {
-	if len(record) >= 2 {
-		addr = record[:2]
+func ParseInboundRecord(record string) (string, string, string, string) {
+	var addr string
+	if len(record) >= TermProto.AddrLen {
+		addr = record[:TermProto.AddrLen]
 	}
-	if len(record) < 5 {
+	if len(record) < minInboundRecordLen {
 		return addr, "other", "", ""
 	}
-	code = strings.TrimSpace(record[3:5])
+	code := strings.TrimSpace(record[3:5])
+	var eventType string
 	switch {
 	case code == "A0" || code == "a0":
 		eventType = "access_booking"
 	case strings.HasPrefix(code, "B"):
 		eventType = "time_booking"
-	case strings.HasPrefix(code, "S") || strings.HasPrefix(code, "U"):
+	case code == "b0":
+		eventType = "door_feedback"
+	case strings.HasPrefix(code, "S") || strings.HasPrefix(code, "s") ||
+		strings.HasPrefix(code, "U") || strings.HasPrefix(code, ">"):
 		eventType = "status"
 	default:
 		eventType = "other"
 	}
-	// Extract badge from standard 31+ char TimeAccess layout (cols 27..31, 0-based [26:31])
-	// or 27-char hardware layout ("AN0A01YYMMDDHHMM00200100113", last 5 digits).
-	if eventType == "time_booking" || eventType == "access_booking" {
-		if len(record) >= 31 {
-			badge = strings.TrimSpace(record[26:31])
-		} else if len(record) >= 22 {
-			badge = strings.TrimSpace(record[len(record)-5:])
+	// Extract the trailing 5-digit badge after trimming trailing spaces/CRLF/NUL,
+	// matching 30-byte live DataEight frames, 31-byte space-padded archive lines,
+	// and shorter 22..29-byte hardware layouts without truncating 5-digit badges.
+	var badge string
+	if eventType == "time_booking" || eventType == "access_booking" || eventType == "door_feedback" {
+		trimmed := strings.TrimRight(record, " \r\n\x00")
+		if len(trimmed) >= shortBookingMinLen {
+			badge = strings.TrimSpace(trimmed[len(trimmed)-bookingBadgeWidth:])
 		}
 	}
 	return addr, eventType, code, badge

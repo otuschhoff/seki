@@ -18,9 +18,13 @@ import (
 type State string
 
 const (
-	StatePending       State = "Pending"
-	StateRunning       State = "Running"
-	StateFinishedOK    State = "FinishedOK"
+	// StatePending indicates the order is persisted and waiting in the worker queue.
+	StatePending State = "Pending"
+	// StateRunning indicates the worker is currently transmitting the order to terminals.
+	StateRunning State = "Running"
+	// StateFinishedOK indicates all targeted records were delivered and accepted.
+	StateFinishedOK State = "FinishedOK"
+	// StateFinishedError indicates one or more records failed or were NACKed.
 	StateFinishedError State = "FinishedError"
 
 	maxRetainedOrders = 500

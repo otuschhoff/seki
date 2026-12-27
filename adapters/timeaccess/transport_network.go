@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -191,7 +192,7 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 }
 
 func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	defer func() {
 		if r := recover(); r != nil {
 			t.logger.Error("panic recovered in booking connection handler", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
@@ -381,8 +382,8 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 
 	gidStr, didStr := "*", "*"
 	if p.GID >= 0 && p.DID >= 0 {
-		gidStr = fmt.Sprintf("%d", p.GID)
-		didStr = fmt.Sprintf("%d", p.DID)
+		gidStr = strconv.Itoa(p.GID)
+		didStr = strconv.Itoa(p.DID)
 	}
 
 	lastStatus := ""

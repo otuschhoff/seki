@@ -31,9 +31,17 @@ type DoorConfig struct {
 	Disabled      bool   `json:"disabled,omitempty"`
 }
 
+// formatTermProtoAddrBytes formats (gid, did) into the 2-byte TermProto ASCII address
+// safely clamping out-of-range values into 0..MaxTermProtoID.
+func formatTermProtoAddrBytes(gid, did int) string {
+	g := max(0, min(gid, MaxTermProtoID))
+	d := max(0, min(did, MaxTermProtoID))
+	return string([]byte{byte(TermProtoAddrBase + g), byte(TermProtoAddrBase + d)})
+}
+
 // TermProtoAddress returns the 2-byte TermProto ASCII address for this door.
 func (d DoorConfig) TermProtoAddress() string {
-	return string([]byte{byte(TermProtoAddrBase + d.GID), byte(TermProtoAddrBase + d.DID)})
+	return formatTermProtoAddrBytes(d.GID, d.DID)
 }
 
 // DoorID returns the 4-digit GID/DID identifier (e.g. "0001", "0102").
@@ -78,7 +86,7 @@ func ParseDayMask(spec string) (string, error) {
 	}
 	if len(s) == 7 {
 		isMask := true
-		for i := 0; i < 7; i++ {
+		for i := range 7 {
 			if s[i] != '0' && s[i] != '1' {
 				isMask = false
 				break
@@ -110,7 +118,7 @@ func ParseDayMask(spec string) (string, error) {
 		"sun": 6, "sunday": 6, "so": 6,
 	}
 	bits := []byte("0000000")
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		p := strings.TrimSpace(strings.ToLower(part))
 		if p == "" {
 			continue

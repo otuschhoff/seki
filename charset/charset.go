@@ -112,15 +112,23 @@ func EncodeUTF16BE(s string) []byte {
 	return AppendUTF16BE(make([]byte, 0, len(s)*2), s)
 }
 
+const (
+	utf16MaxBMP   = 0xFFFF
+	utf16SurrLo   = 0xD800
+	utf16SurrHi   = 0xDFFF
+	utf16UnitMask = 0xFFFF
+)
+
 // AppendUTF16BE appends the UTF-16 Big-Endian encoding of s to dst and returns the extended slice.
 func AppendUTF16BE(dst []byte, s string) []byte {
 	for _, r := range s {
-		if r <= 0xFFFF && (r < 0xD800 || r > 0xDFFF) {
-			dst = append(dst, byte(r>>8), byte(r))
+		if r >= 0 && r <= utf16MaxBMP && (r < utf16SurrLo || r > utf16SurrHi) {
+			dst = binary.BigEndian.AppendUint16(dst, uint16(r))
 			continue
 		}
 		r1, r2 := utf16.EncodeRune(r)
-		dst = append(dst, byte(r1>>8), byte(r1), byte(r2>>8), byte(r2))
+		dst = binary.BigEndian.AppendUint16(dst, uint16(r1&utf16UnitMask))
+		dst = binary.BigEndian.AppendUint16(dst, uint16(r2&utf16UnitMask))
 	}
 	return dst
 }
@@ -128,6 +136,9 @@ func AppendUTF16BE(dst []byte, s string) []byte {
 // DecodeUTF16BE decodes UTF-16 Big-Endian bytes (stripping an optional 0xFE 0xFF BOM)
 // into a UTF-8 Go string. A trailing odd byte is ignored.
 func DecodeUTF16BE(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
 	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
 		raw = raw[2:]
 	}
@@ -137,7 +148,7 @@ func DecodeUTF16BE(raw []byte) string {
 	}
 	// Fast path for pure 7-bit ASCII UTF-16BE (common for XML commands and <ACK>).
 	allASCII := true
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if raw[i*2] != 0x00 || raw[i*2+1] >= utf8.RuneSelf {
 			allASCII = false
 			break
@@ -145,7 +156,7 @@ func DecodeUTF16BE(raw []byte) string {
 	}
 	if allASCII {
 		out := make([]byte, n)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			out[i] = raw[i*2+1]
 		}
 		return string(out)
@@ -157,7 +168,7 @@ func DecodeUTF16BE(raw []byte) string {
 	} else {
 		u16 = make([]uint16, n)
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		u16[i] = binary.BigEndian.Uint16(raw[i*2:])
 	}
 	return string(utf16.Decode(u16))
@@ -166,6 +177,9 @@ func DecodeUTF16BE(raw []byte) string {
 // DecodeUTF16LE decodes UTF-16 Little-Endian bytes (stripping an optional 0xFF 0xFE BOM)
 // into a UTF-8 Go string. A trailing odd byte is ignored.
 func DecodeUTF16LE(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
 	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
 		raw = raw[2:]
 	}
@@ -180,7 +194,7 @@ func DecodeUTF16LE(raw []byte) string {
 	} else {
 		u16 = make([]uint16, n)
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
 	}
 	return string(utf16.Decode(u16))
@@ -192,12 +206,13 @@ func EncodeUTF16LEWithBOM(s string) []byte {
 	out := make([]byte, 2, 2+len(s)*2)
 	out[0], out[1] = 0xFF, 0xFE
 	for _, r := range s {
-		if r <= 0xFFFF && (r < 0xD800 || r > 0xDFFF) {
-			out = append(out, byte(r), byte(r>>8))
+		if r >= 0 && r <= utf16MaxBMP && (r < utf16SurrLo || r > utf16SurrHi) {
+			out = binary.LittleEndian.AppendUint16(out, uint16(r))
 			continue
 		}
 		r1, r2 := utf16.EncodeRune(r)
-		out = append(out, byte(r1), byte(r1>>8), byte(r2), byte(r2>>8))
+		out = binary.LittleEndian.AppendUint16(out, uint16(r1&utf16UnitMask))
+		out = binary.LittleEndian.AppendUint16(out, uint16(r2&utf16UnitMask))
 	}
 	return out
 }

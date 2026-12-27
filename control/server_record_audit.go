@@ -187,7 +187,7 @@ func parseAuditEntryQuery(q url.Values) (auditEntryQuery, error) {
 	}, nil
 }
 
-func (s *Server) handleAuditConfigEntries(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveAuditEntries(w http.ResponseWriter, r *http.Request, load func(*audit.Trail, auditEntryQuery) (any, error)) {
 	tr := s.getAuditTrail()
 	if tr == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
@@ -198,29 +198,30 @@ func (s *Server) handleAuditConfigEntries(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	entries, err := tr.ReadConfigEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
+	resp, err := load(tr, aq)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditConfigEntriesResponse{Entries: entries})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAuditConfigEntries(w http.ResponseWriter, r *http.Request) {
+	s.serveAuditEntries(w, r, func(tr *audit.Trail, aq auditEntryQuery) (any, error) {
+		entries, err := tr.ReadConfigEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
+		if err != nil {
+			return nil, fmt.Errorf("read config audit entries: %w", err)
+		}
+		return AuditConfigEntriesResponse{Entries: entries}, nil
+	})
 }
 
 func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Request) {
-	tr := s.getAuditTrail()
-	if tr == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
-		return
-	}
-	aq, err := parseAuditEntryQuery(r.URL.Query())
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	entries, err := tr.ReadTerminalEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, AuditTerminalEntriesResponse{Entries: entries})
+	s.serveAuditEntries(w, r, func(tr *audit.Trail, aq auditEntryQuery) (any, error) {
+		entries, err := tr.ReadTerminalEntries(aq.file, aq.limit, aq.terminal, aq.badge, aq.eventType)
+		if err != nil {
+			return nil, fmt.Errorf("read terminal audit entries: %w", err)
+		}
+		return AuditTerminalEntriesResponse{Entries: entries}, nil
+	})
 }

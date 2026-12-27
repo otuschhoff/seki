@@ -59,7 +59,8 @@ func NewServer(listenAddr string, streams StreamController, ord OrderController,
 
 // Start binds the TCP listener and begins accepting LegacyBridge connections.
 func (s *Server) Start(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.listenAddr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", s.listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen helperxml %q: %w", s.listenAddr, err)
 	}
@@ -142,7 +143,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 }
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	defer func() {
 		if r := recover(); r != nil {
 			s.logger.Error("panic recovered in helperxml handleConn", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))

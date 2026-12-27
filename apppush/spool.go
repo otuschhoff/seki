@@ -104,7 +104,7 @@ func (c *Client) safeDrainSpool(ctx context.Context, tail *spoolTailer, offset i
 	nextOff, outConn, outReader, keepGoing = offset, conn, reader, true
 	defer func() {
 		if r := recover(); r != nil {
-			c.logger.Error("panic recovered in apppush drainSpool", "panic", r, "stack", string(debug.Stack()))
+			c.logger.ErrorContext(ctx, "panic recovered in apppush drainSpool", "panic", r, "stack", string(debug.Stack()))
 			keepGoing = sleepCtx(ctx, panicRestartBackoff)
 		}
 	}()
@@ -116,8 +116,8 @@ func (c *Client) drainSpool(ctx context.Context, tail *spoolTailer, offset int64
 	if tail.f != nil {
 		pathStat, pErr := os.Stat(c.spoolPath)
 		fdStat, fErr := tail.f.Stat()
-		rotated := pErr == nil && fErr == nil && !os.SameFile(pathStat, fdStat)
-		truncated := pErr == nil && pathStat.Size() < offset
+		rotated := pErr == nil && fErr == nil && pathStat != nil && fdStat != nil && !os.SameFile(pathStat, fdStat)
+		truncated := pErr == nil && pathStat != nil && pathStat.Size() < offset
 		if pErr != nil || fErr != nil || rotated || truncated {
 			tail.close()
 			if rotated || truncated {

@@ -41,7 +41,7 @@ func Notify(state string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("sdnotify dial %q: %w", os.Getenv(envNotifySocket), err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	_ = conn.SetWriteDeadline(time.Now().Add(notifyWriteTO))
 	if _, err := conn.Write([]byte(state)); err != nil {

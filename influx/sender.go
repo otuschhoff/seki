@@ -216,7 +216,7 @@ func (s *Sender) Start(ctx context.Context) {
 		defer s.wg.Done()
 		s.loop(runCtx)
 	}()
-	s.logger.Info("influxdb v2 sender started", "interval", s.interval.String())
+	s.logger.InfoContext(ctx, "influxdb v2 sender started", "interval", s.interval.String())
 }
 
 // Stop stops the periodic sender and waits for any in-flight HTTP write to finish.
@@ -261,12 +261,12 @@ func (s *Sender) loop(ctx context.Context) {
 func (s *Sender) safeSend(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.logger.Error("panic recovered in influxdb sender", "panic", r, "stack", string(debug.Stack()))
+			s.logger.ErrorContext(ctx, "panic recovered in influxdb sender", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	if err := s.SendOnce(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
 		s.writesFail.Add(1)
-		s.logger.Warn("influxdb v2 write failed", "err", err)
+		s.logger.WarnContext(ctx, "influxdb v2 write failed", "err", err)
 		return
 	}
 	if ctx.Err() == nil {
@@ -302,7 +302,7 @@ func (s *Sender) SendOnce(ctx context.Context, ts time.Time) error {
 	if err != nil {
 		return fmt.Errorf("post influx write: %w", err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrBodyBytes))

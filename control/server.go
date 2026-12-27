@@ -215,7 +215,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.daemon == nil {
 		return errors.New("control: DaemonProvider is required")
 	}
-	ln, err := listenIPC(s.endpoint)
+	ln, err := listenIPC(ctx, s.endpoint)
 	if err != nil {
 		return err
 	}

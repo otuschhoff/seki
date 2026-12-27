@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -193,15 +194,23 @@ func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 			return err
 		}
 	}
-	_ = h.state.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
-	if _, err := h.state.conn.Write(payload); err != nil {
-		_ = h.state.conn.Close()
+	conn := h.state.conn
+	if conn == nil {
+		return errors.New("syslog connection unavailable")
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
+	if _, err := conn.Write(payload); err != nil {
+		_ = conn.Close()
 		h.state.conn = nil
 		if derr := h.dialLocked(ctx); derr != nil {
 			return err
 		}
-		_ = h.state.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
-		_, err = h.state.conn.Write(payload)
+		conn = h.state.conn
+		if conn == nil {
+			return err
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
+		_, err = conn.Write(payload)
 		return err
 	}
 	return nil

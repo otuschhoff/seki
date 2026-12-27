@@ -35,27 +35,39 @@ const (
 	BlockDataAck       BlockType = 0x0013 // Terminal -> Server ACK for DataEleven/DataTwelve
 
 	// Encrypted variants (0x0F00 | BlockType), recognized for diagnostics.
+	// BlockEncConfigRequest is an encrypted ConfigRequest frame.
 	BlockEncConfigRequest BlockType = 0x0F01
-	BlockEncDataEight     BlockType = 0x0F08
-	BlockEncDataAck       BlockType = 0x0F13
+	// BlockEncDataEight is an encrypted DataEight frame.
+	BlockEncDataEight BlockType = 0x0F08
+	// BlockEncDataAck is an encrypted DataAck frame.
+	BlockEncDataAck BlockType = 0x0F13
 )
 
 const (
 	// AddrLen is the fixed byte length of a 2-character TermProto terminal address (e.g. "@@", "A@", "CA").
 	AddrLen = 2
 	// HeaderLen is the fixed byte length of the common TermProto DataBlock header (Seq + BlockType).
-	HeaderLen           = 4
+	HeaderLen = 4
+	// ConfigRequestVerLen is the byte length of a versioned ConfigRequest frame.
 	ConfigRequestVerLen = 6
-	ConfigDataLen       = 56
-	StatusLen           = 68
-	DataElevenHdr       = 10
-	DataTwelveHdr       = 6
-	DataAckHdr          = 6
-	MaxPacketLen        = 512
+	// ConfigDataLen is the fixed byte length of a ConfigData response frame.
+	ConfigDataLen = 56
+	// StatusLen is the fixed byte length of a payload-less DataEight heartbeat frame.
+	StatusLen = 68
+	// DataElevenHdr is the header length of a DataEleven command frame before payload bytes.
+	DataElevenHdr = 10
+	// DataTwelveHdr is the header length of a short DataTwelve command frame before payload bytes.
+	DataTwelveHdr = 6
+	// DataAckHdr is the minimum byte length of a DataAck frame (Seq + Type + AckStatus).
+	DataAckHdr = 6
+	// MaxPacketLen is the maximum TermProto UDP datagram size in bytes.
+	MaxPacketLen = 512
 
-	// TermProto operating-mode commands ("T0" = Online, "T1" = Offline, "T2" = Autonomous).
-	OnlineModeCommand     = " T0"
-	OfflineModeCommand    = " T1"
+	// OnlineModeCommand switches a terminal into Online operating mode (" T0").
+	OnlineModeCommand = " T0"
+	// OfflineModeCommand switches a terminal into Offline operating mode (" T1").
+	OfflineModeCommand = " T1"
+	// AutonomousModeCommand switches a terminal into Autonomous operating mode (" T2").
 	AutonomousModeCommand = " T2"
 
 	// TermProto clock synchronization and commit commands.
@@ -79,10 +91,11 @@ const (
 	configBPSMaxWireCode = 7
 	configBPSBaseRate    = 300
 
-	// DataAck status codes (bytes 4..5 of BlockDataAck 0x0013).
-	// Verified against live terminal packet captures (1,130x 0x0003 ACK, 1x 0x0004 NACK).
-	AckStatusOK      uint16 = 0x0003
-	AckStatusNACK    uint16 = 0x0004
+	// AckStatusOK is the standard hardware acceptance code in BlockDataAck (0x0003).
+	AckStatusOK uint16 = 0x0003
+	// AckStatusNACK is the standard hardware rejection code in BlockDataAck (0x0004).
+	AckStatusNACK uint16 = 0x0004
+	// AckStatusLegacy0 is the legacy zero acceptance code seen in older firmware.
 	AckStatusLegacy0 uint16 = 0x0000
 )
 
@@ -92,11 +105,16 @@ func IsAckOK(status uint16) bool {
 }
 
 var (
-	ErrPacketTooShort  = errors.New("TermProto: packet shorter than 4-byte header")
-	ErrInvalidLength   = errors.New("TermProto: invalid packet length for block type")
+	// ErrPacketTooShort is returned when a UDP datagram is shorter than HeaderLen.
+	ErrPacketTooShort = errors.New("TermProto: packet shorter than 4-byte header")
+	// ErrInvalidLength is returned when a packet's length violates its BlockType framing.
+	ErrInvalidLength = errors.New("TermProto: invalid packet length for block type")
+	// ErrUnsupportedType is returned when an unknown or encrypted BlockType cannot be decoded/encoded.
 	ErrUnsupportedType = errors.New("TermProto: unsupported block type")
+	// ErrPayloadTooLarge is returned when an encoded packet would exceed MaxPacketLen.
 	ErrPayloadTooLarge = errors.New("TermProto: payload exceeds 512-byte UDP block limit")
-	ErrInvalidAddress  = errors.New("TermProto: GID/DID out of range 0..63")
+	// ErrInvalidAddress is returned when GID or DID falls outside TermProto's 0..63 range.
+	ErrInvalidAddress = errors.New("TermProto: GID/DID out of range 0..63")
 )
 
 // FormatAddress encodes numeric GID/DID (0..63) into a 2-byte TermProto ASCII address.
@@ -317,13 +335,16 @@ func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 		}
 		return pkt, nil
 
+	case BlockEncDataEight, BlockEncDataAck:
+		return pkt, fmt.Errorf("%w: encrypted block 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
+
 	default:
 		return pkt, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
 	}
 }
 
 func copyBytesTo(dst, src []byte) []byte {
-	if cap(dst) >= len(src) {
+	if dst != nil && cap(dst) >= len(src) {
 		out := dst[:len(src)]
 		copy(out, src)
 		return out
@@ -454,6 +475,9 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 		binary.BigEndian.PutUint16(buf[4:DataAckHdr], pkt.AckStatus)
 		copy(buf[DataAckHdr:], pkt.DialogAnswer)
 		return buf, nil
+
+	case BlockEncConfigRequest, BlockEncDataEight, BlockEncDataAck:
+		return nil, fmt.Errorf("%w: encrypted block 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
 
 	default:
 		return nil, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))

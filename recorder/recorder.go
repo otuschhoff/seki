@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,21 +369,21 @@ func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]En
 			return nil, err
 		}
 		// Read newest files first until limit is satisfied.
-		for i := len(files) - 1; i >= 0; i-- {
-			targets = append(targets, filepath.Join(dir, files[i].Name))
+		for _, fi := range slices.Backward(files) {
+			targets = append(targets, filepath.Join(dir, fi.Name))
 		}
 	}
 
-	var out []Entry
+	out := make([]Entry, 0)
 	for _, path := range targets {
 		f, err := os.Open(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return nil, err
+			return nil, fmt.Errorf("open recording %q: %w", filepath.Base(path), err)
 		}
-		var fileEntries []Entry
+		fileEntries := make([]Entry, 0)
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
 		for sc.Scan() {

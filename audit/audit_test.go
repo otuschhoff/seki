@@ -70,3 +70,57 @@ func TestAuditTrailConfigAndTerminalStreams(t *testing.T) {
 		t.Fatal("expected error for invalid config audit filename")
 	}
 }
+
+func TestParseOutboundAndInboundWireConformity(t *testing.T) {
+	t.Parallel()
+
+	outCases := []struct {
+		rec     string
+		wantTyp string
+		wantBdg string
+		wantDet string
+	}{
+		{"@@ Y0000011300410FFFFFFFF00    1:51     7.0    0:00    0:00000000000", "badge_authorize", "0000113", "flags=004 group=10"},
+		{"CA Y0001234501400FFFF00", "badge_authorize", "0012345", "flags=014 group=00"},
+		{"@@ Y0001130102", "badge_authorize", "00113", "seq=01 group=02"},
+		{"@@ Y10000402", "badge_revoke", "0000402", ""},
+		{"@@ Y9", "master_commit", "", ""},
+		{"@@ >3p1000002359FF0000004F", "access_rule", "", "1000002359FF0000004F"},
+		{"@@ >3lk404000000000000Nebentuer", "reader_label", "", "404000000000000Nebentuer"},
+		{"@@ >3L0100000-00000-", "reader_list", "", "0100000-00000-"},
+		{"@@ >8E01", "dst_read", "", ""},
+		{"@@ >3E01032800", "dst_schedule", "", "032800"},
+		{"@@ -00", "buffer_reset", "", ""},
+		{"@@ >9", "param_commit", "", ""},
+	}
+	for _, tc := range outCases {
+		typ, bdg, det := ParseOutboundCommand(tc.rec)
+		if typ != tc.wantTyp || bdg != tc.wantBdg || det != tc.wantDet {
+			t.Errorf("ParseOutboundCommand(%q) = (%q, %q, %q), want (%q, %q, %q)",
+				tc.rec, typ, bdg, det, tc.wantTyp, tc.wantBdg, tc.wantDet)
+		}
+	}
+
+	inCases := []struct {
+		rec     string
+		wantTyp string
+		wantCod string
+		wantBdg string
+	}{
+		{"CC0B112612210608002001>?600005", "time_booking", "B1", "00005"},
+		{"CC0B112612210815002001>?612345", "time_booking", "B1", "12345"},
+		{"CC0B112612210815002001>?612345 ", "time_booking", "B1", "12345"},
+		{"@D0A012612210559902001>?600294", "access_booking", "A0", "00294"},
+		{"@D0b012612210601002001>?600294", "door_feedback", "b0", "00294"},
+		{"@@0>3E01032800", "status", ">3", ""},
+		{"@@0>9", "status", ">9", ""},
+		{"A* sb3261112005927192.0.2.102", "status", "sb", ""},
+	}
+	for _, tc := range inCases {
+		_, typ, cod, bdg := ParseInboundRecord(tc.rec)
+		if typ != tc.wantTyp || cod != tc.wantCod || bdg != tc.wantBdg {
+			t.Errorf("ParseInboundRecord(%q) = (%q, %q, %q), want (%q, %q, %q)",
+				tc.rec, typ, cod, bdg, tc.wantTyp, tc.wantCod, tc.wantBdg)
+		}
+	}
+}

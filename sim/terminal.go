@@ -199,7 +199,10 @@ func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
 				t.logger.Warn("sim-terminal ACK write failed", "peer", from.String(), "seq", pkt.Seq, "err", werr)
 			}
 		}
-	default:
+	case TermProto.BlockConfigRequest, TermProto.BlockReset, TermProto.BlockDataEight, TermProto.BlockDataAck,
+		TermProto.BlockEncConfigRequest, TermProto.BlockEncDataEight, TermProto.BlockEncDataAck:
 		t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)
+	default:
+		t.logger.Debug("sim-terminal unknown block", "type", pkt.Type)
 	}
 }

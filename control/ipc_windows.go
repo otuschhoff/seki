@@ -20,7 +20,7 @@ func DefaultEndpoint() string {
 	return `\\.\pipe\sekid`
 }
 
-func listenIPC(endpoint string) (net.Listener, error) {
+func listenIPC(_ context.Context, endpoint string) (net.Listener, error) {
 	if strings.TrimSpace(endpoint) == "" {
 		endpoint = DefaultEndpoint()
 	}

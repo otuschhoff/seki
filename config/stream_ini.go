@@ -69,7 +69,12 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			if isSecretKey(key) {
 				continue // never import plaintext passwords/secrets/tokens
 			}
-			sections[curSec][key] = strings.TrimSpace(v)
+			secMap := sections[curSec]
+			if secMap == nil {
+				secMap = make(map[string]string)
+				sections[curSec] = secMap
+			}
+			secMap[key] = strings.TrimSpace(v)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -97,7 +102,7 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		}
 		if bl := kv["Blacklist"]; bl != "" {
 			var list []string
-			for _, tok := range strings.Split(bl, ";") {
+			for tok := range strings.SplitSeq(bl, ";") {
 				if tok = strings.TrimSpace(tok); tok != "" {
 					list = append(list, tok)
 				}

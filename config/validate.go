@@ -182,7 +182,7 @@ func (c Config) validateAccessEntries() error {
 		if len(r.DayMask) != 7 {
 			return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
 		}
-		for j := 0; j < 7; j++ {
+		for j := range 7 {
 			if r.DayMask[j] != '0' && r.DayMask[j] != '1' {
 				return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
 			}

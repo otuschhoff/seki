@@ -126,7 +126,7 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 	if err != nil {
 		return nil, fmt.Errorf("query TERMINALS: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []Terminal
 	for rows.Next() {
@@ -202,7 +202,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	if err != nil {
 		return nil, fmt.Errorf("query PERSONAL: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []Employee
 	for rows.Next() {
@@ -259,7 +259,7 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 	if err != nil {
 		return nil, fmt.Errorf("query ZUTRITT: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []AccessRule
 	for rows.Next() {

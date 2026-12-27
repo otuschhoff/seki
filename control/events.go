@@ -197,6 +197,8 @@ func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 			attrs[key] = v.Duration().String()
 		case slog.KindTime:
 			attrs[key] = v.Time().UTC().Format(time.RFC3339)
+		case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+			attrs[key] = fmt.Sprint(v.Any())
 		default:
 			attrs[key] = fmt.Sprint(v.Any())
 		}

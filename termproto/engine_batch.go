@@ -68,7 +68,7 @@ func (e *Engine) sendOneChecked(ctx context.Context, addr, rec string) (transpor
 	status, _, sendErr := e.SendRecord(ctx, addr, rec)
 	if sendErr != nil {
 		if errors.Is(sendErr, ErrUnknownTerminal) {
-			e.logger.Debug("skipping direct record for unconfigured terminal", "addr", addr)
+			e.logger.DebugContext(ctx, "skipping direct record for unconfigured terminal", "addr", addr)
 			return true, nil
 		}
 		return true, fmt.Errorf("addr %q: %w", addr, sendErr)

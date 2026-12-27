@@ -199,7 +199,7 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 		}
 		return fmt.Errorf("connect to sekid event stream at %q: %w", c.endpoint, err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 
 	if res.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, maxControlResponseBytes))
@@ -296,8 +296,7 @@ func (c *Client) AuditFiles(ctx context.Context, stream string) ([]audit.FileInf
 	return resp.Files, err
 }
 
-// AuditConfigEntries fetches authorization/config change audit entries.
-func (c *Client) AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
+func buildAuditEntriesPath(basePath, fileName string, limit int, terminal, badge, kind string) string {
 	q := url.Values{}
 	if fileName != "" {
 		q.Set("file", fileName)
@@ -311,13 +310,18 @@ func (c *Client) AuditConfigEntries(ctx context.Context, fileName string, limit 
 	if badge != "" {
 		q.Set("badge", badge)
 	}
-	if changeType != "" {
-		q.Set("type", changeType)
+	if kind != "" {
+		q.Set("type", kind)
 	}
-	path := "/v1/audit/config-entries"
 	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
+		return basePath + "?" + enc
 	}
+	return basePath
+}
+
+// AuditConfigEntries fetches authorization/config change audit entries.
+func (c *Client) AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
+	path := buildAuditEntriesPath("/v1/audit/config-entries", fileName, limit, terminal, badge, changeType)
 	var resp AuditConfigEntriesResponse
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
 	return resp.Entries, err
@@ -325,26 +329,7 @@ func (c *Client) AuditConfigEntries(ctx context.Context, fileName string, limit 
 
 // AuditTerminalEntries fetches terminal-originated swipe/timelog audit entries.
 func (c *Client) AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error) {
-	q := url.Values{}
-	if fileName != "" {
-		q.Set("file", fileName)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
-	}
-	if terminal != "" {
-		q.Set("terminal", terminal)
-	}
-	if badge != "" {
-		q.Set("badge", badge)
-	}
-	if eventType != "" {
-		q.Set("type", eventType)
-	}
-	path := "/v1/audit/terminal-entries"
-	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
-	}
+	path := buildAuditEntriesPath("/v1/audit/terminal-entries", fileName, limit, terminal, badge, eventType)
 	var resp AuditTerminalEntriesResponse
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
 	return resp.Entries, err
@@ -370,7 +355,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 	if err != nil {
 		return fmt.Errorf("connect to sekid at %q: %w", c.endpoint, err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxControlResponseBytes))
 	if err != nil {

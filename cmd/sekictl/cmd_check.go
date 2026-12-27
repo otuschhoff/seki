@@ -171,7 +171,7 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer store.Close()
+			defer func() { _ = store.Close() }()
 
 			checks, err := store.VerifySchema(cmd.Context())
 			if err != nil {

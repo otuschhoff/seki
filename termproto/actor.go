@@ -151,7 +151,7 @@ func newTerminalActor(
 		sendCh:      make(chan sendRequest, actorSendQueueCap),
 		autoReplyCh: make(chan string, actorAutoReplyCap),
 		doneCh:      make(chan struct{}),
-		peerPort:    uint16(cfg.Port),
+		peerPort:    clampUint16(cfg.Port),
 	}
 }
 
@@ -203,7 +203,7 @@ func (a *terminalActor) peerAddr() netip.AddrPort {
 	port := a.peerPort
 	a.mu.RUnlock()
 	if port == 0 {
-		port = uint16(a.cfg.Port)
+		port = clampUint16(a.cfg.Port)
 	}
 	return netip.AddrPortFrom(a.peerIP, port)
 }
@@ -278,9 +278,12 @@ func (a *terminalActor) handleInbound(ctx context.Context, d inboundDatagram) {
 	case BlockDataEight:
 		a.handleDataEight(ctx, d.from, d.pkt)
 	case BlockDataAck:
-		a.logger.Debug("ignoring unsolicited DataAck", "seq", d.pkt.Seq, "status", d.pkt.AckStatus)
+		a.logger.DebugContext(ctx, "ignoring unsolicited DataAck", "seq", d.pkt.Seq, "status", d.pkt.AckStatus)
+	case BlockLivePulse, BlockConfigData, BlockReset, BlockDataEightAck,
+		BlockDataEleven, BlockDataTwelve, BlockEncConfigRequest, BlockEncDataEight, BlockEncDataAck:
+		a.logger.DebugContext(ctx, "unhandled inbound block type", "type", d.pkt.Type, "seq", d.pkt.Seq)
 	default:
-		a.logger.Debug("unhandled inbound block type", "type", d.pkt.Type, "seq", d.pkt.Seq)
+		a.logger.DebugContext(ctx, "unknown inbound block type", "type", d.pkt.Type, "seq", d.pkt.Seq)
 	}
 }
 
@@ -299,6 +302,16 @@ func (a *terminalActor) sendReply(dst netip.AddrPort, pkt Packet, label string) 
 	a.configured = true
 	a.mu.Unlock()
 	return true
+}
+
+func clampUint16(v int) uint16 {
+	if v <= 0 {
+		return 0
+	}
+	if v > math.MaxUint16 {
+		return math.MaxUint16
+	}
+	return uint16(v)
 }
 
 func clampUint32(v int) uint32 {
@@ -425,7 +438,7 @@ func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, reco
 		Seq:         seq,
 		Type:        BlockDataEleven,
 		LastRecvSeq: lastRecv,
-		DeviceID:    uint16(a.cfg.DID),
+		DeviceID:    clampUint16(a.cfg.DID),
 		HasPayload:  true,
 		RawPayload:  payload,
 	}

@@ -234,7 +234,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			t.Start(ctx)
-			defer t.Stop()
+			defer func() { _ = t.Stop() }()
 
 			if err := t.SendConfigRequest(1); err != nil {
 				return err

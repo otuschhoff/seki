@@ -377,7 +377,7 @@ func (s *BufferedStore) readNextBufferedBatch(maxLines int) (batch []bufferedLin
 		}
 		return nil, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
@@ -552,7 +552,7 @@ func countPendingFromFile(bufferPath string, offset int64) int64 {
 	if err != nil {
 		return 0
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || offset >= info.Size() {
 		return 0

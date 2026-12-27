@@ -205,6 +205,7 @@ func (t *InMemoryTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (s
 				return string(cur.State), nil
 			case orders.StateFinishedError:
 				return string(cur.State), fmt.Errorf("order %s failed: %s", ord.ID, cur.ErrorMessage)
+			case orders.StatePending, orders.StateRunning:
 			}
 		}
 		select {

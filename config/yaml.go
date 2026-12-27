@@ -230,6 +230,10 @@ func styleYAMLNode(node *yaml.Node, parentKey string) {
 		} else {
 			node.Style = 0
 		}
+	case yaml.AliasNode:
+		if node.Alias != nil {
+			styleYAMLNode(node.Alias, parentKey)
+		}
 	}
 }
 

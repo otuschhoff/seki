@@ -264,7 +264,7 @@ func (t TerminalConfig) IsDSTExtended() bool {
 // TermProtoAddress returns the 2-byte TermProto ASCII terminal address prefix
 // (byte(64+GID), byte(64+DID)), e.g. "@@" for 0/0, "A@" for 1/0, "CA" for 3/1.
 func (t TerminalConfig) TermProtoAddress() string {
-	return string([]byte{byte(TermProtoAddrBase + t.GID), byte(TermProtoAddrBase + t.DID)})
+	return formatTermProtoAddrBytes(t.GID, t.DID)
 }
 
 // TerminalID returns the 4-digit GID/DID identifier (e.g. "0000", "0100", "0301").

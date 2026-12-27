@@ -38,7 +38,7 @@ func DefaultEndpoint() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("seki-%d", os.Getuid()), defaultSocketName)
 }
 
-func listenIPC(endpoint string) (net.Listener, error) {
+func listenIPC(ctx context.Context, endpoint string) (net.Listener, error) {
 	if strings.TrimSpace(endpoint) == "" {
 		endpoint = DefaultEndpoint()
 	}
@@ -55,7 +55,8 @@ func listenIPC(endpoint string) (net.Listener, error) {
 			return nil, fmt.Errorf("remove stale control socket %q: %w", endpoint, err)
 		}
 	}
-	ln, err := net.Listen("unix", endpoint)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "unix", endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("listen unix socket %q: %w", endpoint, err)
 	}

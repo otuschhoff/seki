@@ -226,6 +226,8 @@ func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Att
 			b.WriteString(v.Duration().String())
 		case slog.KindTime:
 			b.WriteString(v.Time().UTC().Format(time.RFC3339))
+		case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+			writeStr(fmt.Sprint(v.Any()))
 		default:
 			writeStr(fmt.Sprint(v.Any()))
 		}

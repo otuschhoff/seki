@@ -165,7 +165,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.receiveLoop(runCtx)
 	}()
 
-	e.logger.Info("TermProto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.cfg.ReadOnly)
+	e.logger.InfoContext(ctx, "TermProto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.cfg.ReadOnly)
 	return nil
 }
 

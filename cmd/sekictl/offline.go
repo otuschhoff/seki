@@ -463,7 +463,7 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 	if err != nil {
 		return control.DBHealthResponse{}, err
 	}
-	defer rawStore.Close()
+	defer func() { _ = rawStore.Close() }()
 
 	bufPath := r.resolveTimeAccessBufferPath(accCfg)
 	st := TimeAccess.ReadBufferStats(bufPath)
