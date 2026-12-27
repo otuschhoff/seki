@@ -24,22 +24,30 @@ import (
 type BlockType uint16
 
 const (
-	BlockLivePulse     BlockType = 0x0000 // Server -> Terminal keepalive (4 bytes)
-	BlockConfigRequest BlockType = 0x0001 // Terminal -> Server config request (4 or 6 bytes)
-	BlockConfigData    BlockType = 0x0002 // Server -> Terminal config response (56 bytes)
-	BlockReset         BlockType = 0x0003 // Server -> Terminal reset (4 bytes)
-	BlockDataEight     BlockType = 0x0008 // Terminal -> Server status (68B) or booking (>68B)
-	BlockDataEightAck  BlockType = 0x0009 // Server -> Terminal ACK for DataEight (4 bytes)
-	BlockDataEleven    BlockType = 0x0011 // Server -> Terminal command/record (10B hdr + data + NUL)
-	BlockDataTwelve    BlockType = 0x0012 // Server -> Terminal short command/record (6B hdr + data + NUL)
-	BlockDataAck       BlockType = 0x0013 // Terminal -> Server ACK for DataEleven/DataTwelve
+	// BlockLivePulse is the 4-byte server-to-terminal keepalive reply.
+	BlockLivePulse BlockType = 0x0000
+	// BlockConfigRequest is the 4- or 6-byte terminal-to-server configuration request.
+	BlockConfigRequest BlockType = 0x0001
+	// BlockConfigData is the 56-byte server-to-terminal configuration response.
+	BlockConfigData BlockType = 0x0002
+	// BlockReset is the 4-byte server-to-terminal reset command.
+	BlockReset BlockType = 0x0003
+	// BlockDataEight is the terminal-to-server heartbeat (68B) or booking/status record (>68B).
+	BlockDataEight BlockType = 0x0008
+	// BlockDataEightAck is the 4-byte server-to-terminal acknowledgement for BlockDataEight.
+	BlockDataEightAck BlockType = 0x0009
+	// BlockDataEleven is the server-to-terminal command/record frame (10B header + payload + NUL).
+	BlockDataEleven BlockType = 0x0011
+	// BlockDataTwelve is the short server-to-terminal command/record frame (6B header + payload + NUL).
+	BlockDataTwelve BlockType = 0x0012
+	// BlockDataAck is the terminal-to-server acknowledgement for BlockDataEleven/BlockDataTwelve.
+	BlockDataAck BlockType = 0x0013
 
-	// Encrypted variants (0x0F00 | BlockType), recognized for diagnostics.
-	// BlockEncConfigRequest is an encrypted ConfigRequest frame.
+	// BlockEncConfigRequest is an encrypted ConfigRequest frame (0x0F00 | BlockConfigRequest).
 	BlockEncConfigRequest BlockType = 0x0F01
-	// BlockEncDataEight is an encrypted DataEight frame.
+	// BlockEncDataEight is an encrypted DataEight frame (0x0F00 | BlockDataEight).
 	BlockEncDataEight BlockType = 0x0F08
-	// BlockEncDataAck is an encrypted DataAck frame.
+	// BlockEncDataAck is an encrypted DataAck frame (0x0F00 | BlockDataAck).
 	BlockEncDataAck BlockType = 0x0F13
 )
 
@@ -70,9 +78,10 @@ const (
 	// AutonomousModeCommand switches a terminal into Autonomous operating mode (" T2").
 	AutonomousModeCommand = " T2"
 
-	// TermProto clock synchronization and commit commands.
-	TimeRequestSuffix   = "U8"  // T->S in DataEight ("<addr>0U8") requesting current host time
-	DateTimeWritePrefix = " U1" // S->T in DataEleven ("<addr> U1YYMMDDHHMMSS")
+	// TimeRequestSuffix is the terminal-to-server DataEight clock-loss suffix ("<addr>0U8").
+	TimeRequestSuffix = "U8"
+	// DateTimeWritePrefix is the server-to-terminal DataEleven clock-write command prefix ("<addr> U1YYMMDDHHMMSS").
+	DateTimeWritePrefix = " U1"
 	// DateTimeWriteLayout is the Go time layout ("YYMMDDHHMMSS") used by U1 clock writes.
 	DateTimeWriteLayout = "060102150405"
 	// ProgramNumberReadCmd requests the terminal firmware program number ("<addr>0SV1...").
@@ -85,6 +94,9 @@ const (
 	MasterCommitCmd = " Y9"
 	// BufferResetCmd resets the terminal parameter buffer before TransparentDataDownload.
 	BufferResetCmd = " -00"
+
+	// maxSeqNum is the highest 16-bit TermProto sequence number before wrapping to 1.
+	maxSeqNum uint16 = 0xFFFF
 
 	// ConfigData wire baud-rate encoding bounds: values 0..7 are wire enum codes
 	// (0=38400, 1=19200, 2=9600, 3=4800, 4=2400, 5=1200, 6=600, 7=300 bps).
@@ -125,12 +137,7 @@ func FormatAddress(gid, did int) (string, error) {
 	return string([]byte{byte(config.TermProtoAddrBase + gid), byte(config.TermProtoAddrBase + did)}), nil
 }
 
-// ParseAddress decodes a 2-byte TermProto ASCII address into numeric GID/DID.
-func ParseAddress(addr string) (gid, did int, ok bool) {
-	if len(addr) < 2 {
-		return 0, 0, false
-	}
-	b0, b1 := addr[0], addr[1]
+func parseAddressBytes(b0, b1 byte) (int, int, bool) {
 	if b0 < config.TermProtoAddrBase || b0 > config.TermProtoAddrBase+config.MaxTermProtoID ||
 		b1 < config.TermProtoAddrBase || b1 > config.TermProtoAddrBase+config.MaxTermProtoID {
 		return 0, 0, false
@@ -138,10 +145,20 @@ func ParseAddress(addr string) (gid, did int, ok bool) {
 	return int(b0 - config.TermProtoAddrBase), int(b1 - config.TermProtoAddrBase), true
 }
 
+// ParseAddress decodes a 2-byte TermProto ASCII address (or address prefix) into
+// numeric GID and DID in [0..63].
+func ParseAddress(addr string) (int, int, bool) {
+	if len(addr) < AddrLen {
+		return 0, 0, false
+	}
+	return parseAddressBytes(addr[0], addr[1])
+}
+
 // NextSeq increments a TermProto 16-bit sequence number, wrapping 65535 -> 1
-// (wrapping 65535 -> 1 per the TermProto DataBlock wire specification).
+// per the TermProto DataBlock wire specification (sequence 0 is reserved for
+// ConfigRequest/ConfigData).
 func NextSeq(seq uint16) uint16 {
-	if seq == 0xFFFF {
+	if seq == maxSeqNum {
 		return 1
 	}
 	return seq + 1
@@ -234,15 +251,14 @@ func (p Packet) PayloadString(enc charset.Encoding) string {
 }
 
 // GroupAndDeviceID extracts the TermProto GID and DID from the first two bytes of
-// RawPayload (bytes - 64), returning ok=false if RawPayload is invalid.
-func (p Packet) GroupAndDeviceID() (gid, did int, ok bool) {
-	if len(p.RawPayload) < 2 {
+// RawPayload (bytes - 64) without allocating, returning ok=false if RawPayload is invalid.
+func (p Packet) GroupAndDeviceID() (int, int, bool) {
+	if len(p.RawPayload) < AddrLen {
 		return 0, 0, false
 	}
-	return ParseAddress(string(p.RawPayload[:2]))
+	return parseAddressBytes(p.RawPayload[0], p.RawPayload[1])
 }
 
-// Decode parses a raw UDP datagram into a Packet.
 // Decode parses a TermProto UDP wire datagram into a Packet, allocating a fresh
 // payload slice when present.
 func Decode(raw []byte) (Packet, error) {

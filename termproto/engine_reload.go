@@ -2,7 +2,6 @@ package TermProto
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
@@ -11,11 +10,20 @@ import (
 	"github.com/otuschhoff/seki/config"
 )
 
+func indexActorAddrs(byAddr map[string]*terminalActor, actor *terminalActor) {
+	for _, subAddr := range actor.addrs {
+		if _, exists := byAddr[subAddr]; !exists {
+			byAddr[subAddr] = actor
+		}
+	}
+}
+
 func (e *Engine) newActorForConfig(tc config.TerminalConfig, loc *time.Location, ackTO, aliveTO time.Duration) (*terminalActor, netip.Addr, error) {
 	ip, err := netip.ParseAddr(tc.IP)
 	if err != nil {
 		return nil, netip.Addr{}, fmt.Errorf("terminal %s invalid IP %q: %w", tc.Name, tc.IP, err)
 	}
+	ip = ip.Unmap()
 	addrSet := map[string]struct{}{tc.TermProtoAddress(): {}}
 	if tc.DeviceRangeEnd > tc.DeviceRangeStart || tc.DeviceRangeStart > 0 {
 		for did := tc.DeviceRangeStart; did <= tc.DeviceRangeEnd; did++ {
@@ -42,6 +50,7 @@ func (e *Engine) newActorForConfig(tc config.TerminalConfig, loc *time.Location,
 		aliveTO,
 		e.cfg.ReadOnly,
 		e.sendUDP,
+		e.releaseRXPayloadBuf,
 		e.onBook,
 		e.logger,
 	)
@@ -69,11 +78,74 @@ func terminalConfigEqual(a, b config.TerminalConfig) bool {
 		a.Disabled == b.Disabled
 }
 
+type reloadPlan struct {
+	byIP    map[netip.Addr]*terminalActor
+	byAddr  map[string]*terminalActor
+	actors  []*terminalActor
+	cancels map[*terminalActor]context.CancelFunc
+	kept    map[*terminalActor]struct{}
+	toStart []*terminalActor
+	added   int
+	updated int
+}
+
+// buildReloadPlanLocked constructs the next actor routing tables against e's
+// current actor set while the caller holds e.actorsMu.
+func (e *Engine) buildReloadPlanLocked(
+	terminals []config.TerminalConfig,
+	loc *time.Location,
+	ackTO, aliveTO time.Duration,
+) (reloadPlan, error) {
+	n := len(terminals)
+	plan := reloadPlan{
+		byIP:    make(map[netip.Addr]*terminalActor, n),
+		byAddr:  make(map[string]*terminalActor, n),
+		actors:  make([]*terminalActor, 0, n),
+		cancels: make(map[*terminalActor]context.CancelFunc, n),
+		kept:    make(map[*terminalActor]struct{}, len(e.actors)),
+	}
+
+	for _, tc := range terminals {
+		if tc.Disabled {
+			continue
+		}
+		ip, err := netip.ParseAddr(tc.IP)
+		if err != nil {
+			return reloadPlan{}, fmt.Errorf("terminal %s invalid IP %q: %w", tc.Name, tc.IP, err)
+		}
+		ip = ip.Unmap()
+		if existing, ok := e.byIP[ip]; ok && terminalConfigEqual(existing.cfg, tc) {
+			plan.kept[existing] = struct{}{}
+			plan.byIP[ip] = existing
+			indexActorAddrs(plan.byAddr, existing)
+			plan.actors = append(plan.actors, existing)
+			if cancelFn, ok := e.actorCancels[existing]; ok {
+				plan.cancels[existing] = cancelFn
+			}
+			continue
+		}
+		if _, hadIP := e.byIP[ip]; hadIP {
+			plan.updated++
+		} else {
+			plan.added++
+		}
+		actor, ipAddr, err := e.newActorForConfig(tc, loc, ackTO, aliveTO)
+		if err != nil {
+			return reloadPlan{}, err
+		}
+		plan.byIP[ipAddr] = actor
+		indexActorAddrs(plan.byAddr, actor)
+		plan.actors = append(plan.actors, actor)
+		plan.toStart = append(plan.toStart, actor)
+	}
+	return plan, nil
+}
+
 // ReloadTerminals hot-reloads the engine's terminal actor set without restarting
 // the UDP socket or interrupting unchanged terminals.
-func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (added, updated, removed int, err error) {
+func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (int, int, int, error) {
 	if e.stopped.Load() {
-		return 0, 0, 0, errors.New("TermProto: engine is stopped")
+		return 0, 0, 0, ErrEngineStopped
 	}
 
 	e.actorsMu.RLock()
@@ -92,65 +164,22 @@ func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (added, upda
 	e.actorsMu.Lock()
 	if e.stopped.Load() {
 		e.actorsMu.Unlock()
-		return 0, 0, 0, errors.New("TermProto: engine is stopped")
+		return 0, 0, 0, ErrEngineStopped
 	}
 
-	newByIP := make(map[netip.Addr]*terminalActor, len(cfgCopy.Terminals))
-	newByAddr := make(map[string]*terminalActor, len(cfgCopy.Terminals))
-	newActors := make([]*terminalActor, 0, len(cfgCopy.Terminals))
-	newCancels := make(map[*terminalActor]context.CancelFunc, len(cfgCopy.Terminals))
-	kept := make(map[*terminalActor]struct{}, len(e.actors))
-	var toStart []*terminalActor
-
-	for _, tc := range cfgCopy.Terminals {
-		if tc.Disabled {
-			continue
-		}
-		ip, parseErr := netip.ParseAddr(tc.IP)
-		if parseErr != nil {
-			e.actorsMu.Unlock()
-			return 0, 0, 0, fmt.Errorf("terminal %s invalid IP %q: %w", tc.Name, tc.IP, parseErr)
-		}
-		if existing, ok := e.byIP[ip]; ok && terminalConfigEqual(existing.cfg, tc) {
-			kept[existing] = struct{}{}
-			newByIP[ip] = existing
-			for _, subAddr := range existing.addrs {
-				if _, exists := newByAddr[subAddr]; !exists {
-					newByAddr[subAddr] = existing
-				}
-			}
-			newActors = append(newActors, existing)
-			if cancelFn, ok := e.actorCancels[existing]; ok {
-				newCancels[existing] = cancelFn
-			}
-			continue
-		}
-		if _, hadIP := e.byIP[ip]; hadIP {
-			updated++
-		} else {
-			added++
-		}
-		actor, ipAddr, buildErr := e.newActorForConfig(tc, loc, ackTO, aliveTO)
-		if buildErr != nil {
-			e.actorsMu.Unlock()
-			return 0, 0, 0, buildErr
-		}
-		newByIP[ipAddr] = actor
-		for _, subAddr := range actor.addrs {
-			if _, exists := newByAddr[subAddr]; !exists {
-				newByAddr[subAddr] = actor
-			}
-		}
-		newActors = append(newActors, actor)
-		toStart = append(toStart, actor)
+	plan, err := e.buildReloadPlanLocked(cfgCopy.Terminals, loc, ackTO, aliveTO)
+	if err != nil {
+		e.actorsMu.Unlock()
+		return 0, 0, 0, err
 	}
 
+	removed := 0
 	var stoppedDone []<-chan struct{}
 	for _, oldActor := range e.actors {
-		if _, isKept := kept[oldActor]; isKept {
+		if _, isKept := plan.kept[oldActor]; isKept {
 			continue
 		}
-		if _, replaced := newByIP[oldActor.peerIP]; !replaced {
+		if _, replaced := plan.byIP[oldActor.peerIP]; !replaced {
 			removed++
 		}
 		if cancelFn, ok := e.actorCancels[oldActor]; ok {
@@ -160,21 +189,18 @@ func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (added, upda
 	}
 
 	e.cfg.Terminals = cfgCopy.Terminals
-	e.byIP = newByIP
-	e.byAddr = newByAddr
-	e.actors = newActors
-	e.actorCancels = newCancels
+	e.byIP = plan.byIP
+	e.byAddr = plan.byAddr
+	e.actors = plan.actors
+	e.actorCancels = plan.cancels
 
-	if e.runCtx != nil {
-		for _, actor := range toStart {
-			a := actor
-			aCtx, aCancel := context.WithCancel(e.runCtx)
-			e.actorCancels[a] = aCancel
-			e.wg.Add(1)
-			go func() {
-				defer e.wg.Done()
-				a.run(aCtx)
-			}()
+	if e.started {
+		for _, actor := range plan.toStart {
+			aCtx, aCancel := context.WithCancel(context.Background())
+			e.actorCancels[actor] = aCancel
+			e.wg.Go(func() {
+				actor.run(aCtx)
+			})
 		}
 	}
 	e.actorsMu.Unlock()
@@ -182,6 +208,7 @@ func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (added, upda
 	for _, ch := range stoppedDone {
 		<-ch
 	}
-	e.logger.Info("reloaded TermProto terminals", "added", added, "updated", updated, "removed", removed, "active", len(newActors))
-	return added, updated, removed, nil
+	e.logger.Info("reloaded TermProto terminals",
+		"added", plan.added, "updated", plan.updated, "removed", removed, "active", len(plan.actors))
+	return plan.added, plan.updated, removed, nil
 }

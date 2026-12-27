@@ -2,6 +2,7 @@ package TermProto
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,9 +23,7 @@ func TestEngineReloadTerminals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := eng.Start(ctx); err != nil {
+	if err := eng.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer func() {
@@ -74,5 +73,15 @@ func TestEngineReloadTerminals(t *testing.T) {
 	}
 	if got := eng.Health()[0].Name; got != "T1" {
 		t.Fatalf("remaining terminal = %q, want T1", got)
+	}
+
+	// Stopping the engine must cause ReloadTerminals to return ErrEngineStopped.
+	shutCtx, shutCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer shutCancel()
+	if err := eng.Stop(shutCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, _, _, err := eng.ReloadTerminals(next2); !errors.Is(err, ErrEngineStopped) {
+		t.Fatalf("ReloadTerminals after Stop = %v, want ErrEngineStopped", err)
 	}
 }

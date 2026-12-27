@@ -40,31 +40,28 @@ func (e *Engine) runPerController(ctx context.Context, addrs []string, fn func(a
 	}
 
 	for ctrlKey, ctrlGroup := range byController {
-		key := ctrlKey
-		group := ctrlGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() {
 				if r := recover(); r != nil {
-					e.logger.Error("panic recovered in TermProto controller worker", "controller", key, "panic", r, "stack", string(debug.Stack()))
-					recordErr(fmt.Errorf("controller %q panic: %v", key, r))
+					e.logger.ErrorContext(ctx, "panic recovered in TermProto controller worker",
+						"controller", ctrlKey, "panic", r, "stack", string(debug.Stack()))
+					recordErr(fmt.Errorf("controller %q panic: %v", ctrlKey, r))
 				}
 			}()
-			for _, addr := range group {
+			for _, addr := range ctrlGroup {
 				if ctx.Err() != nil {
 					recordErr(ctx.Err())
 					return
 				}
 				recordErr(fn(addr))
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return errors.Join(errs...)
 }
 
-func (e *Engine) sendOneChecked(ctx context.Context, addr, rec string) (transportAbort bool, err error) {
+func (e *Engine) sendOneChecked(ctx context.Context, addr, rec string) (bool, error) {
 	status, _, sendErr := e.SendRecord(ctx, addr, rec)
 	if sendErr != nil {
 		if errors.Is(sendErr, ErrUnknownTerminal) {
@@ -145,18 +142,20 @@ func (e *Engine) SyncDST(ctx context.Context, now time.Time) error {
 	loc := e.cfg.Location()
 	return e.runPerController(ctx, e.Addresses(), func(addr string) error {
 		var errs []error
-		if abort, err := e.sendOneChecked(ctx, addr, addr+ProgramNumberReadCmd); err != nil {
+		abort, err := e.sendOneChecked(ctx, addr, addr+ProgramNumberReadCmd)
+		if err != nil {
 			errs = append(errs, err)
-			if abort {
-				return errors.Join(errs...)
-			}
+		}
+		if abort {
+			return errors.Join(errs...)
 		}
 		for _, rec := range BuildDSTFollowupRecords(addr, now, loc, e.IsDSTExtended(addr)) {
-			if abort, err := e.sendOneChecked(ctx, addr, rec); err != nil {
+			abort, err := e.sendOneChecked(ctx, addr, rec)
+			if err != nil {
 				errs = append(errs, err)
-				if abort {
-					return errors.Join(errs...)
-				}
+			}
+			if abort {
+				return errors.Join(errs...)
 			}
 		}
 		return errors.Join(errs...)

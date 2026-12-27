@@ -15,6 +15,9 @@ const (
 
 	dstScanHorizonHours = 400 * 24
 	dstScanStepHours    = 6
+	dstBinaryDivisor    = 2
+	secondsPerMinute    = 60
+	minutesPerHour      = 60
 
 	// dstNoTransitionExtended and dstNoTransitionLegacy are the standard sentinels
 	// ("----------+0000" / "----00") when a timezone has no upcoming DST transition.
@@ -63,7 +66,7 @@ func NextDSTTransition(now time.Time, loc *time.Location) (DSTTransition, bool) 
 	lo := bracketStart
 	hi := bracketEnd
 	for hi.Sub(lo) > time.Minute {
-		mid := lo.Add(hi.Sub(lo) / 2).Truncate(time.Minute).In(loc)
+		mid := lo.Add(hi.Sub(lo) / dstBinaryDivisor).Truncate(time.Minute).In(loc)
 		if !mid.After(lo) {
 			break
 		}
@@ -104,13 +107,13 @@ func FormatDSTRecord(TermProtoAddr string, now time.Time, loc *time.Location, ex
 	}
 	hhmm := tr.PreTransitionWall.Format("1504")
 	sign := '+'
-	absMin := tr.DeltaSeconds / 60
+	absMin := tr.DeltaSeconds / secondsPerMinute
 	if absMin < 0 {
 		sign = '-'
 		absMin = -absMin
 	}
-	offHH := absMin / 60
-	offMM := absMin % 60
+	offHH := absMin / minutesPerHour
+	offMM := absMin % minutesPerHour
 	return fmt.Sprintf("%s >3E01%s00%s%c%02d%02d", TermProtoAddr, mmdd, hhmm, sign, offHH, offMM)
 }
 

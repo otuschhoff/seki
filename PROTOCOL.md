@@ -32,7 +32,7 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 | `BlockType` | Name | Direction | Total Size | Byte Layout |
 |---:|---|---|---:|---|
 | `0x0000` | `LivePulse` | Server → Terminal | `4 B` | `[0..1] Seq` (echoes `Status.Seq`), `[2..3] 0x0000` |
-| `0x0001` | `ConfigRequest` | Terminal → Server | `4 B` or `6 B` | `[0..1] 0x0000`, `[2..3] 0x0001`, optional `[4..5] ConfigVersion` |
+| `0x0001` | `ConfigRequest` | Terminal → Server | `4 B` or `6 B` | `[0..1] 0x0000`, `[2..3] 0x0001`, optional `[4..5] ConfigVersion` (marks a fresh controller session/reboot; server resets `lastRecvSeq = 0` before replying with `ConfigData` so the first post-reboot `Seq = 1` booking is never dropped as a duplicate) |
 | `0x0002` | `ConfigData` | Server → Terminal | `56 B` | `[0..1] 0x0000`, `[2..3] 0x0002`, `[4..7] ServerIPv4`, plus twelve `uint32` fields (`GroupID`, `DeviceRangeStart`, `DeviceRangeEnd`, `BPS`, `Mode`, `InterfaceType`, `Flags`, `PollTimeoutMS`, `Reserve1..4`) |
 | `0x0003` | `Reset` | Server → Terminal | `4 B` | `[0..1] Seq`, `[2..3] 0x0003` |
 | `0x0008` | `Status` / `DataEight` | Terminal → Server | `68 B` or `>68 B` | `[0..1] Seq`, `[2..3] 0x0008`, `[4..67] StatusHeader[64]`. If `len == 68`: heartbeat (server replies `LivePulse`). If `len > 68`: `[68..len-2]` TermProto record (`ISO-8859-1` or `DIN66003`) + `[len-1] 0x00` NUL (server replies `DataEightAck` **only after** durable spooling) |
