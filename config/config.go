@@ -30,6 +30,7 @@ const (
 	ShutdownModeOffline    = "Offline"
 	ShutdownModeAutonomous = "Autonomous"
 
+	ModeBase       = 3 // mandatory base bits (0x03) set in ConfigData wire mode field
 	ModeDataBits7  = 8
 	ModeDataBits8  = 12
 	ModeParityNone = 0
@@ -37,7 +38,7 @@ const (
 	ModeParityEven = 48
 	ModeStopBits1  = 64
 	ModeStopBits2  = 192
-	Mode7E1        = ModeDataBits7 | ModeParityEven | ModeStopBits1 // 120
+	Mode7E1        = ModeBase | ModeDataBits7 | ModeParityEven | ModeStopBits1 // 123 (0x7B)
 
 	TypeRS232         = 0
 	TypeRS485FourWire = 1

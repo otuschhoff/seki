@@ -119,7 +119,8 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 	defer cancel()
 
 	const q = `SELECT TEINDEX, COALESCE(TEBEZ,''), COALESCE(TELINIE,''), COALESCE(TENR,''),
-		COALESCE(TEART,''), TEAKTIV, COALESCE(TEZUTRITT,0), COALESCE(TECOM,'')
+		COALESCE(TEART,''), TEAKTIV, COALESCE(TESTAMM,0), COALESCE(TEZUTRITT,0),
+		COALESCE(TECOM,''), COALESCE(TEGRUPPE,'')
 		FROM dbo.TERMINALS WHERE TEAKTIV <> 0 ORDER BY TEINDEX`
 	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
@@ -130,11 +131,12 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 	var out []Terminal
 	for rows.Next() {
 		var t Terminal
-		var aktiv, zutritt int
-		if err := rows.Scan(&t.Index, &t.Name, &t.Line, &t.Number, &t.Type, &aktiv, &zutritt, &t.Com); err != nil {
+		var aktiv, stamm, zutritt int
+		if err := rows.Scan(&t.Index, &t.Name, &t.Line, &t.Number, &t.Type, &aktiv, &stamm, &zutritt, &t.Com, &t.GroupMembers); err != nil {
 			return nil, fmt.Errorf("scan TERMINALS: %w", err)
 		}
 		t.Active = aktiv != 0
+		t.MasterRecords = stamm != 0
 		t.AccessEnabled = zutritt != 0
 		out = append(out, t)
 	}
@@ -165,12 +167,18 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	defer cancel()
 
 	// Latest valid-from record per employee matching LegacyBridge's active-employee-query.
-	// Column names PEAUSWEIS and PEZUTRITT are verified against live sql01:TimeAccess dbo.PERSONAL.
+	// Joins dbo.ZUTRITTSGRUPPEN so AccessGroup holds ZGBEZGR (2-digit hardware profile code)
+	// rather than internal ZGLNR, and loads PEAKTIV / PETERMINAL / PETARIF for per-controller Y0/Y1 routing.
 	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), CAST(P1.PEAUSWEIS AS bigint)), ''),
 		COALESCE(CONVERT(varchar(16), P1.PEFOLGE), ''),
-		COALESCE(P1.PENAME, ''), COALESCE(CONVERT(varchar(16), P1.PEZUTRITT), ''),
-		COALESCE(CONVERT(varchar(16), P1.PEPIN), '')
+		COALESCE(P1.PENAME, ''),
+		COALESCE(CONVERT(varchar(16), G.ZGBEZGR), CONVERT(varchar(16), P1.PEZUTRITT), ''),
+		COALESCE(CONVERT(varchar(16), P1.PEPIN), ''),
+		COALESCE(P1.PEAKTIV, 0),
+		COALESCE(P1.PETERMINAL, 0),
+		COALESCE(P1.PETARIF, 0)
 		FROM dbo.PERSONAL P1
+		LEFT JOIN dbo.ZUTRITTSGRUPPEN G ON P1.PEZUTRITT = G.ZGLNR
 		WHERE P1.PEGUELTIG_AB = (
 			SELECT MAX(P2.PEGUELTIG_AB) FROM dbo.PERSONAL P2
 			WHERE P2.PEFINR = P1.PEFINR AND P2.PENR = P1.PENR AND P2.PEGUELTIG_AB <= GETDATE()
@@ -185,6 +193,8 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 			args = append(args, sql.Named(p1, item.CompanyID), sql.Named(p2, item.EmployeeNo))
 		}
 		q += " AND (" + strings.Join(clauses, " OR ") + ")"
+	} else {
+		q += " AND (COALESCE(P1.PEAKTIV, 0) <> 0 OR COALESCE(P1.PEAUSWEIS, 0) <> 0)"
 	}
 	q += " ORDER BY P1.PEFINR, P1.PENR"
 
@@ -198,7 +208,8 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	for rows.Next() {
 		var e Employee
 		var penr float64
-		if err := rows.Scan(&e.CompanyID, &penr, &e.BadgeID, &e.SequenceNo, &e.DisplayName, &e.AccessGroup, &e.PIN); err != nil {
+		var aktiv, tarif int
+		if err := rows.Scan(&e.CompanyID, &penr, &e.BadgeID, &e.SequenceNo, &e.DisplayName, &e.AccessGroup, &e.PIN, &aktiv, &e.TerminalGroupID, &tarif); err != nil {
 			return nil, fmt.Errorf("scan PERSONAL: %w", err)
 		}
 		empNo, err := safeFloatToInt(penr)
@@ -206,7 +217,10 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 			return nil, fmt.Errorf("invalid PENR %v: %w", penr, err)
 		}
 		e.EmployeeNo = empNo
-		e.Active = strings.TrimSpace(e.BadgeID) != "" && strings.TrimSpace(e.BadgeID) != "0"
+		e.HasTariff = tarif != 0
+		hasBadge := strings.TrimSpace(e.BadgeID) != "" && strings.TrimSpace(e.BadgeID) != "0"
+		e.Active = aktiv != 0 && hasBadge
+		e.DeletedBadge = aktiv == 0 && hasBadge
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -227,6 +241,8 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 		COALESCE(Z.ZUVON, '00:00'), COALESCE(Z.ZUBIS, '23:59'),
 		CONCAT(COALESCE(Z.ZU1,0), COALESCE(Z.ZU2,0), COALESCE(Z.ZU3,0), COALESCE(Z.ZU4,0),
 		       COALESCE(Z.ZU5,0), COALESCE(Z.ZU6,0), COALESCE(Z.ZU7,0)),
+		CONCAT(COALESCE(Z.ZUS1,0), COALESCE(Z.ZUS2,0), COALESCE(Z.ZUS3,0), COALESCE(Z.ZUS4,0),
+		       COALESCE(Z.ZUS5,0), COALESCE(Z.ZUS6,0), COALESCE(Z.ZUS7,0), COALESCE(Z.ZUS8,0), COALESCE(Z.ZUS9,0)),
 		CONCAT(COALESCE(Z.ZUL01,0), COALESCE(Z.ZUL02,0), COALESCE(Z.ZUL03,0), COALESCE(Z.ZUL04,0),
 		       COALESCE(Z.ZUL05,0), COALESCE(Z.ZUL06,0), COALESCE(Z.ZUL07,0), COALESCE(Z.ZUL08,0),
 		       COALESCE(Z.ZUL09,0), COALESCE(Z.ZUL10,0), COALESCE(Z.ZUL11,0), COALESCE(Z.ZUL12,0),
@@ -248,12 +264,13 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 	var out []AccessRule
 	for rows.Next() {
 		var r AccessRule
-		if err := rows.Scan(&r.RuleID, &r.GroupID, &r.GroupCode, &r.TerminalIdx, &r.FromHHMM, &r.ToHHMM, &r.DayMask, &r.SubReader, &r.ValidFrom); err != nil {
+		if err := rows.Scan(&r.RuleID, &r.GroupID, &r.GroupCode, &r.TerminalIdx, &r.FromHHMM, &r.ToHHMM, &r.DayMask, &r.SpecialMask, &r.SubReader, &r.ValidFrom); err != nil {
 			return nil, fmt.Errorf("scan ZUTRITT: %w", err)
 		}
 		r.GroupCode = strings.TrimSpace(r.GroupCode)
 		r.FromHHMM = strings.TrimSpace(r.FromHHMM)
 		r.ToHHMM = strings.TrimSpace(r.ToHHMM)
+		r.SpecialMask = strings.TrimSpace(r.SpecialMask)
 		r.SubReader = strings.TrimSpace(r.SubReader)
 		r.ValidFrom = strings.TrimSpace(r.ValidFrom)
 		out = append(out, r)
@@ -361,8 +378,9 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if b.Kind == BookingKindAccess {
 		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
 			VALUES (@finr, @penr, @zeit, @ti, @zdb, 0)`
+		// ZDB=1 indicates access granted; lowercase "a0" or non-'0' ErrorByte (e.g. '9' denied) sets ZDB=0.
 		zdb := 1
-		if b.Code == "a0" {
+		if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
 			zdb = 0
 		}
 		_, err := s.db.ExecContext(qCtx, q,

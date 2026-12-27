@@ -458,13 +458,14 @@ func compareZutrittDir(dir string, rules []TimeAccess.AccessRule, terminals []Ti
 }
 
 // extractBookingRecord strips an optional "YYYY-MM-DD HH:MM:SS " spool prefix
-// (used in stream01.booking) while leaving raw bookings_*.dat lines intact.
+// (used in stream01.booking) and reverses LegacyBridge's bookings_*.dat archived
+// hour-tens shift (X/Y/Z, A/B/C -> 0/1/2) while leaving live records unchanged.
 func extractBookingRecord(line string) string {
 	s := strings.TrimRight(line, "\r\n\x00")
 	if len(s) >= spoolPrefixLen && s[4] == '-' && s[7] == '-' && s[10] == ' ' && s[13] == ':' && s[16] == ':' && s[19] == ' ' {
-		return s[spoolPrefixLen:]
+		s = s[spoolPrefixLen:]
 	}
-	return s
+	return TimeAccess.NormalizeArchivedBooking(s)
 }
 
 func replayBookingFiles(paths []string, layout TimeAccess.BookingLayout, loc *time.Location) (bookingReplayReport, error) {
@@ -535,7 +536,7 @@ func isControlDataElevenRecord(rec string) bool {
 		return false
 	}
 	body := strings.TrimSpace(rec[2:])
-	for _, pfx := range []string{"Y9", ">9", "U1", "U7", "T0", "T1", "T2", "T8", ">3"} {
+	for _, pfx := range []string{"-00", "Y9", ">9", ">8E", "U1", "U7", "T0", "T1", "T2", "T8", ">3"} {
 		if strings.HasPrefix(body, pfx) && !strings.HasPrefix(body, ">3p") {
 			return true
 		}

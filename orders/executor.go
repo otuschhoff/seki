@@ -181,11 +181,12 @@ func (m *Manager) runOperatingMode(ctx context.Context, o *Order, mode string) e
 	})
 }
 
-// runDaylightSavingTime executes the legacy protocol's 3-step DST synchronization per terminal
+// runDaylightSavingTime executes DST synchronization per terminal
 // (verified against live UDP packet captures):
 //  1. "<addr> T8" — read terminal program number ("<addr>0SV1...")
-//  2. "<addr> >3E01..." — write 14-char legacy ([660]) or 23-char extended ([666]/[751]) next-DST record
-//  3. "<addr> >9" — commit parameter update
+//  2. "<addr> >8E01" — (legacy 14-char [660] controllers only) read current DST record
+//  3. "<addr> >3E01..." — write 14-char legacy ([660]) or 23-char extended ([666]/[751]) next-DST record
+//  4. "<addr> >9" — commit parameter update
 func (m *Manager) runDaylightSavingTime(ctx context.Context, o *Order) error {
 	addrs, _, err := m.targetAddresses(o)
 	if err != nil {
@@ -195,7 +196,11 @@ func (m *Manager) runDaylightSavingTime(ctx context.Context, o *Order) error {
 	batches := make([]termBatch, 0, len(addrs))
 	for _, addr := range addrs {
 		batches = append(batches, termBatch{addr: addr, dstTime: now})
-		o.RecordsTotal += 3
+		if m.sender.IsDSTExtended(addr) {
+			o.RecordsTotal += 3
+		} else {
+			o.RecordsTotal += 4
+		}
 	}
 	return m.dispatchBatches(ctx, o, batches)
 }
@@ -389,7 +394,13 @@ func (m *Manager) dispatchBatches(ctx context.Context, o *Order, batches []termB
 					if sendLine(batch.addr, batch.addr+TermProto.ProgramNumberReadCmd) {
 						continue
 					}
-					dstRec := TermProto.FormatDSTRecord(batch.addr, batch.dstTime, m.loc, m.sender.IsDSTExtended(batch.addr))
+					extended := m.sender.IsDSTExtended(batch.addr)
+					if !extended {
+						if sendLine(batch.addr, batch.addr+TermProto.DSTReadCmd) {
+							continue
+						}
+					}
+					dstRec := TermProto.FormatDSTRecord(batch.addr, batch.dstTime, m.loc, extended)
 					if sendLine(batch.addr, dstRec) {
 						continue
 					}

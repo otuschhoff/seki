@@ -3,6 +3,17 @@
 All notable changes to `seki` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+- **TermProto `ConfigData` (`0x0002`) wire encoding (`TermProto`, `config`):** Added `TermProto.EncodeConfigBPS` / `DecodeConfigBPS` mapping standard baud rates (`38400..300` → wire enum `0..7`, e.g. `9600 → 2`) and `TermProto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), verified byte-for-byte against captured 56-byte `ConfigData` reconnect frames. Extended `config.ImportStreamINI` to parse `Databits`/`Parity`/`Stopbits`, `SerialInterfaceType`, and `SubterminalSupportEnabled`.
+- **`DataAck` `0x0004` NACK retries & legacy 4-step DST sync (`TermProto`, `orders`):** Retried `DataEleven` frames up to `max_retries` times on `AckStatusNACK` (`0x0004`) while preserving batch continuation to trailing `>9` commits, and added `<addr> >8E01` DST readback step for legacy 14-char `[660]` controllers in `Engine.SyncDST` and `orders.Manager`.
+- **TimeAccess booking parsing & archive replay (`adapters/timeaccess`, `cmd/sekictl`):** Fixed off-by-one `DefaultBookingLayout().BadgePos` (`27` → `26`, len `5`) so 5-digit badges (`>= 10000`) are never truncated on 30-byte live frames; mapped non-`'0'` `ErrorByte` on `A0` access swipes to `ZDB = 0` (denied); classified wildcard adapter status lines (`A* sa`/`A* sb`) and `b0` door-contact feedback as `BookingKindStatus`; and added `TimeAccess.NormalizeArchivedBooking` for `bookings_*.dat` archived hour-tens normalization (`X/Y/Z`, `A/B/C` → `0/1/2`) in `sekictl debug diff-sync --bookings`.
+- **TimeAccess `SEND.REC` (`Y0`/`Y1`) & `ZUTRITT.*` (`>3p`/`>3lk`/`>3L`) wire parity (`adapters/timeaccess`):** Joined `dbo.ZUTRITTSGRUPPEN.ZGBEZGR` (profile code) instead of `ZGLNR`, padded master-record badges to 7 digits, restricted master/access batches to active network master controllers (`TESTAMM`/`TECOM='Netz'`), added `PETERMINAL` group routing (`Y0` vs `Y1`) and per-controller `Y0` templates (`9290`, `9340BN`, `9340`, `WIDE-TERM`), and implemented 134-char hex-encoded `>3p` records (`EncodeWeekdayHolidayHex`, `EncodeSpecialFlagsHex`, `EncodeDoorBitmaskHex`), profile `99` clear sentinel, 16-slot `>3lk` labels (`1..8,A..H`), and `>3L01..04` lists — achieving 100% line-for-line parity on `ZUTRITT.0`, `ZUTRITT.256`, `ZUTRITT.1290`, and `ZUTRITT.1536`.
+
+### Added
+- **Protocol conformity test suites (`TermProto/conformity_test.go`, `adapters/timeaccess/conformity_test.go`):** Added extensive golden/conformity tests for `ConfigData` baud/mode wire encoding, `0x0004` NACK retry & recovery, 4-step vs 3-step DST sync, 30-byte booking parsing (`BadgePos`, `ErrorByte`, `b0`, `A* sa`/`sb`), `bookings_*.dat` archive normalization, `>3p` weekday/flags/door bitmasks, `>3lk`/`>3L` formatting, and `SEND.REC` per-controller templates.
+
 ## [0.5.25] - 2026-12-21
 
 ### Added

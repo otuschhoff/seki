@@ -103,3 +103,43 @@ TemporarilyDisabled=Y
 		t.Fatalf("Blacklist=%v, want 3 entries", cfg.AppPush.Blacklist)
 	}
 }
+
+func TestImportStreamINISerialAndFlags(t *testing.T) {
+	t.Parallel()
+	ini := `[HOST]
+HostIPAddress=192.0.2.10
+UDPPort=30464
+
+[NETWORKADAPTER_0100]
+AdapterIPAddress=192.0.2.102
+BPS=9600
+Databits=7
+Parity=Even
+Stopbits=1
+SerialInterfaceType=1
+SubterminalSupportEnabled=Y
+SubterminalsRange=16
+
+[TERMINAL_0100]
+Name=SiteA-AC-0100
+NetworkAdapter=NETWORKADAPTER_0100
+GID=1
+DID=0
+ProgramNumber=666-00-X-001
+`
+	p := filepath.Join(t.TempDir(), "stream01.ini")
+	if err := os.WriteFile(p, []byte(ini), 0o600); err != nil {
+		t.Fatalf("write ini: %v", err)
+	}
+	cfg, err := ImportStreamINI(p, "EXAMPLE", "STREAM01")
+	if err != nil {
+		t.Fatalf("ImportStreamINI: %v", err)
+	}
+	if len(cfg.Terminals) != 1 {
+		t.Fatalf("len(Terminals)=%d, want 1", len(cfg.Terminals))
+	}
+	term := cfg.Terminals[0]
+	if term.BPS != 9600 || term.Mode != Mode7E1 || term.Type != TypeRS485FourWire || term.Flags != FlagSubtermSupport || term.DeviceRangeEnd != 16 {
+		t.Fatalf("unexpected imported serial/flags config: %+v", term)
+	}
+}

@@ -163,6 +163,12 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 				bps = v
 			}
 		}
+		mode := parseINISerialMode(adapterKV)
+		ifType := parseINIInterfaceType(adapterKV)
+		flags := 0
+		if subEnabled {
+			flags |= FlagSubtermSupport
+		}
 		enc := charset.ISO88591
 		if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
 			enc = charset.DIN66003
@@ -184,6 +190,9 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			Model:            kv["Type"],
 			ProgramNumber:    kv["ProgramNumber"],
 			BPS:              bps,
+			Mode:             mode,
+			Type:             ifType,
+			Flags:            flags,
 			Encoding:         enc,
 			Disabled:         disabled,
 		})
@@ -202,4 +211,63 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		return Config{}, fmt.Errorf("validate imported ini %q: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// parseINISerialMode maps INI Databits/Parity/Stopbits keys into a ConfigData Mode bitmask.
+// Returns 0 (so ApplyDefaults fills Mode7E1) if no serial mode keys are present.
+func parseINISerialMode(adapterKV map[string]string) int {
+	if adapterKV == nil {
+		return 0
+	}
+	dbStr := strings.TrimSpace(adapterKV["Databits"])
+	parStr := strings.ToLower(strings.TrimSpace(adapterKV["Parity"]))
+	sbStr := strings.TrimSpace(adapterKV["Stopbits"])
+	if dbStr == "" && parStr == "" && sbStr == "" {
+		return 0
+	}
+	return ModeBase | parseINIDataBits(dbStr) | parseINIParity(parStr) | parseINIStopBits(sbStr)
+}
+
+func parseINIDataBits(s string) int {
+	if s == "8" {
+		return ModeDataBits8
+	}
+	return ModeDataBits7
+}
+
+func parseINIParity(s string) int {
+	switch s {
+	case "0", "none", "n":
+		return ModeParityNone
+	case "1", "odd", "o":
+		return ModeParityOdd
+	default:
+		return ModeParityEven
+	}
+}
+
+func parseINIStopBits(s string) int {
+	if s == "2" {
+		return ModeStopBits2
+	}
+	return ModeStopBits1
+}
+
+// parseINIInterfaceType maps INI SerialInterfaceType values (RS232/RS485) into ConfigData Type codes.
+func parseINIInterfaceType(adapterKV map[string]string) int {
+	if adapterKV == nil {
+		return 0
+	}
+	raw := strings.ToLower(strings.TrimSpace(adapterKV["SerialInterfaceType"]))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(adapterKV["InterfaceType"]))
+	}
+	switch raw {
+	case "1", "rs485_4", "rs485-4", "rs485 4-wire":
+		return TypeRS485FourWire
+	case "3", "rs485_2", "rs485-2", "rs485 2-wire":
+		return TypeRS485TwoWire
+	default:
+		return TypeRS232
+	}
 }

@@ -28,21 +28,21 @@ func TestParseBooking(t *testing.T) {
 	t.Parallel()
 	layout := DefaultBookingLayout()
 
-	// 1-based positions:
-	// 1-2: "@@" | 3: " " | 4-5: "B1" | 6: " " | 7-16: "2612180830" | 17: "0" | 18-24: "0000001" | 25-26: "00" | 27-31: "00113"
-	timeRec := "@@ B1 2612180830000000010000113"
+	// Exact 30-byte live wire format (1-based positions):
+	// 1-2: "@@" | 3: "0" | 4-5: "B1" | 6: "1" | 7-16: "2612180830" | 17: "0" | 18-24: "02001>?" | 25: "6" | 26-30: "00113"
+	timeRec := "@@0B112612180830002001>?600113"
 	got, err := ParseBooking(timeRec, layout, time.UTC)
 	if err != nil {
 		t.Fatalf("ParseBooking time: %v", err)
 	}
-	if got.Kind != BookingKindTime || got.Code != "B1" || got.BadgeID != "00113" || got.CompanyID != "0000001" || got.GID != 0 || got.DID != 0 {
+	if got.Kind != BookingKindTime || got.Code != "B1" || got.BadgeID != "00113" || got.CompanyID != "02001>?" || got.GID != 0 || got.DID != 0 {
 		t.Fatalf("unexpected time booking: %+v", got)
 	}
 	if got.Timestamp.Year() != 2026 || got.Timestamp.Month() != 12 || got.Timestamp.Day() != 18 || got.Timestamp.Hour() != 8 || got.Timestamp.Minute() != 30 {
 		t.Fatalf("unexpected timestamp: %v", got.Timestamp)
 	}
 
-	accessRec := "A@ A0 2612181903000000010000402"
+	accessRec := "A@0A012612181903002001>?600402"
 	gotAcc, err := ParseBooking(accessRec, layout, time.UTC)
 	if err != nil {
 		t.Fatalf("ParseBooking access: %v", err)
@@ -167,7 +167,7 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	}
 
 	// 1. Live booking from terminal -> in-memory BookingSink -> MemoryStore.
-	swipe := "@@ B1 2612180830000000010000113"
+	swipe := "@@0B112612180830002001>?600113"
 	if _, err := term.SendBooking(swipe); err != nil {
 		t.Fatalf("SendBooking: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	}
 	_, recs, _, _ := term.Snapshot()
 	joined := strings.Join(recs, "\n")
-	for _, want := range []string{"@@ Y0001130101", "@@ Y100402", "@@ Y9", "@@ >9", "@@ >3p01060022001111100"} {
+	for _, want := range []string{"@@ Y0000011300401FFFFFFFF00", "@@ Y10000402", "@@ Y9", "@@ >9", "@@ >3p0106002200F800000000"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected terminal to receive %q, got:\n%s", want, joined)
 		}
@@ -268,7 +268,7 @@ func TestBridgeNetworkEndToEnd(t *testing.T) {
 	}
 
 	// 1. Live booking: terminal -> standalone seki -> UTF-16BE TCP :3005 -> NetworkTransport -> MemoryStore.
-	swipe := "@@ A0 2612181905000000010000113"
+	swipe := "@@0A012612181905002001>?600113"
 	if _, err := term.SendBooking(swipe); err != nil {
 		t.Fatalf("SendBooking: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestBridgeNetworkEndToEnd(t *testing.T) {
 
 	_, recs, _, _ := term.Snapshot()
 	joined := strings.Join(recs, "\n")
-	for _, want := range []string{"@@ Y0001130101", "@@ >9", "@@ >3p01060022001111100"} {
+	for _, want := range []string{"@@ Y0000011300401FFFFFFFF00", "@@ >9", "@@ >3p0106002200F800000000"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected terminal to receive %q over network mode, got:\n%s", want, joined)
 		}

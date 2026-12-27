@@ -134,9 +134,10 @@ func (e *Engine) SyncDateTime(ctx context.Context, now time.Time) error {
 	return e.SendBatches(ctx, byAddr)
 }
 
-// SyncDST sends the 3-step DST schedule (T8 -> >3E01... -> >9) directly to every configured terminal.
-// T8 triggers a status read on the terminal; IsDSTExtended(addr) selects the 14-byte vs 23-byte
-// >3E01 record format from the terminal's observed SV program number (or configured program_number).
+// SyncDST sends the DST schedule directly to every configured terminal.
+// Extended controllers ([666]/[751]) run 3 steps (T8 -> >3E01... -> >9);
+// legacy 14-char controllers ([660]) run 4 steps (T8 -> >8E01 read -> >3E01... -> >9),
+// matching observed TermProto controller wire traffic.
 func (e *Engine) SyncDST(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now()
@@ -150,7 +151,16 @@ func (e *Engine) SyncDST(ctx context.Context, now time.Time) error {
 				return errors.Join(errs...)
 			}
 		}
-		dstRec := FormatDSTRecord(addr, now, loc, e.IsDSTExtended(addr))
+		extended := e.IsDSTExtended(addr)
+		if !extended {
+			if abort, err := e.sendOneChecked(ctx, addr, addr+DSTReadCmd); err != nil {
+				errs = append(errs, err)
+				if abort {
+					return errors.Join(errs...)
+				}
+			}
+		}
+		dstRec := FormatDSTRecord(addr, now, loc, extended)
 		if abort, err := e.sendOneChecked(ctx, addr, dstRec); err != nil {
 			errs = append(errs, err)
 			if abort {

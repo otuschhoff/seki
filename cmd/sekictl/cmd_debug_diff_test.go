@@ -41,7 +41,7 @@ func TestCompareSendRecExactAndDiff(t *testing.T) {
 	}
 
 	// Mutate one badge line in legacy file (encoded as UTF-16LE with BOM to verify auto-decode).
-	mutated := strings.Replace(string(raw), "Y0001130112", "Y0001130199", 1)
+	mutated := strings.Replace(string(raw), "Y0000011300412", "Y0000011300499", 1)
 	utf16Path := filepath.Join(tmp, "SEND_UTF16.REC")
 	if err := os.WriteFile(utf16Path, charset.EncodeUTF16LEWithBOM(mutated), 0o600); err != nil {
 		t.Fatalf("WriteFile utf16: %v", err)
@@ -83,8 +83,9 @@ func TestCompareZutrittDir(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected ZUTRITT.257 report, got %+v", perFile)
 	}
-	if len(rep.LegacyOnly) != 0 || len(rep.SekiOnly) != 0 || rep.Matched != 2 {
-		t.Fatalf("expected exact 2-line match for ZUTRITT.257, got %+v", rep)
+	// 1x >3p + 4x >3L + 1x >9 = 6 lines.
+	if len(rep.LegacyOnly) != 0 || len(rep.SekiOnly) != 0 || rep.Matched != 6 {
+		t.Fatalf("expected exact 6-line match for ZUTRITT.257, got %+v", rep)
 	}
 }
 
@@ -94,8 +95,12 @@ func TestReplayBookingFiles(t *testing.T) {
 	tmp := t.TempDir()
 	bookingFile := filepath.Join(tmp, "stream01.booking")
 	content := strings.Join([]string{
-		"2026-12-21 08:15:00 CA0B10261221081500000001 000113",
-		"A@0A00261221081600000001 000113",
+		"2026-12-21 08:15:00 CA0B112612210815002001>?600113",
+		"A@0A012612210816002001>?600113",
+		"CA0B11261111X749002001>?600647 ",
+		"@D0b01261222B307002001>?600151 ",
+		"A* sb3261112005927192.0.2.102",
+		"A* sa3261112010047192.0.2.102",
 		"@@0SV1261221081766100",
 	}, "\r\n") + "\r\n"
 	if err := os.WriteFile(bookingFile, []byte(content), 0o600); err != nil {
@@ -106,7 +111,7 @@ func TestReplayBookingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replayBookingFiles: %v", err)
 	}
-	if rep.Files != 1 || rep.TotalLines != 3 || rep.TimeCount != 1 || rep.AccessCount != 1 || rep.StatusCount != 1 || len(rep.ErrorLines) != 0 {
+	if rep.Files != 1 || rep.TotalLines != 7 || rep.TimeCount != 2 || rep.AccessCount != 1 || rep.StatusCount != 4 || len(rep.ErrorLines) != 0 {
 		t.Fatalf("unexpected booking replay report: %+v", rep)
 	}
 }

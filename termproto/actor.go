@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"runtime/debug"
 	"strings"
@@ -300,19 +301,29 @@ func (a *terminalActor) sendReply(dst netip.AddrPort, pkt Packet, label string) 
 	return true
 }
 
+func clampUint32(v int) uint32 {
+	if v <= 0 {
+		return 0
+	}
+	if uint64(v) > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(v)
+}
+
 func (a *terminalActor) sendConfigData(dst netip.AddrPort) {
 	pkt := Packet{
 		Seq:  0,
 		Type: BlockConfigData,
 		Config: &ConfigData{
 			ServerIP:         a.serverIP,
-			GroupID:          uint32(a.cfg.GID),
-			DeviceRangeStart: uint32(a.cfg.DeviceRangeStart),
-			DeviceRangeEnd:   uint32(a.cfg.DeviceRangeEnd),
-			BPS:              uint32(a.cfg.BPS),
-			Mode:             uint32(a.cfg.Mode),
-			InterfaceType:    uint32(a.cfg.Type),
-			Flags:            uint32(a.cfg.Flags),
+			GroupID:          clampUint32(a.cfg.GID),
+			DeviceRangeStart: clampUint32(a.cfg.DeviceRangeStart),
+			DeviceRangeEnd:   clampUint32(a.cfg.DeviceRangeEnd),
+			BPS:              EncodeConfigBPS(clampUint32(a.cfg.BPS)),
+			Mode:             EncodeConfigMode(clampUint32(a.cfg.Mode)),
+			InterfaceType:    clampUint32(a.cfg.Type),
+			Flags:            clampUint32(a.cfg.Flags),
 			PollTimeout:      a.pollTO,
 		},
 	}
@@ -427,6 +438,8 @@ func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, reco
 	timer := time.NewTimer(a.ackTimeout)
 	defer timer.Stop()
 
+	var lastAckRes sendResult
+	var sawNACK bool
 	for attempt := 0; attempt <= a.maxRetries; attempt++ {
 		if attempt > 0 {
 			a.retransmits.Add(1)
@@ -442,9 +455,18 @@ func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, reco
 			return sendResult{err: err}
 		}
 		if gotAck {
+			if ackRes.ackStatus == AckStatusNACK {
+				lastAckRes = ackRes
+				sawNACK = true
+				a.logger.Warn("DataEleven NACK (0x0004), retrying", "seq", seq, "attempt", attempt+1)
+				continue
+			}
 			return ackRes
 		}
 		a.logger.Warn("DataEleven ACK timeout, retrying", "seq", seq, "attempt", attempt+1)
+	}
+	if sawNACK {
+		return lastAckRes
 	}
 	return sendResult{err: fmt.Errorf("terminal %s (%s) timed out waiting for DataAck seq=%d", a.cfg.Name, a.cfg.IP, seq)}
 }

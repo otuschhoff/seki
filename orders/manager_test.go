@@ -106,7 +106,8 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 		t.Fatalf("DateTimeWrite got %+v", got)
 	}
 
-	// 2. DaylightSavingTime (fileless) -> 3 records per terminal (T8, >3E01..., >9) = 6 records.
+	// 2. DaylightSavingTime (fileless) -> 4 records for legacy [660] (T8, >8E01, >3E01..., >9)
+	//    + 3 records for extended [666]/[751] (T8, >3E01..., >9) = 7 records total.
 	sender.mu.Lock()
 	sender.sent = nil
 	sender.dstExtended = map[string]bool{"@@": false, "@A": true}
@@ -118,14 +119,14 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 	if len(o2.ID) != 23 || !strings.HasPrefix(o2.ID, "ORDER_") {
 		t.Fatalf("order ID %q must be strictly 23 chars for LegacyBridge compatibility (got len=%d)", o2.ID, len(o2.ID))
 	}
-	if got := waitOrderDone(t, mgr, o2.ID); got.State != StateFinishedOK || got.RecordsSent != 6 {
-		t.Fatalf("DaylightSavingTime got %+v (want 6 records)", got)
+	if got := waitOrderDone(t, mgr, o2.ID); got.State != StateFinishedOK || got.RecordsSent != 7 {
+		t.Fatalf("DaylightSavingTime got %+v (want 7 records)", got)
 	}
 	sender.mu.Lock()
 	dstSent := append([]string(nil), sender.sent...)
 	sender.mu.Unlock()
-	if len(dstSent) != 6 || dstSent[0] != "@@ T8" || !strings.HasPrefix(dstSent[1], "@@ >3E01") || len(dstSent[1]) != 14 || dstSent[2] != "@@ >9" ||
-		dstSent[3] != "@A T8" || !strings.HasPrefix(dstSent[4], "@A >3E01") || len(dstSent[4]) != 23 || dstSent[5] != "@A >9" {
+	if len(dstSent) != 7 || dstSent[0] != "@@ T8" || dstSent[1] != "@@ >8E01" || !strings.HasPrefix(dstSent[2], "@@ >3E01") || len(dstSent[2]) != 14 || dstSent[3] != "@@ >9" ||
+		dstSent[4] != "@A T8" || !strings.HasPrefix(dstSent[5], "@A >3E01") || len(dstSent[5]) != 23 || dstSent[6] != "@A >9" {
 		t.Fatalf("unexpected DST wire sequence: %#v", dstSent)
 	}
 

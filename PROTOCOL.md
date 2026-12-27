@@ -39,7 +39,14 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 | `0x0009` | `DataEightAck` | Server → Terminal | `4 B` | `[0..1] Seq` (echoes `DataEight.Seq`), `[2..3] 0x0009` |
 | `0x0011` | `DataEleven` | Server → Terminal | `11..512 B` | `[0..1] Seq`, `[2..3] 0x0011`, `[4..5] LastRecvSeq`, `[6..7] 0x0000`, `[8..9] ControllerDID` (`0` for RS-485 master controllers even when payload addresses `@A..@H` / `AA..AP`), `[10..len-2]` TermProto command + `[len-1] 0x00` NUL |
 | `0x0012` | `DataTwelve` | Server → Terminal | `7..512 B` | `[0..1] Seq`, `[2..3] 0x0012`, `[4..5] ControllerDID`, `[6..len-2]` TermProto command + `[len-1] 0x00` NUL |
-| `0x0013` | `DataAck` | Terminal → Server | `≥ 6 B` | `[0..1] Seq` (echoes `DataEleven.Seq`), `[2..3] 0x0013`, `[4..5] AckStatus` (`0x0003` = **ACK OK**, `0x0004` = **NACK**), optional `[6..]` `DialogAnswer` (often `0x00`) |
+| `0x0013` | `DataAck` | Terminal → Server | `≥ 6 B` | `[0..1] Seq` (echoes `DataEleven.Seq`), `[2..3] 0x0013`, `[4..5] AckStatus` (`0x0003` = **ACK OK**, `0x0004` = **NACK**), optional `[6..]` `DialogAnswer` (often `0x00`). On `0x0004` NACK, `TermProto` retries the same `Seq` up to `max_retries` times before returning `AckStatusNACK` so subsequent batch records (such as trailing `>9` commits) still execute. |
+
+#### `ConfigData` (`0x0002`) Wire Field Encodings
+- **`BPS` (`uint32`, bytes `[20..23]`):** Wire baud-rate enum code (`0..7`), **not** literal bits-per-second:
+  `0 = 38400`, `1 = 19200`, `2 = 9600`, `3 = 4800`, `4 = 2400`, `5 = 1200`, `6 = 600`, `7 = 300` (`TermProto.EncodeConfigBPS` / `DecodeConfigBPS`; pre-encoded `0..7` values pass through unchanged).
+- **`Mode` (`uint32`, bytes `[24..27]`):** Bitmask with mandatory base bits `0x03` (`ModeBase = 3`) OR'd with data bits (`7 → 8`, `8 → 12`), parity (`None → 0`, `Odd → 16`, `Even → 48`), and stop bits (`1 → 64`, `2 → 192`). For `7E1`, wire value is `3 | 8 | 48 | 64 = 123` (`0x7B`; `TermProto.EncodeConfigMode` upgrades legacy `120` configs transparently).
+- **`InterfaceType` (`[28..31]`):** `0 = RS-232`, `1 = RS-485 4-wire`, `3 = RS-485 2-wire`.
+- **`Flags` (`[32..35]`):** `2 = IgnoreURecord`, `4 = ContentionMode`, `8 = DisableStatus`, `16 = SubterminalSupport`.
 
 ### 2.2 TermProto Record & Command Grammar
 
@@ -47,18 +54,27 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
   - `<addr> T0` / `<addr> T1` / `<addr> T2` — Switch operating mode to **Online** (`T0`), **Offline** (`T1`, sent on graceful daemon shutdown when `shutdown_operating_mode="Offline"`), or **Autonomous** (`T2`).
   - `<addr> T8` — Request firmware program number; terminal responds asynchronously via `DataEight` with `<addr>0SV1YYMMDDHHMM<ProgramNumber>...` (e.g. `660-00-X-001`, `666-00-X-001`, `751-00-X-001`).
   - `<addr> U1YYMMDDHHMMSS` — Set terminal local clock (`DateTimeWrite` / `SystemSeconds` or automatic reply to `U8`).
+  - `<addr> >8E01` — Read current DST schedule (sent after `T8` and before `>3E01` on legacy `[660]` 14-char DST controllers; terminal replies `<addr>0>3E01MMDD00`).
   - `<addr> >3E01MMDD00` — Legacy 14-byte EU Daylight Saving Time transition (`[660]` `AccessCtrl-9290`, `DSTExtendedEnabled=N`).
   - `<addr> >3E01MMDD00HHMM±HHMM` — Extended 23-byte DST transition (`[666]` / `[751]`, `DSTExtendedEnabled=Y`, e.g. `A@ >3E010328000200+0100` in spring, `...1025000300-0100` in autumn, or `>3E01----------+0000` if zone has no DST).
   - `<addr> -00` — Reset parameter buffer (generated from staging file `000-00` header during `TransparentDataDownload`).
-  - `<addr> >3p...` / `<addr> >3L...` / `<addr> >3lk...` — Access-control time profiles, door profiles, and reader labels (`ZUTRITT.*`).
+  - `<addr> >3p<group:2><from:4><to:4><weekdayHex:2><flagsHex:4><doorMaskHex:4><108x'0'>` — 134-char access-control profile (`ZUTRITT.*`):
+    - `weekdayHex`: bits `7..1` = Mon..Sun (`ZU1..ZU7`), bit `0` = holiday (`ZUS1`) — e.g. `FF` (all days + holiday), `FE` (Mon–Sun no holiday), `F8` (Mon–Fri).
+    - `flagsHex`: first byte bits `7..0` = `ZUS2..ZUS9`, second byte `00` — e.g. `8000` (`ZUS2=1`), `0000`.
+    - `doorMaskHex`: 16-bit LSB-first door bitmask (`ZUL01` = `0x0001` .. `ZUL16` = `0x8000`) — e.g. `004F`, `322C`, `7FFF`.
+    - Multi-reader controllers append a cleared profile `99` sentinel (`<addr> >3p99` + `126` zeros) after profile rules.
+  - `<addr> >3lk<slot:1><readerNum:2>000000000000<label:20>` — 42-char sub-reader label for 16 slots (`'1'..'8','A'..'H'`, skipping `'9'`; unused slots emit `00` + `Raumnummer-------XXX`). *Hardware note:* 7-bit (`7E1`) `[660]` controllers may NACK (`0x0004`) ISO-8859-1 high-bit characters (e.g. `ü` = `0xFC`) in labels; retries complete and the batch still commits `<addr> >9`.
+  - `<addr> >3L01..04` — Four 56-char reader-list records (`00000-` × 8) emitted before `<addr> >9`.
   - `<addr> >9` — Commit downloaded parameter records.
-  - `<addr> Y0...` / `<addr> Y1...` — Employee badge master records (`SEND.REC`).
+  - `<addr> Y0<badge:7>...` / `<addr> Y1<badge:7>` — Employee badge master records (`SEND.REC`, 7-digit zero-padded badge ID, `ZGBEZGR` profile code on access controllers, per-controller authorization via `PETERMINAL` group membership, and `Y1` revokes for inactive or out-of-group badges).
   - `<addr> Y9` — Commit master record download (also sent to all RS-485 sub-terminals of any updated master controller).
 
 - **Terminal → Server (`DataEight` payload):** `<2-byte Addr><StatusDigit><RecordType><Body...>` (`'0'` at index `2`, **record type at index `3`**):
-  - `<addr>0A0...` / `<addr>0B1...` / `<addr>0B2...` — Live door access (`A0`) and time-attendance (`B0..B6`, `BA`, `BB`) badge swipes (30–31 bytes); durably spooled and pushed to `LegacyBridge` `:3005`.
+  - `<addr>0A0...` / `<addr>0B1...` / `<addr>0B2...` — Live 30-byte door access (`A0`/`a0`) and time-attendance (`B0..B6`, `BA`, `BB`) badge swipes (`YYMMDDHHMM` at 1-based pos `7..16`, `ErrorByte` at pos `17` where `'0'` = granted and non-`'0'` such as `'9'`/`'2'`/`'A'` = denied, 5-digit `BadgeID` at pos `26..30`); durably spooled and pushed to `LegacyBridge` `:3005`.
+  - `<addr>0b0...` — Lowercase `b0` door-contact / release feedback emitted after a granted `A0` access event; classified as non-booking status (`BookingKindStatus`).
   - `<addr>0U8` — Terminal clock-loss time request; intercepted internally by `TermProto` (ACKed via `DataEightAck` and answered with `<addr> U1YYMMDDHHMMSS`, never forwarded as a booking).
-  - `<addr>0SV1...`, `<addr>0>9`, `<addr>0X...` — Terminal status/diagnostic responses; filtered at index `3` against `Blacklist` (`X;S;s;O;>;Y;G;i;f`).
+  - `<addr>0SV1...`, `<addr>0>3E...`, `<addr>0>9`, `<addr>0X...`, and wildcard adapter status lines (`A* sa...` / `A* sb...`) — Terminal/controller status and diagnostic responses; classified as `BookingKindStatus` and filtered at index `3` against `Blacklist` (`X;S;s;O;>;Y;G;i;f`).
+  - *Archive note (`bookings_*.dat`):* When `LegacyBridge` archives processed bookings to `bookings_*.dat`, it shifts the hour-tens digit at index `12` (`'0'/'1'/'2'` → `'X'/'Y'/'Z'` for uppercase booking codes, `'A'/'B'/'C'` for lowercase/status codes). `TimeAccess.NormalizeArchivedBooking` reverses this shift for offline replay (`sekictl debug diff-sync --bookings`), while live UDP/TCP frames always use plain digits.
 
 ---
 

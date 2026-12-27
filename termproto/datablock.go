@@ -60,9 +60,15 @@ const (
 	DateTimeWritePrefix  = " U1" // S->T in DataEleven ("<addr> U1YYMMDDHHMMSS")
 	DateTimeWriteLayout  = "060102150405"
 	ProgramNumberReadCmd = " T8" // S->T in DataEleven ("<addr> T8") -> terminal replies "<addr>0SV1..."
+	DSTReadCmd           = " >8E01"
 	ParameterCommitCmd   = " >9" // S->T in DataEleven ("<addr> >9")
 	MasterCommitCmd      = " Y9" // S->T in DataEleven ("<addr> Y9")
 	BufferResetCmd       = " -00"
+
+	// ConfigData wire baud-rate encoding bounds: values 0..7 are wire enum codes
+	// (0=38400, 1=19200, 2=9600, 3=4800, 4=2400, 5=1200, 6=600, 7=300 bps).
+	configBPSMaxWireCode = 7
+	configBPSBaseRate    = 300
 
 	// DataAck status codes (bytes 4..5 of BlockDataAck 0x0013).
 	// Verified against live terminal packet captures (1,130x 0x0003 ACK, 1x 0x0004 NACK).
@@ -112,6 +118,45 @@ func NextSeq(seq uint16) uint16 {
 		return 1
 	}
 	return seq + 1
+}
+
+// EncodeConfigBPS converts a human-readable serial baud rate (300..38400 bps)
+// into the TermProto ConfigData wire enum code (0=38400, 1=19200, 2=9600, 3=4800,
+// 4=2400, 5=1200, 6=600, 7=300). Values already in 0..7 are returned unchanged
+// so callers may pass either a wire code or an explicit baud rate.
+func EncodeConfigBPS(bps uint32) uint32 {
+	if bps <= configBPSMaxWireCode {
+		return bps
+	}
+	v := bps / configBPSBaseRate
+	for code := uint32(configBPSMaxWireCode); code > 0; code-- {
+		v >>= 1
+		if v == 0 {
+			return code
+		}
+	}
+	return 0
+}
+
+// DecodeConfigBPS converts a TermProto ConfigData wire baud enum code (0..7)
+// back to bits-per-second (38400 down to 300). Values > 7 are returned unchanged.
+func DecodeConfigBPS(code uint32) uint32 {
+	if code > configBPSMaxWireCode {
+		return code
+	}
+	return configBPSBaseRate << (configBPSMaxWireCode - code)
+}
+
+// EncodeConfigMode ensures the mandatory base bits (0x03) are set in the
+// ConfigData serial mode bitmask (e.g. upgrading legacy 120 -> 123 / 0x7B for 7E1).
+func EncodeConfigMode(mode uint32) uint32 {
+	if mode == 0 {
+		return config.Mode7E1
+	}
+	if mode&config.ModeBase == 0 {
+		return mode | config.ModeBase
+	}
+	return mode
 }
 
 // Packet is a decoded TermProto UDP DataBlock.
