@@ -6,6 +6,7 @@ package helperxml
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -144,21 +145,39 @@ func NewHandler(streams StreamController, ord OrderController, logger *slog.Logg
 
 // HandleXML parses one <HelperCommand> XML document and returns the <HelperAnswer> XML string.
 //
-// Input may carry an XML declaration for UTF-8, ISO-8859-1/Windows-1252, or UTF-16
-// (already decoded to UTF-8 by [Server], or raw Latin-1 bytes normalized here).
-// Custom XML entity expansion is explicitly disabled, and any panic raised by a
-// controller implementation is recovered into a well-formed NACK response.
+// Input may carry an XML declaration for UTF-8 (with optional UTF-8 BOM),
+// ISO-8859-1/Windows-1252, or UTF-16 (already decoded to UTF-8 by [Server], or
+// raw Latin-1 bytes normalized here). Custom XML entity expansion is explicitly
+// disabled, trailing XML content after the root element is rejected, an already
+// canceled [context.Context] short-circuits with NACK, and any panic raised by a
+// controller implementation is recovered into a well-formed single-line NACK.
 func (h *Handler) HandleXML(ctx context.Context, raw string) string {
 	cmd, err := decodeXMLCommand(raw)
 	if err != nil {
-		h.logger.WarnContext(ctx, "malformed HelperCommand XML", "err", err)
+		h.log().WarnContext(ctx, "malformed HelperCommand XML", "err", err)
 		return marshalAnswer(Answer{
 			Command: unknownCommand,
 			Status:  statusNACK,
 			Message: fmt.Sprintf("XML parse error: %v", err),
 		})
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return marshalAnswer(Answer{
+			Command: cmd.Command,
+			Client:  cmd.Client,
+			Stream:  cmd.Stream,
+			Status:  statusNACK,
+			Message: fmt.Sprintf("request canceled: %v", ctx.Err()),
+		})
+	}
 	return marshalAnswer(h.safeDispatch(ctx, cmd))
+}
+
+func (h *Handler) log() *slog.Logger {
+	if h.logger != nil {
+		return h.logger
+	}
+	return slog.Default()
 }
 
 func decodeXMLCommand(raw string) (Command, error) {
@@ -167,12 +186,36 @@ func decodeXMLCommand(raw string) (Command, error) {
 	if !utf8.ValidString(raw) {
 		raw = charset.Decode([]byte(raw), charset.ISO88591)
 	}
+	// Strip an optional UTF-8 BOM emitted by Windows/.NET UTF-8 writers.
+	raw = strings.TrimPrefix(raw, "\uFEFF")
+
 	var cmd Command
 	dec := xml.NewDecoder(strings.NewReader(raw))
 	dec.Entity = map[string]string{} // disable custom entity expansion
 	dec.CharsetReader = passthroughCharsetReader
 	if err := dec.Decode(&cmd); err != nil {
 		return Command{}, fmt.Errorf("decode HelperCommand: %w", err)
+	}
+	// Reject concatenated commands or non-whitespace trailing markup so a second
+	// <HelperCommand> on the same frame is never silently dropped.
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return Command{}, fmt.Errorf("trailing XML error: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			if strings.TrimSpace(string(t)) != "" {
+				return Command{}, fmt.Errorf("unexpected trailing XML text %q", strings.TrimSpace(string(t)))
+			}
+		case xml.Comment:
+			continue
+		default:
+			return Command{}, fmt.Errorf("unexpected trailing XML token %T", tok)
+		}
 	}
 	cmd.Command = strings.TrimSpace(cmd.Command)
 	return cmd, nil
@@ -194,6 +237,17 @@ func passthroughCharsetReader(enc string, input io.Reader) (io.Reader, error) {
 }
 
 func marshalAnswer(ans Answer) string {
+	// Helper XML responses are line-delimited ("\r\n") on TCP :3001; encoding/xml
+	// escapes CR/LF in attributes but writes literal '\n' inside chardata Message,
+	// which would split the response frame and desynchronize persistent peers.
+	if strings.ContainsAny(ans.Message, "\r\n") {
+		ans.Message = strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' {
+				return ' '
+			}
+			return r
+		}, ans.Message)
+	}
 	var sb strings.Builder
 	sb.Grow(defaultAnswerBufCap)
 	sb.WriteString(xmlHeader)
@@ -218,7 +272,7 @@ func (h *Handler) safeDispatch(ctx context.Context, cmd Command) Answer {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				h.logger.ErrorContext(ctx, "panic recovered in helperxml dispatch",
+				h.log().ErrorContext(ctx, "panic recovered in helperxml dispatch",
 					"command", cmd.Command, "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
@@ -292,20 +346,20 @@ func (h *Handler) dispatchStreamCommand(ctx context.Context, cmd Command, base A
 		return base
 
 	case cmdSendDataRecord:
-		gid, err := parseRequiredTermProtoID("GID", cmd.GID)
+		gid, err := parseTermProtoID("GID", cmd.GID, false)
 		if err != nil {
 			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
-		did, err := parseRequiredTermProtoID("DID", cmd.DID)
+		did, err := parseTermProtoID("DID", cmd.DID, false)
 		if err != nil {
 			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
 		}
 		rec := cmd.Record
-		if rec == "" {
+		if strings.TrimSpace(rec) == "" {
 			rec = strings.TrimSpace(cmd.Body)
 		}
 		if rec == "" {
@@ -408,24 +462,20 @@ func orderToAnswer(o orders.Order) OrderAnswer {
 	return oa
 }
 
-func parseRequiredTermProtoID(name, raw string) (int, error) {
-	v, err := strconv.Atoi(strings.TrimSpace(raw))
+// parseTermProtoID parses a TermProto GID/DID attribute. When allowWildcard is true,
+// empty strings and "*" resolve to wildcardID (-1, targeting all terminals).
+// Any other value must parse as an integer in [0, config.MaxTermProtoID]; invalid
+// values return an error rather than silently degrading into a broadcast wildcard.
+func parseTermProtoID(name, raw string, allowWildcard bool) (int, error) {
+	s := strings.TrimSpace(raw)
+	if allowWildcard && (s == "" || s == wildcardAddr) {
+		return wildcardID, nil
+	}
+	v, err := strconv.Atoi(s)
 	if err != nil || v < 0 || v > config.MaxTermProtoID {
 		return 0, fmt.Errorf("invalid %s %q", name, raw)
 	}
 	return v, nil
-}
-
-// parseOptionalTermProtoID parses a TermProto GID/DID attribute that may be empty or "*"
-// (wildcardID = -1, targeting all terminals). Any other value must be an integer in
-// [0, config.MaxTermProtoID]; invalid values return an error rather than silently
-// degrading into a broadcast wildcard.
-func parseOptionalTermProtoID(name, raw string) (int, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" || s == wildcardAddr {
-		return wildcardID, nil
-	}
-	return parseRequiredTermProtoID(name, raw)
 }
 
 // parseOrderRequest extracts File, OrderType, Subcommand, Data, GID, and DID using
@@ -465,11 +515,11 @@ func parseOrderRequest(cmd Command) (orders.OrderRequest, error) {
 
 	applyOrderBodyFallback(&req, &gidRaw, &didRaw, &dataRaw, cmd.Body)
 
-	gid, err := parseOptionalTermProtoID("GID", gidRaw)
+	gid, err := parseTermProtoID("GID", gidRaw, true)
 	if err != nil {
 		return orders.OrderRequest{}, err
 	}
-	did, err := parseOptionalTermProtoID("DID", didRaw)
+	did, err := parseTermProtoID("DID", didRaw, true)
 	if err != nil {
 		return orders.OrderRequest{}, err
 	}

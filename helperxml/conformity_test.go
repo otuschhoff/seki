@@ -354,6 +354,7 @@ func TestIsCompleteHelperFrameXML10Conformity(t *testing.T) {
 		{"self-closing-with-literal-gt-in-single-quotes", `<HelperCommand Command='SendDataRecord' GID='0' DID='0' Record='@@ >9'/>`, true},
 		{"open-tag-with-literal-gt-not-yet-closed", `<HelperCommand Command="SendDataRecord" Record="@@ >9">`, false},
 		{"tag-name-prefix-collision", `<HelperCommandExtra Command="ReadClients"/>`, false},
+		{"prefix-collision-in-comment-then-real-tag", "<!-- <HelperCommandExtra/> -->\n<HelperCommand Command=\"ReadClients\"/>", true},
 		{"truncated-open-tag", `<HelperCommand`, false},
 	}
 	for _, tc := range cases {
@@ -405,6 +406,18 @@ func TestServerUTF16BEWithBOMAndOversizedNACK(t *testing.T) {
 	ans1 := parseAnswer(t, strings.TrimSpace(readUTF16Reply(t, r1)))
 	if ans1.Status != statusACK || b.lastRec != "@@ >9" {
 		t.Fatalf("BOM + literal '>' frame failed: ans=%+v rec=%q", ans1, b.lastRec)
+	}
+
+	// 1b. Second pipelined frame on same connection carrying a repeated UTF-16BE BOM.
+	bomFrame2 := append([]byte{0xFE, 0xFF}, charset.EncodeUTF16BE(
+		"<HelperCommand Command=\"ReadClients\"/>\r\n",
+	)...)
+	if _, err := conn1.Write(bomFrame2); err != nil {
+		t.Fatalf("Write second BOM frame: %v", err)
+	}
+	ans1b := parseAnswer(t, strings.TrimSpace(readUTF16Reply(t, r1)))
+	if ans1b.Status != statusACK || len(ans1b.Clients) != 1 || ans1b.Clients[0].ClientName != "EXAMPLE" {
+		t.Fatalf("second pipelined BOM frame failed: %+v", ans1b)
 	}
 
 	// 2. Oversized UTF-16BE single-line frame without '\n' must return NACK with xmlHeader.
@@ -485,4 +498,103 @@ func TestServerLifecycleAndConcurrencyLimits(t *testing.T) {
 		t.Fatalf("Start after Stop = %v, want ErrServerStopped", err)
 	}
 	_ = conns
+}
+
+// TestHandleXMLTrailingSmugglingBOMCancelAndSingleLineNACK verifies:
+//   - UTF-8 BOM (\uFEFF) prefix is accepted,
+//   - Trailing XML elements/text after </HelperCommand> are rejected (no silent drop),
+//   - Trailing XML comments and whitespace are permitted,
+//   - Multi-line backend error messages are sanitized to single-line TCP responses so
+//     persistent line-delimited connections never desynchronize,
+//   - An already-canceled context short-circuits with NACK without invoking controllers,
+//   - Whitespace-only SendDataRecord Record="   " is rejected, and
+//   - A zero-value &Handler{} (nil logger/controllers) never panics.
+func TestHandleXMLTrailingSmugglingBOMCancelAndSingleLineNACK(t *testing.T) {
+	t.Parallel()
+
+	// 1. UTF-8 BOM + trailing XML comment/whitespace accepted.
+	b := &richStubBackend{clients: []string{"EXAMPLE"}}
+	h := NewHandler(b, b, slog.New(slog.DiscardHandler))
+	bomReq := "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?><HelperCommand Command=\"ReadClients\"/> <!-- ok --> \n"
+	ans := parseAnswer(t, h.HandleXML(t.Context(), bomReq))
+	if ans.Status != statusACK || len(ans.Clients) != 1 {
+		t.Fatalf("UTF-8 BOM + comment failed: %+v", ans)
+	}
+
+	// 2. Concatenated commands / trailing text must be rejected with NACK.
+	for _, smuggled := range []string{
+		`<HelperCommand Command="ReadClients"/><HelperCommand Command="DeleteOrderFile" Client="C" Stream="S"/>`,
+		`<HelperCommand Command="ReadClients"/>stray-text`,
+	} {
+		ans := parseAnswer(t, h.HandleXML(t.Context(), smuggled))
+		if ans.Status != statusNACK {
+			t.Fatalf("expected NACK for trailing XML %q, got %+v", smuggled, ans)
+		}
+	}
+
+	// 3. Canceled context short-circuits before calling side-effecting controllers.
+	panicIfCalled := &richStubBackend{panicOnCall: true}
+	hCancel := NewHandler(panicIfCalled, panicIfCalled, slog.New(slog.DiscardHandler))
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ansCancel := parseAnswer(t, hCancel.HandleXML(canceledCtx, `<HelperCommand Command="DeleteOrderFile" Client="C" Stream="S"/>`))
+	if ansCancel.Status != statusNACK || !strings.Contains(ansCancel.Message, "request canceled") {
+		t.Fatalf("expected canceled NACK without invoking backend, got %+v", ansCancel)
+	}
+
+	// 4. Whitespace-only Record attribute falls back to body or returns NACK if body is also empty.
+	wsAns := parseAnswer(t, h.HandleXML(t.Context(), `<HelperCommand Command="SendDataRecord" Client="C" Stream="S" GID="0" DID="0" Record="   "/>`))
+	if wsAns.Status != statusNACK || !strings.Contains(wsAns.Message, "empty data record") {
+		t.Fatalf("expected NACK for whitespace-only Record, got %+v", wsAns)
+	}
+
+	// 5. Zero-value &Handler{} (nil logger + nil controllers) must never panic.
+	var zeroHandler Handler
+	zAns := parseAnswer(t, zeroHandler.HandleXML(t.Context(), `<HelperCommand`))
+	if zAns.Status != statusNACK {
+		t.Fatalf("zero-value Handler malformed XML: got %+v", zAns)
+	}
+
+	// 6. Multi-line backend error must never emit raw CR/LF inside <HelperAnswer>
+	//    and must keep a persistent TCP connection synchronized for subsequent commands.
+	multiErrBackend := &richStubBackend{
+		clients: []string{"EXAMPLE"},
+		err:     errors.New("first line\r\nsecond line\nthird line"),
+	}
+	srv := NewServer("127.0.0.1:0", multiErrBackend, multiErrBackend, slog.New(slog.DiscardHandler))
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	conn := dialHelperServer(t, srv)
+	r := bufio.NewReader(conn)
+	if _, err := conn.Write([]byte("<HelperCommand Command=\"DeleteOrderFile\" Client=\"C\" Stream=\"S\"/>\r\n")); err != nil {
+		t.Fatalf("Write 1: %v", err)
+	}
+	line1, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("ReadString 1: %v", err)
+	}
+	trimmed1 := strings.TrimRight(line1, "\r\n")
+	if strings.ContainsAny(trimmed1, "\r\n") {
+		t.Fatalf("response contained embedded CR/LF: %q", trimmed1)
+	}
+	ans1 := parseAnswer(t, trimmed1)
+	if ans1.Status != statusNACK || !strings.Contains(ans1.Message, "first line") || !strings.Contains(ans1.Message, "third line") {
+		t.Fatalf("unexpected sanitized multi-line NACK: %+v", ans1)
+	}
+
+	// Next command on the same persistent TCP connection must stay perfectly framed.
+	if _, err := conn.Write([]byte("<HelperCommand Command=\"ReadClients\"/>\r\n")); err != nil {
+		t.Fatalf("Write 2: %v", err)
+	}
+	line2, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("ReadString 2: %v", err)
+	}
+	ans2 := parseAnswer(t, strings.TrimSpace(line2))
+	if ans2.Status != statusACK || len(ans2.Clients) != 1 || ans2.Clients[0].ClientName != "EXAMPLE" {
+		t.Fatalf("persistent connection desynchronized after multi-line NACK: %+v", ans2)
+	}
 }

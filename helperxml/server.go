@@ -284,12 +284,13 @@ func (s *Server) handleConnReadErr(
 }
 
 func (s *Server) flushFrame(ctx context.Context, conn net.Conn, buf *bytes.Buffer, utf16be bool) error {
-	raw := bytes.TrimSpace(buf.Bytes())
+	// Copy out of buf before Reset so the string never aliases buf's backing array.
+	raw := string(bytes.TrimSpace(buf.Bytes()))
 	buf.Reset()
-	if len(raw) == 0 {
+	if raw == "" {
 		return nil
 	}
-	return s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be)
+	return s.writeResponse(conn, s.handler.HandleXML(ctx, raw), utf16be)
 }
 
 func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) (string, error) {
@@ -327,27 +328,36 @@ func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]
 // isCompleteHelperFrame reports whether cur contains a complete <HelperCommand>
 // XML document — either terminated by </HelperCommand> or a self-closing
 // <HelperCommand .../> start tag. Nested child elements such as <Order .../> do
-// not prematurely terminate the frame, and literal '>' characters inside quoted
-// XML 1.0 attribute values are skipped accurately.
+// not prematurely terminate the frame, prefix collisions such as
+// <HelperCommandExtra/> inside preceding comments are skipped, and literal '>'
+// characters inside quoted XML 1.0 attribute values are scanned accurately.
 func isCompleteHelperFrame(cur []byte) bool {
 	if bytes.Contains(cur, []byte(helperCmdCloseTag)) {
 		return true
 	}
-	idx := bytes.Index(cur, []byte(helperCmdOpenTag))
-	if idx < 0 {
-		return false
+	openTag := []byte(helperCmdOpenTag)
+	for offset := 0; offset < len(cur); {
+		rel := bytes.Index(cur[offset:], openTag)
+		if rel < 0 {
+			return false
+		}
+		afterTag := offset + rel + len(openTag)
+		if afterTag >= len(cur) {
+			return false
+		}
+		switch cur[afterTag] {
+		case ' ', '\t', '\r', '\n', '/', '>':
+			return isSelfClosingTag(cur, afterTag)
+		default:
+			offset = afterTag
+		}
 	}
-	afterTag := idx + len(helperCmdOpenTag)
-	if afterTag >= len(cur) {
-		return false
-	}
-	switch cur[afterTag] {
-	case ' ', '\t', '\r', '\n', '/', '>':
-	default:
-		return false
-	}
+	return false
+}
+
+func isSelfClosingTag(cur []byte, start int) bool {
 	var inQuote byte
-	for i := afterTag; i < len(cur); i++ {
+	for i := start; i < len(cur); i++ {
 		ch := cur[i]
 		if inQuote != 0 {
 			if ch == inQuote {
