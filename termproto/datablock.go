@@ -41,6 +41,9 @@ const (
 )
 
 const (
+	// AddrLen is the fixed byte length of a 2-character TermProto terminal address (e.g. "@@", "A@", "CA").
+	AddrLen = 2
+	// HeaderLen is the fixed byte length of the common TermProto DataBlock header (Seq + BlockType).
 	HeaderLen           = 4
 	ConfigRequestVerLen = 6
 	ConfigDataLen       = 56

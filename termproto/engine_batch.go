@@ -151,24 +151,13 @@ func (e *Engine) SyncDST(ctx context.Context, now time.Time) error {
 				return errors.Join(errs...)
 			}
 		}
-		extended := e.IsDSTExtended(addr)
-		if !extended {
-			if abort, err := e.sendOneChecked(ctx, addr, addr+DSTReadCmd); err != nil {
+		for _, rec := range BuildDSTFollowupRecords(addr, now, loc, e.IsDSTExtended(addr)) {
+			if abort, err := e.sendOneChecked(ctx, addr, rec); err != nil {
 				errs = append(errs, err)
 				if abort {
 					return errors.Join(errs...)
 				}
 			}
-		}
-		dstRec := FormatDSTRecord(addr, now, loc, extended)
-		if abort, err := e.sendOneChecked(ctx, addr, dstRec); err != nil {
-			errs = append(errs, err)
-			if abort {
-				return errors.Join(errs...)
-			}
-		}
-		if _, err := e.sendOneChecked(ctx, addr, addr+ParameterCommitCmd); err != nil {
-			errs = append(errs, err)
 		}
 		return errors.Join(errs...)
 	})

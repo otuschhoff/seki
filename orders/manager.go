@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -16,9 +17,14 @@ import (
 )
 
 const (
-	orderQueueCapacity = 128
+	orderQueueCapacity   = 128
+	defaultOrderTimeout  = 5 * time.Minute
+	maxBatchSampleErrors = 5
+	hoursPerDay          = 24
+	nanosPerMilli        = 1_000_000
 
 	// Normalized Seki order types (compared case-insensitively).
+	orderTypeMasterRecord                 = "masterrecorddownload"
 	orderTypeDateTimeWrite                = "datetimewrite"
 	orderTypeDaylightSavingTime           = "daylightsavingtime"
 	orderTypeShutdownStream               = "shutdownstream"
@@ -32,6 +38,13 @@ const (
 	auditSuffixParameter    = "parameterDown"
 	masterRecordFileName    = "SEND.REC"
 )
+
+type coalesceKey struct {
+	orderType  string
+	subcommand string
+	gid        int
+	did        int
+}
 
 // ErrManagerStopped is returned when SubmitOrder is called after Manager.Stop.
 var ErrManagerStopped = errors.New("orders: manager stopped")
@@ -62,19 +75,23 @@ type OrderRequest struct {
 }
 
 // Manager executes queued orders sequentially against RecordSender and serves
-// stream/order control operations in-process via an in-process Go interface.
+// stream/order control operations via an in-process Go interface.
 type Manager struct {
-	cfg    config.Config
-	loc    *time.Location
-	store  *Store
-	sender RecordSender
-	logger *slog.Logger
+	cfg            config.Config
+	stagingRootAbs string
+	loc            *time.Location
+	store          *Store
+	sender         RecordSender
+	logger         *slog.Logger
 
-	queue       chan string
-	lastOrderMS atomic.Int64
-	wg          sync.WaitGroup
-	cancel      context.CancelFunc
-	stopped     atomic.Bool
+	queue          chan string
+	lastOrderMS    atomic.Int64
+	orderTimeoutNS atomic.Int64
+	pendingMu      sync.Mutex
+	pendingSync    map[coalesceKey]string
+	wg             sync.WaitGroup
+	cancel         context.CancelFunc
+	stopped        atomic.Bool
 
 	ordersTotal  atomic.Uint64
 	ordersFailed atomic.Uint64
@@ -85,14 +102,52 @@ func NewManager(cfg config.Config, store *Store, sender RecordSender, logger *sl
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Manager{
-		cfg:    cfg,
-		loc:    cfg.Location(),
-		store:  store,
-		sender: sender,
-		logger: logger.With("component", "orders"),
-		queue:  make(chan string, orderQueueCapacity),
+	var stagingRootAbs string
+	if strings.TrimSpace(cfg.StagingDir) != "" {
+		if abs, err := filepath.Abs(cfg.StagingDir); err == nil {
+			stagingRootAbs = abs
+		}
 	}
+	m := &Manager{
+		cfg:            cfg,
+		stagingRootAbs: stagingRootAbs,
+		loc:            cfg.Location(),
+		store:          store,
+		sender:         sender,
+		logger:         logger.With("component", "orders"),
+		queue:          make(chan string, orderQueueCapacity),
+		pendingSync:    make(map[coalesceKey]string),
+	}
+	m.orderTimeoutNS.Store(int64(defaultOrderTimeout))
+	return m
+}
+
+// SetOrderTimeout overrides the per-order execution timeout (default 5m).
+// Non-positive durations are ignored.
+func (m *Manager) SetOrderTimeout(d time.Duration) {
+	if d > 0 {
+		m.orderTimeoutNS.Store(int64(d))
+	}
+}
+
+func (m *Manager) orderTimeout() time.Duration {
+	if ns := m.orderTimeoutNS.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return defaultOrderTimeout
+}
+
+func makeCoalesceKey(orderType, subcommand string, gid, did int) (coalesceKey, bool) {
+	norm := strings.ToLower(strings.TrimSpace(orderType))
+	if norm != orderTypeDateTimeWrite && norm != orderTypeDaylightSavingTime {
+		return coalesceKey{}, false
+	}
+	return coalesceKey{
+		orderType:  norm,
+		subcommand: strings.ToLower(strings.TrimSpace(subcommand)),
+		gid:        gid,
+		did:        did,
+	}, true
 }
 
 // Start launches the order execution worker and optional nightly backup scheduler.
@@ -169,6 +224,9 @@ func (m *Manager) StartStream(_ context.Context, client, stream string) error {
 
 // SubmitOrder validates, persists, and enqueues req for sequential execution, returning
 // an Order with a strictly 23-character "ORDER_YYYYMMDDHHMMSSmmm" section identifier.
+// Redundant pending fileless sync orders (DateTimeWrite / DaylightSavingTime with the
+// same GID/DID/Subcommand) are coalesced onto the already-queued pending Order so
+// bursty callers share one terminal push while still observing its completion status.
 func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, error) {
 	if m.stopped.Load() {
 		return Order{}, ErrManagerStopped
@@ -190,6 +248,19 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 			return Order{}, err
 		}
 	}
+
+	ck, coalesceable := makeCoalesceKey(req.OrderType, req.Subcommand, req.GID, req.DID)
+	if coalesceable {
+		m.pendingMu.Lock()
+		if existingID, ok := m.pendingSync[ck]; ok {
+			if existing, found := m.store.Get(existingID); found && existing.State == StatePending {
+				m.pendingMu.Unlock()
+				return existing, nil
+			}
+		}
+		defer m.pendingMu.Unlock()
+	}
+
 	var dataCopy []byte
 	if len(req.Data) > 0 {
 		dataCopy = make([]byte, len(req.Data))
@@ -216,15 +287,18 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 	select {
 	case <-ctx.Done():
 		if delErr := m.store.Delete(id); delErr != nil {
-			m.logger.Error("failed rolling back canceled order", "order_id", id, "err", delErr)
+			m.logger.ErrorContext(ctx, "failed rolling back canceled order", "order_id", id, "err", delErr)
 		}
-		return Order{}, ctx.Err()
+		return Order{}, fmt.Errorf("submit order canceled: %w", ctx.Err())
 	case m.queue <- id:
+		if coalesceable {
+			m.pendingSync[ck] = id
+		}
 		m.ordersTotal.Add(1)
 		return o, nil
 	default:
 		if delErr := m.store.Delete(id); delErr != nil {
-			m.logger.Error("failed rolling back unqueued order", "order_id", id, "err", delErr)
+			m.logger.ErrorContext(ctx, "failed rolling back unqueued order", "order_id", id, "err", delErr)
 		}
 		return Order{}, errors.New("order queue full")
 	}
@@ -242,7 +316,7 @@ func (m *Manager) nextOrderID(now time.Time) string {
 		}
 		if m.lastOrderMS.CompareAndSwap(prev, next) {
 			ts := time.UnixMilli(next).UTC()
-			return fmt.Sprintf("ORDER_%s%03d", ts.Format("20060102150405"), ts.Nanosecond()/1e6)
+			return fmt.Sprintf("ORDER_%s%03d", ts.Format("20060102150405"), ts.Nanosecond()/nanosPerMilli)
 		}
 	}
 }

@@ -18,6 +18,9 @@ import (
 
 const (
 	TermProtoFileHeader = "000-00"
+	minRecordLineLen  = TermProto.AddrLen + 1
+	utf16BytesPerUnit = 2
+	crlfLen           = 2
 	scannerInitBuf    = 4096
 	scannerMaxBuf     = 64 * 1024
 	maxStagingFileSz  = 32 * 1024 * 1024 // 32 MiB safety cap for staging files
@@ -46,7 +49,7 @@ func SplitFile(path string) (SplitResult, error) {
 	if err != nil {
 		return SplitResult{}, fmt.Errorf("open staging file %q: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return SplitReader(f)
 }
 
@@ -58,6 +61,13 @@ func SplitReader(r io.Reader) (SplitResult, error) {
 	if err != nil {
 		return SplitResult{}, fmt.Errorf("read staging file: %w", err)
 	}
+	return SplitBytes(raw)
+}
+
+// SplitBytes partitions TermProto records from an in-memory staging payload by
+// their 2-byte terminal address without an intermediate [io.ReadAll] copy.
+// Automatically detects UTF-16 LE/BE BOMs, UTF-8 BOM, and ISO-8859-1 encodings.
+func SplitBytes(raw []byte) (SplitResult, error) {
 	if len(raw) > maxStagingFileSz {
 		return SplitResult{}, fmt.Errorf("staging file exceeds %d byte limit", maxStagingFileSz)
 	}
@@ -78,15 +88,15 @@ func SplitReader(r io.Reader) (SplitResult, error) {
 			res.Skipped++
 			continue
 		}
-		if len(line) < 3 {
+		if len(line) < minRecordLineLen {
 			res.Skipped++
 			continue
 		}
-		if _, _, ok := TermProto.ParseAddress(line[:2]); !ok {
+		addr := line[:TermProto.AddrLen]
+		if _, _, ok := TermProto.ParseAddress(addr); !ok {
 			res.Skipped++
 			continue
 		}
-		addr := line[:2]
 		res.ByAddress[addr] = append(res.ByAddress[addr], line)
 	}
 	if err := sc.Err(); err != nil {
@@ -113,7 +123,7 @@ func decodeStagingBytes(raw []byte) string {
 func encodeLinesUTF16BEWithBOM(lines []string) []byte {
 	estBytes := len(bomUTF16BE)
 	for _, l := range lines {
-		estBytes += (len(l) + 2) * 2
+		estBytes += (len(l) + crlfLen) * utf16BytesPerUnit
 	}
 	out := make([]byte, len(bomUTF16BE), estBytes)
 	copy(out, bomUTF16BE)
@@ -122,6 +132,87 @@ func encodeLinesUTF16BEWithBOM(lines []string) []byte {
 		out = charset.AppendUTF16BE(out, "\r\n")
 	}
 	return out
+}
+
+// validateSinglePathSegment verifies segment is a non-empty single directory
+// component containing no path separators, drive prefixes, or "."/".." traversals.
+func validateSinglePathSegment(segment string) error {
+	if segment == "" || segment == "." || segment == ".." {
+		return fmt.Errorf("invalid path segment %q", segment)
+	}
+	if strings.ContainsAny(segment, `/\:`) || filepath.Base(segment) != segment {
+		return fmt.Errorf("path segment %q contains forbidden characters", segment)
+	}
+	return nil
+}
+
+// writeAuditFilesContained writes UTF-16 BE audit split files into
+// <dataDir>/<client>/<suffix>/ using kernel-enforced [os.OpenRoot] containment
+// so crafted client names or symlinks can never escape dataDir.
+func writeAuditFilesContained(dataDir, client, suffix string, byAddr map[string][]string) error {
+	if strings.TrimSpace(dataDir) == "" || len(byAddr) == 0 {
+		return nil
+	}
+	if err := validateSinglePathSegment(client); err != nil {
+		return fmt.Errorf("invalid audit client %q: %w", client, err)
+	}
+	if err := validateSinglePathSegment(suffix); err != nil {
+		return fmt.Errorf("invalid audit suffix %q: %w", suffix, err)
+	}
+	if err := os.MkdirAll(dataDir, fsutil.DirPerm); err != nil {
+		return fmt.Errorf("create data dir %q: %w", dataDir, err)
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return fmt.Errorf("open data root %q: %w", dataDir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	relDir := filepath.Join(client, suffix)
+	if err := root.MkdirAll(relDir, fsutil.DirPerm); err != nil {
+		return fmt.Errorf("create audit dir %q: %w", relDir, err)
+	}
+	for addr, lines := range byAddr {
+		gid, did, ok := TermProto.ParseAddress(addr)
+		if !ok {
+			continue
+		}
+		targetRel := filepath.Join(relDir, fmt.Sprintf("terminal%02d%02d.%s", gid, did, suffix))
+		tmpRel := targetRel + ".tmp"
+		if err := writeFileAtomicallyInRoot(root, tmpRel, targetRel, encodeLinesUTF16BEWithBOM(lines)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeFileAtomicallyInRoot(root *os.Root, tmpRel, targetRel string, data []byte) error {
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fsutil.FilePerm)
+	if err != nil {
+		return fmt.Errorf("create temp audit file %q: %w", tmpRel, err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(tmpRel)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write temp audit file %q: %w", tmpRel, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync temp audit file %q: %w", tmpRel, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp audit file %q: %w", tmpRel, err)
+	}
+	if err := root.Rename(tmpRel, targetRel); err != nil {
+		return fmt.Errorf("rename audit file %q: %w", targetRel, err)
+	}
+	cleanup = false
+	return nil
 }
 
 // WriteAuditFiles writes per-terminal split files (terminalXXXX.masterRecordDown

@@ -6,6 +6,13 @@ import (
 )
 
 const (
+	// DSTStepsExtended is the number of DataEleven records sent during DST sync
+	// on extended [666]/[751] controllers: T8, >3E01..., >9.
+	DSTStepsExtended = 3
+	// DSTStepsLegacy is the number of DataEleven records sent during DST sync
+	// on legacy [660] controllers: T8, >8E01 (readback), >3E01..., >9.
+	DSTStepsLegacy = 4
+
 	dstScanHorizonHours = 400 * 24
 	dstScanStepHours    = 6
 
@@ -105,4 +112,20 @@ func FormatDSTRecord(TermProtoAddr string, now time.Time, loc *time.Location, ex
 	offHH := absMin / 60
 	offMM := absMin % 60
 	return fmt.Sprintf("%s >3E01%s00%s%c%02d%02d", TermProtoAddr, mmdd, hhmm, sign, offHH, offMM)
+}
+
+// BuildDSTFollowupRecords returns the post-T8 TermProto DataEleven records for a
+// Daylight Saving Time synchronization sequence on TermProtoAddr:
+//   - Extended ([666]/[751]): [>3E01..., >9] (2 follow-up records; 3 total with T8).
+//   - Legacy ([660]):         [>8E01, >3E01..., >9] (3 follow-up records; 4 total with T8).
+//
+// Sharing this builder between TermProto.Engine.SyncDST and orders.Manager keeps
+// direct in-memory and Helper XML DST sequences strictly identical.
+func BuildDSTFollowupRecords(TermProtoAddr string, now time.Time, loc *time.Location, extended bool) []string {
+	dstRec := FormatDSTRecord(TermProtoAddr, now, loc, extended)
+	commitRec := TermProtoAddr + ParameterCommitCmd
+	if extended {
+		return []string{dstRec, commitRec}
+	}
+	return []string{TermProtoAddr + DSTReadCmd, dstRec, commitRec}
 }
