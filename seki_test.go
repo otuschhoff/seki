@@ -125,7 +125,11 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 	}
 	defer d.Stop(context.Background())
 
-	term, err := sim.NewTerminal("127.0.0.1:0", d.UDPAddr().String(), logger)
+	udpAddr := d.UDPAddr()
+	if udpAddr == nil {
+		t.Fatal("d.UDPAddr() returned nil")
+	}
+	term, err := sim.NewTerminal("127.0.0.1:0", udpAddr.String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)
 	}
@@ -167,7 +171,11 @@ func TestDaemonEndToEndFlow(t *testing.T) {
 		t.Fatalf("write SEND.REC: %v", err)
 	}
 
-	conn, err := net.Dial("tcp", d.HelperAddr().String())
+	helperAddr := d.HelperAddr()
+	if helperAddr == nil {
+		t.Fatal("d.HelperAddr() returned nil")
+	}
+	conn, err := net.Dial("tcp", helperAddr.String())
 	if err != nil {
 		t.Fatalf("dial helperxml: %v", err)
 	}
@@ -302,7 +310,11 @@ func TestDaemonEmbeddedComposition(t *testing.T) {
 		t.Fatalf("expected nil HelperAddr when disabled, got %v", d.HelperAddr())
 	}
 
-	term, err := sim.NewTerminal("127.0.0.1:0", d.UDPAddr().String(), logger)
+	udpAddr := d.UDPAddr()
+	if udpAddr == nil {
+		t.Fatal("d.UDPAddr() returned nil")
+	}
+	term, err := sim.NewTerminal("127.0.0.1:0", udpAddr.String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)
 	}
@@ -405,7 +417,11 @@ func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
 	}
 	defer d2.Stop(context.Background())
 
-	term, err := sim.NewTerminal("127.0.0.1:0", d2.UDPAddr().String(), logger)
+	udpAddr2 := d2.UDPAddr()
+	if udpAddr2 == nil {
+		t.Fatal("d2.UDPAddr() returned nil")
+	}
+	term, err := sim.NewTerminal("127.0.0.1:0", udpAddr2.String(), logger)
 	if err != nil {
 		t.Fatalf("sim.NewTerminal: %v", err)
 	}

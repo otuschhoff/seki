@@ -135,6 +135,25 @@ type Daemon struct {
 	stopped bool
 }
 
+func resolveDaemonFeatures(cfg config.Config, o daemonOpts) (bool, bool, bool, error) {
+	helperEnabled := cfg.HelperListen != ""
+	if o.helperEnabled != nil {
+		helperEnabled = *o.helperEnabled
+	}
+	if helperEnabled && cfg.HelperListen == "" {
+		return false, false, false, errors.New("seki: WithHelperServer(true) requires non-empty config.HelperListen")
+	}
+	influxEnabled := cfg.InfluxDB.Enabled
+	if o.influxEnabled != nil {
+		influxEnabled = *o.influxEnabled
+	}
+	appPushEnabled := true
+	if o.appPushEnabled != nil {
+		appPushEnabled = *o.appPushEnabled
+	}
+	return helperEnabled, influxEnabled, appPushEnabled, nil
+}
+
 // New validates cfg and wires all seki components without binding network ports.
 // Call Start(ctx) or Run(ctx) to begin serving.
 func New(cfg config.Config, opts ...Option) (*Daemon, error) {
@@ -154,46 +173,25 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
-	helperEnabled := cfg.HelperListen != ""
-	if o.helperEnabled != nil {
-		helperEnabled = *o.helperEnabled
-	}
-	if helperEnabled && cfg.HelperListen == "" {
-		return nil, errors.New("seki: WithHelperServer(true) requires non-empty config.HelperListen")
+	helperEnabled, influxEnabled, appPushEnabled, err := resolveDaemonFeatures(cfg, o)
+	if err != nil {
+		return nil, err
 	}
 
-	influxEnabled := cfg.InfluxDB.Enabled
-	if o.influxEnabled != nil {
-		influxEnabled = *o.influxEnabled
+	d := &Daemon{
+		cfg:             cfg,
+		logger:          o.logger,
+		shutdownTimeout: o.shutdownTimeout,
+		helperEnabled:   helperEnabled,
 	}
-
-	appPushEnabled := true
-	if o.appPushEnabled != nil {
-		appPushEnabled = *o.appPushEnabled
-	}
-
-	var (
-		pushClient *apppush.Client
-		rec        *recorder.Recorder
-		auditTrail *audit.Trail
-		baseSink   TermProto.BookingSink
-		ok         bool
-	)
+	ok := false
 	defer func() {
-		if ok {
-			return
-		}
-		if auditTrail != nil {
-			_ = auditTrail.Close()
-		}
-		if rec != nil {
-			_ = rec.Close()
-		}
-		if pushClient != nil {
-			pushClient.Stop()
+		if !ok {
+			_ = d.closeStorage()
 		}
 	}()
 
+	var baseSink TermProto.BookingSink
 	if appPushEnabled {
 		if cfg.AppPush.ClientName == "" {
 			cfg.AppPush.ClientName = cfg.ClientName
@@ -201,74 +199,71 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		if cfg.AppPush.StreamName == "" {
 			cfg.AppPush.StreamName = cfg.StreamName
 		}
-		var err error
-		pushClient, err = apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
+		d.pushClient, err = apppush.NewClient(cfg.AppPush, cfg.DataDir, o.logger)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("init apppush client: %w", err)
 		}
-		baseSink = pushClient.HandleBooking
+		baseSink = d.pushClient.HandleBooking
 	}
 
+	if err := d.initCoreComponents(cfg, o, baseSink); err != nil {
+		return nil, err
+	}
+	if err := d.initOptionalServers(cfg, o.logger, helperEnabled, influxEnabled); err != nil {
+		return nil, err
+	}
+
+	d.cfg = cfg
+	ok = true
+	return d, nil
+}
+
+func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink TermProto.BookingSink) error {
 	var err error
-	rec, err = recorder.New(cfg.RecordingDir(), cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
+	d.rec, err = recorder.New(cfg.RecordingDir(), cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
 	if err != nil {
-		return nil, fmt.Errorf("init raw recorder: %w", err)
+		return fmt.Errorf("init raw recorder: %w", err)
 	}
-
 	auditMax := cfg.Audit.MaxBytes
 	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
 		auditMax = audit.DefaultMaxBytes
 	}
-	auditTrail, err = audit.New(cfg.AuditDir(), cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
+	d.auditTrail, err = audit.New(cfg.AuditDir(), cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
 	if err != nil {
-		return nil, fmt.Errorf("init audit trail: %w", err)
+		return fmt.Errorf("init audit trail: %w", err)
 	}
-
-	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, auditTrail)
-	engine, err := TermProto.NewEngine(cfg, sink, o.logger)
+	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, d.auditTrail)
+	d.engine, err = TermProto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("init TermProto engine: %w", err)
 	}
-	engine.SetRawIOHook(rec.Record)
-	engine.SetConfigAuditHook(auditTrail.RecordConfigChange)
+	d.engine.SetRawIOHook(d.rec.Record)
+	d.engine.SetConfigAuditHook(d.auditTrail.RecordConfigChange)
 
 	store, err := orders.NewStore(cfg.OrdersPath())
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("init order store: %w", err)
 	}
+	d.manager = orders.NewManager(cfg, store, d.engine, o.logger)
+	return nil
+}
 
-	mgr := orders.NewManager(cfg, store, engine, o.logger)
-
-	var helperSrv *helperxml.Server
+func (d *Daemon) initOptionalServers(cfg config.Config, logger *slog.Logger, helperEnabled, influxEnabled bool) error {
 	if helperEnabled {
-		helperSrv = helperxml.NewServer(cfg.HelperListen, mgr, mgr, o.logger)
+		d.helperSrv = helperxml.NewServer(cfg.HelperListen, d.manager, d.manager, logger)
 	}
-	var pushMetrics influx.PushMetrics
-	if pushClient != nil {
-		pushMetrics = pushClient
-	}
-	var influxSender *influx.Sender
 	if influxEnabled {
-		influxSender, err = influx.NewSender(cfg.InfluxDB, cfg.ClientName, cfg.StreamName, mgr, mgr, pushMetrics, o.logger)
+		var pushMetrics influx.PushMetrics
+		if d.pushClient != nil {
+			pushMetrics = d.pushClient
+		}
+		var err error
+		d.influxSender, err = influx.NewSender(cfg.InfluxDB, cfg.ClientName, cfg.StreamName, d.manager, d.manager, pushMetrics, logger)
 		if err != nil {
-			return nil, fmt.Errorf("init influxdb sender: %w", err)
+			return fmt.Errorf("init influxdb sender: %w", err)
 		}
 	}
-
-	ok = true
-	return &Daemon{
-		cfg:             cfg,
-		logger:          o.logger,
-		shutdownTimeout: o.shutdownTimeout,
-		helperEnabled:   helperEnabled,
-		pushClient:      pushClient,
-		engine:          engine,
-		manager:         mgr,
-		helperSrv:       helperSrv,
-		influxSender:    influxSender,
-		rec:             rec,
-		auditTrail:      auditTrail,
-	}, nil
+	return nil
 }
 
 func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, extras []TermProto.BookingSink, auditTrail *audit.Trail) TermProto.BookingSink {
@@ -290,14 +285,18 @@ func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, ext
 	}
 }
 
-func callBookingSinkSafely(ctx context.Context, logger *slog.Logger, fn TermProto.BookingSink, ev TermProto.BookingEvent) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			logger.Error("panic recovered in custom BookingSink", "panic", r, "stack", string(debug.Stack()))
-			err = fmt.Errorf("custom booking sink panic: %v", r)
-		}
+func callBookingSinkSafely(ctx context.Context, logger *slog.Logger, fn TermProto.BookingSink, ev TermProto.BookingEvent) error {
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.ErrorContext(ctx, "panic recovered in custom BookingSink", "panic", r, "stack", string(debug.Stack()))
+				err = fmt.Errorf("custom booking sink panic: %v", r)
+			}
+		}()
+		err = fn(ctx, ev)
 	}()
-	return fn(ctx, ev)
+	return err
 }
 
 // Start launches all configured listeners and background workers.
@@ -320,14 +319,14 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.pushClient.Stop()
 		}
 		d.stopped = true
-		return err
+		return fmt.Errorf("start TermProto engine: %w", err)
 	}
 	d.manager.Start(ctx)
 
 	if d.helperEnabled && d.helperSrv != nil {
 		if err := d.helperSrv.Start(ctx); err != nil {
 			d.rollbackStartLocked(ctx)
-			return err
+			return fmt.Errorf("start helperxml server: %w", err)
 		}
 	}
 	if d.influxSender != nil {
@@ -349,15 +348,25 @@ func (d *Daemon) rollbackStartLocked(ctx context.Context) {
 	}
 	d.manager.Stop()
 	_ = d.engine.Stop(shutCtx)
+	_ = d.closeStorage()
+}
+
+func (d *Daemon) closeStorage() error {
+	var errs []error
 	if d.pushClient != nil {
 		d.pushClient.Stop()
 	}
 	if d.rec != nil {
-		_ = d.rec.Close()
+		if err := d.rec.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("recorder close: %w", err))
+		}
 	}
 	if d.auditTrail != nil {
-		_ = d.auditTrail.Close()
+		if err := d.auditTrail.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("audit trail close: %w", err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // Stop gracefully shuts down all listeners and workers in reverse startup order.
@@ -373,21 +382,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.mu.Unlock()
 
 	if !started {
-		var errs []error
-		if d.pushClient != nil {
-			d.pushClient.Stop()
-		}
-		if d.rec != nil {
-			if err := d.rec.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("recorder close: %w", err))
-			}
-		}
-		if d.auditTrail != nil {
-			if err := d.auditTrail.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("audit trail close: %w", err))
-			}
-		}
-		return errors.Join(errs...)
+		return d.closeStorage()
 	}
 
 	var errs []error
@@ -403,18 +398,8 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if err := d.engine.Stop(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("TermProto stop: %w", err))
 	}
-	if d.pushClient != nil {
-		d.pushClient.Stop()
-	}
-	if d.rec != nil {
-		if err := d.rec.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("recorder close: %w", err))
-		}
-	}
-	if d.auditTrail != nil {
-		if err := d.auditTrail.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("audit trail close: %w", err))
-		}
+	if err := d.closeStorage(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -434,7 +419,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 // SubmitOrder queues a Seki order (MasterRecordDownload, ParameterDownload,
 // TransparentDataDownload, DateTimeWrite, DaylightSavingTime, etc.) in-process.
 func (d *Daemon) SubmitOrder(ctx context.Context, req orders.OrderRequest) (orders.Order, error) {
-	return d.manager.SubmitOrder(ctx, req)
+	ord, err := d.manager.SubmitOrder(ctx, req)
+	if err != nil {
+		return orders.Order{}, fmt.Errorf("submit order: %w", err)
+	}
+	return ord, nil
 }
 
 // ReadOrderStatus returns the status of orderID (or the latest order if orderID == "").
@@ -444,35 +433,53 @@ func (d *Daemon) ReadOrderStatus(orderID string) (orders.Order, bool) {
 
 // SendRecord synchronously delivers a TermProto record to the terminal at (gid, did).
 func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) error {
-	return d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record)
+	if err := d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record); err != nil {
+		return fmt.Errorf("send record: %w", err)
+	}
+	return nil
 }
 
 // ProbeTerminal sends a non-destructive TermProto T8 (program-number read) probe
 // to the terminal at addr and returns its DataAck status code.
 func (d *Daemon) ProbeTerminal(ctx context.Context, addr string) (uint16, error) {
 	ack, _, err := d.engine.SendRecord(ctx, addr, addr+TermProto.ProgramNumberReadCmd)
-	return ack, err
+	if err != nil {
+		return 0, fmt.Errorf("probe terminal %q: %w", addr, err)
+	}
+	return ack, nil
 }
 
 // SendBatches delivers per-address TermProto records directly to terminals via the
 // TermProto UDP engine (parallelized per physical controller, zero LegacyBridge serdes).
 func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) error {
-	return d.engine.SendBatches(ctx, byAddr)
+	if err := d.engine.SendBatches(ctx, byAddr); err != nil {
+		return fmt.Errorf("send batches: %w", err)
+	}
+	return nil
 }
 
 // BroadcastCommit sends "<addr> >9" directly to all configured terminals.
 func (d *Daemon) BroadcastCommit(ctx context.Context) error {
-	return d.engine.BroadcastCommit(ctx)
+	if err := d.engine.BroadcastCommit(ctx); err != nil {
+		return fmt.Errorf("broadcast commit: %w", err)
+	}
+	return nil
 }
 
 // SyncDateTime sends "<addr> U1YYMMDDHHMMSS" clock updates directly to all configured terminals.
 func (d *Daemon) SyncDateTime(ctx context.Context, now time.Time) error {
-	return d.engine.SyncDateTime(ctx, now)
+	if err := d.engine.SyncDateTime(ctx, now); err != nil {
+		return fmt.Errorf("sync date/time: %w", err)
+	}
+	return nil
 }
 
-// SyncDST sends the 3-step DST schedule (T8 -> >3E01... -> >9) directly to all configured terminals.
+// SyncDST sends the DST schedule (T8 -> [>8E01] -> >3E01... -> >9) directly to all configured terminals.
 func (d *Daemon) SyncDST(ctx context.Context, now time.Time) error {
-	return d.engine.SyncDST(ctx, now)
+	if err := d.engine.SyncDST(ctx, now); err != nil {
+		return fmt.Errorf("sync DST: %w", err)
+	}
+	return nil
 }
 
 // Addresses returns all routable 2-byte TermProto addresses configured on this daemon.
@@ -494,10 +501,10 @@ func (d *Daemon) Config() config.Config {
 
 // ReloadTerminals hot-reloads the daemon's configured TermProto terminals without
 // restarting the UDP socket or interrupting unchanged terminals.
-func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (added, updated, removed int, err error) {
-	added, updated, removed, err = d.engine.ReloadTerminals(terminals)
+func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (int, int, int, error) {
+	added, updated, removed, err := d.engine.ReloadTerminals(terminals)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, fmt.Errorf("reload terminals: %w", err)
 	}
 	d.mu.Lock()
 	d.cfg.Terminals = append([]config.TerminalConfig(nil), terminals...)
@@ -506,30 +513,36 @@ func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (added, upda
 	return added, updated, removed, nil
 }
 
-// ReloadDoors updates the daemon's configured door definitions/overrides in memory.
-func (d *Daemon) ReloadDoors(doors []config.DoorConfig) (added, updated, removed int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	oldByAddr := make(map[string]config.DoorConfig, len(d.cfg.Doors))
-	for _, dc := range d.cfg.Doors {
-		oldByAddr[dc.TermProtoAddress()] = dc
+func diffConfigSlice[K comparable, V any](oldSlice, newSlice []V, keyFn func(V) K, eqFn func(V, V) bool) (int, int, int) {
+	oldByKey := make(map[K]V, len(oldSlice))
+	for _, v := range oldSlice {
+		oldByKey[keyFn(v)] = v
 	}
-	newByAddr := make(map[string]config.DoorConfig, len(doors))
-	for _, dc := range doors {
-		addr := dc.TermProtoAddress()
-		newByAddr[addr] = dc
-		prev, existed := oldByAddr[addr]
+	newByKey := make(map[K]struct{}, len(newSlice))
+	var added, updated, removed int
+	for _, v := range newSlice {
+		k := keyFn(v)
+		newByKey[k] = struct{}{}
+		prev, existed := oldByKey[k]
 		if !existed {
 			added++
-		} else if !doorConfigEqual(prev, dc) {
+		} else if !eqFn(prev, v) {
 			updated++
 		}
 	}
-	for addr := range oldByAddr {
-		if _, exists := newByAddr[addr]; !exists {
+	for k := range oldByKey {
+		if _, exists := newByKey[k]; !exists {
 			removed++
 		}
 	}
+	return added, updated, removed
+}
+
+// ReloadDoors updates the daemon's configured door definitions/overrides in memory.
+func (d *Daemon) ReloadDoors(doors []config.DoorConfig) (int, int, int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	added, updated, removed := diffConfigSlice(d.cfg.Doors, doors, config.DoorConfig.TermProtoAddress, doorConfigEqual)
 	d.cfg.Doors = append([]config.DoorConfig(nil), doors...)
 	return added, updated, removed
 }
@@ -547,28 +560,10 @@ func doorConfigEqual(a, b config.DoorConfig) bool {
 }
 
 // ReloadAccessGroups updates the daemon's config-managed access groups in memory.
-func (d *Daemon) ReloadAccessGroups(groups []config.AccessGroupConfig) (added, updated, removed int) {
+func (d *Daemon) ReloadAccessGroups(groups []config.AccessGroupConfig) (int, int, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	oldByID := make(map[int]config.AccessGroupConfig, len(d.cfg.AccessGroups))
-	for _, g := range d.cfg.AccessGroups {
-		oldByID[g.ID] = g
-	}
-	newByID := make(map[int]config.AccessGroupConfig, len(groups))
-	for _, g := range groups {
-		newByID[g.ID] = g
-		prev, existed := oldByID[g.ID]
-		if !existed {
-			added++
-		} else if !accessGroupConfigEqual(prev, g) {
-			updated++
-		}
-	}
-	for id := range oldByID {
-		if _, exists := newByID[id]; !exists {
-			removed++
-		}
-	}
+	added, updated, removed := diffConfigSlice(d.cfg.AccessGroups, groups, func(g config.AccessGroupConfig) int { return g.ID }, accessGroupConfigEqual)
 	d.cfg.AccessGroups = append([]config.AccessGroupConfig(nil), groups...)
 	return added, updated, removed
 }
@@ -580,29 +575,10 @@ func accessGroupConfigEqual(a, b config.AccessGroupConfig) bool {
 }
 
 // ReloadAccessRules updates the daemon's config-managed access rules in memory.
-func (d *Daemon) ReloadAccessRules(rules []config.AccessRuleConfig) (added, updated, removed int) {
+func (d *Daemon) ReloadAccessRules(rules []config.AccessRuleConfig) (int, int, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	oldByID := make(map[string]config.AccessRuleConfig, len(d.cfg.AccessRules))
-	for _, rc := range d.cfg.AccessRules {
-		oldByID[rc.EffectiveID()] = rc
-	}
-	newByID := make(map[string]config.AccessRuleConfig, len(rules))
-	for _, rc := range rules {
-		id := rc.EffectiveID()
-		newByID[id] = rc
-		prev, existed := oldByID[id]
-		if !existed {
-			added++
-		} else if prev != rc {
-			updated++
-		}
-	}
-	for id := range oldByID {
-		if _, exists := newByID[id]; !exists {
-			removed++
-		}
-	}
+	added, updated, removed := diffConfigSlice(d.cfg.AccessRules, rules, config.AccessRuleConfig.EffectiveID, func(a, b config.AccessRuleConfig) bool { return a == b })
 	d.cfg.AccessRules = append([]config.AccessRuleConfig(nil), rules...)
 	return added, updated, removed
 }

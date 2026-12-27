@@ -3,6 +3,8 @@ package audit
 import (
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -122,5 +124,32 @@ func TestParseOutboundAndInboundWireConformity(t *testing.T) {
 			t.Errorf("ParseInboundRecord(%q) = (%q, %q, %q), want (%q, %q, %q)",
 				tc.rec, typ, cod, bdg, tc.wantTyp, tc.wantCod, tc.wantBdg)
 		}
+	}
+}
+
+func TestAuditReaderRejectsSymlinkAndTraversalViaOpenRoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.ndjson")
+	if err := os.WriteFile(outside, []byte(`{"change_type":"badge_authorize"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	linkName := "audit-config-2026-12-27.ndjson"
+	if err := os.Symlink(outside, filepath.Join(dir, linkName)); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ReadConfigEntriesFromDir(dir, linkName, 10, "", "", ""); err == nil {
+		t.Fatal("expected symlink audit file to be rejected")
+	}
+	if _, err := ReadConfigEntriesFromDir(dir, "../"+linkName, 10, "", "", ""); err == nil {
+		t.Fatal("expected path traversal audit file to be rejected")
+	}
+	// Directory listing must skip symlinks so default scan never reads outside dir.
+	entries, err := ReadConfigEntriesFromDir(dir, "", 10, "", "", "")
+	if err != nil {
+		t.Fatalf("default scan errored: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 entries from symlink-only dir, got %d", len(entries))
 	}
 }

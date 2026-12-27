@@ -68,6 +68,7 @@ func readCaptureFile(path string) ([]byte, error) {
 	if info.Size() > maxCaptureFileBytes {
 		return nil, fmt.Errorf("capture %q size %d bytes exceeds limit %d bytes", path, info.Size(), maxCaptureFileBytes)
 	}
+	//nolint:gosec // G304: path is an operator-supplied PCAP/PCAPNG file path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read capture %q: %w", path, err)
@@ -270,21 +271,27 @@ func readPCAPNG(raw []byte) ([][]byte, error) {
 
 // extractUDPPayload parses Ethernet -> IPv4 -> UDP (and handles 802.1Q VLAN tags or raw IPv4).
 func extractUDPPayload(frame []byte, targetPort uint16) ([]byte, bool) {
+	const (
+		ipv4VersionShift = 4
+		ipv4Version      = 4
+		ipv4IHLMask      = 0x0F
+		ipv4WordBytes    = 4
+	)
 	var ip []byte
 	switch {
 	case len(frame) >= ethHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeIPv4:
 		ip = frame[ethHdrLen:]
 	case len(frame) >= ethVLANHdrLen && binary.BigEndian.Uint16(frame[12:14]) == etherTypeVLAN8021Q && binary.BigEndian.Uint16(frame[16:18]) == etherTypeIPv4:
 		ip = frame[ethVLANHdrLen:]
-	case len(frame) >= ipv4MinHdrLen && (frame[0]>>4) == 4:
+	case len(frame) >= ipv4MinHdrLen && (frame[0]>>ipv4VersionShift) == ipv4Version:
 		ip = frame
 	default:
 		return nil, false
 	}
-	if len(ip) < ipv4MinHdrLen || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {
+	if len(ip) < ipv4MinHdrLen || (ip[0]>>ipv4VersionShift) != ipv4Version || ip[9] != ipProtoUDP {
 		return nil, false
 	}
-	ihl := int(ip[0]&0x0F) * 4
+	ihl := int(ip[0]&ipv4IHLMask) * ipv4WordBytes
 	if ihl < ipv4MinHdrLen || len(ip) < ihl+udpHdrLen {
 		return nil, false
 	}

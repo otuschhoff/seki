@@ -24,12 +24,10 @@ const (
 	scannerInitBuf    = 4096
 	scannerMaxBuf     = 64 * 1024
 	maxStagingFileSz  = 32 * 1024 * 1024 // 32 MiB safety cap for staging files
-)
 
-var (
-	bomUTF16LE = []byte{0xFF, 0xFE}
-	bomUTF16BE = []byte{0xFE, 0xFF}
-	bomUTF8    = []byte{0xEF, 0xBB, 0xBF}
+	bomUTF16LE = "\xFF\xFE"
+	bomUTF16BE = "\xFE\xFF"
+	bomUTF8    = "\xEF\xBB\xBF"
 )
 
 // SplitResult maps a 2-byte TermProto terminal address (e.g. "@@", "A@", "CA")
@@ -45,6 +43,7 @@ type SplitResult struct {
 // and partitions records by their 2-byte TermProto terminal address prefix.
 // Lines such as "000-00" file headers or blank lines are skipped (with HasResetHeader recorded).
 func SplitFile(path string) (SplitResult, error) {
+	//nolint:gosec // G304: path is a validated staging file path supplied by caller
 	f, err := os.Open(path)
 	if err != nil {
 		return SplitResult{}, fmt.Errorf("open staging file %q: %w", path, err)
@@ -109,11 +108,11 @@ func SplitBytes(raw []byte) (SplitResult, error) {
 // TimeAccess writes SEND.REC as ISO-8859-1 and PARA.rec/ZUTRITT.* as UTF-16 LE with BOM.
 func decodeStagingBytes(raw []byte) string {
 	switch {
-	case bytes.HasPrefix(raw, bomUTF16LE):
+	case bytes.HasPrefix(raw, []byte(bomUTF16LE)):
 		return charset.DecodeUTF16LE(raw)
-	case bytes.HasPrefix(raw, bomUTF16BE):
+	case bytes.HasPrefix(raw, []byte(bomUTF16BE)):
 		return charset.DecodeUTF16BE(raw)
-	case bytes.HasPrefix(raw, bomUTF8):
+	case bytes.HasPrefix(raw, []byte(bomUTF8)):
 		return string(raw[len(bomUTF8):])
 	default:
 		return charset.Decode(raw, charset.ISO88591)
@@ -231,7 +230,7 @@ func WriteAuditFiles(dir, suffix string, byAddr map[string][]string) error {
 		}
 		fname := filepath.Join(dir, fmt.Sprintf("terminal%02d%02d.%s", gid, did, suffix))
 		if err := fsutil.AtomicWriteFile(fname, encodeLinesUTF16BEWithBOM(lines), fsutil.FilePerm); err != nil {
-			return err
+			return fmt.Errorf("write audit file %q: %w", filepath.Base(fname), err)
 		}
 	}
 	return nil

@@ -67,9 +67,7 @@ func Setup(cfg config.LoggingConfig, console io.Writer, extraHandlers ...slog.Ha
 			slog.New(base).Warn("OS native logging unavailable; falling back to console/syslog", "err", err)
 		} else if h != nil {
 			handlers = append(handlers, h)
-			if closeFn != nil {
-				closers = append(closers, closeFn)
-			}
+			closers = appendIfNonNil(closers, closeFn)
 		}
 	}
 
@@ -169,6 +167,23 @@ func writeSanitizedString(b *strings.Builder, s string) {
 	}
 }
 
+func appendIfNonNil(closers []func() error, fn func() error) []func() error {
+	if fn != nil {
+		return append(closers, fn)
+	}
+	return closers
+}
+
+func joinAttrPrefix(prefix, key string) string {
+	if key == "" {
+		return prefix
+	}
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
+}
+
 // appendFormattedAttrs formats baseAttrs and record attributes into b using
 // type-aware formatting (avoiding [fmt.Sprint] heap allocations for common types).
 func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Attr, r slog.Record, sanitizeNewlines bool) {
@@ -187,19 +202,8 @@ func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Att
 		}
 		v := a.Value.Resolve()
 		if v.Kind() == slog.KindGroup {
-			attrs := v.Group()
-			if len(attrs) == 0 {
-				return
-			}
-			nextPrefix := prefix
-			if a.Key != "" {
-				if nextPrefix == "" {
-					nextPrefix = a.Key
-				} else {
-					nextPrefix = nextPrefix + "." + a.Key
-				}
-			}
-			for _, ga := range attrs {
+			nextPrefix := joinAttrPrefix(prefix, a.Key)
+			for _, ga := range v.Group() {
 				writeAttr(nextPrefix, ga)
 			}
 			return
@@ -211,26 +215,7 @@ func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Att
 		}
 		writeStr(a.Key)
 		b.WriteByte('=')
-		switch v.Kind() {
-		case slog.KindString:
-			writeStr(v.String())
-		case slog.KindInt64:
-			b.Write(strconv.AppendInt(numBuf[:0], v.Int64(), 10))
-		case slog.KindUint64:
-			b.Write(strconv.AppendUint(numBuf[:0], v.Uint64(), 10))
-		case slog.KindBool:
-			b.Write(strconv.AppendBool(numBuf[:0], v.Bool()))
-		case slog.KindFloat64:
-			b.Write(strconv.AppendFloat(numBuf[:0], v.Float64(), 'g', -1, 64))
-		case slog.KindDuration:
-			b.WriteString(v.Duration().String())
-		case slog.KindTime:
-			b.WriteString(v.Time().UTC().Format(time.RFC3339))
-		case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
-			writeStr(fmt.Sprint(v.Any()))
-		default:
-			writeStr(fmt.Sprint(v.Any()))
-		}
+		appendAttrValue(b, v, &numBuf, writeStr)
 	}
 	for _, a := range baseAttrs {
 		writeAttr(group, a)
@@ -239,4 +224,27 @@ func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Att
 		writeAttr(group, a)
 		return true
 	})
+}
+
+func appendAttrValue(b *strings.Builder, v slog.Value, numBuf *[64]byte, writeStr func(string)) {
+	switch v.Kind() {
+	case slog.KindString:
+		writeStr(v.String())
+	case slog.KindInt64:
+		b.Write(strconv.AppendInt(numBuf[:0], v.Int64(), 10))
+	case slog.KindUint64:
+		b.Write(strconv.AppendUint(numBuf[:0], v.Uint64(), 10))
+	case slog.KindBool:
+		b.Write(strconv.AppendBool(numBuf[:0], v.Bool()))
+	case slog.KindFloat64:
+		b.Write(strconv.AppendFloat(numBuf[:0], v.Float64(), 'g', -1, 64))
+	case slog.KindDuration:
+		b.WriteString(v.Duration().String())
+	case slog.KindTime:
+		b.Write(v.Time().UTC().AppendFormat(numBuf[:0], time.RFC3339))
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+		writeStr(fmt.Sprint(v.Any()))
+	default:
+		writeStr(fmt.Sprint(v.Any()))
+	}
 }

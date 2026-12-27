@@ -28,22 +28,55 @@ const (
 	syslogSeverityWarn  = 4
 	syslogSeverityInfo  = 6
 	syslogSeverityDebug = 7
+	syslogFacilityShift = 8
+
+	// RFC 5424 numeric syslog facility codes.
+	facilityKern   = 0
+	facilityUser   = 1
+	facilityDaemon = 3
+	facilityAuth   = 4
+	facilitySyslog = 5
+	facilityLocal0 = 16
+	facilityLocal1 = 17
+	facilityLocal2 = 18
+	facilityLocal3 = 19
+	facilityLocal4 = 20
+	facilityLocal5 = 21
+	facilityLocal6 = 22
+	facilityLocal7 = 23
 )
 
-var syslogFacilities = map[string]int{
-	"kern":   0,
-	"user":   1,
-	"daemon": 3,
-	"auth":   4,
-	"syslog": 5,
-	"local0": 16,
-	"local1": 17,
-	"local2": 18,
-	"local3": 19,
-	"local4": 20,
-	"local5": 21,
-	"local6": 22,
-	"local7": 23,
+func parseSyslogFacility(name string) (int, bool) {
+	switch name {
+	case "kern":
+		return facilityKern, true
+	case "user":
+		return facilityUser, true
+	case "daemon":
+		return facilityDaemon, true
+	case "auth":
+		return facilityAuth, true
+	case "syslog":
+		return facilitySyslog, true
+	case "local0":
+		return facilityLocal0, true
+	case "local1":
+		return facilityLocal1, true
+	case "local2":
+		return facilityLocal2, true
+	case "local3":
+		return facilityLocal3, true
+	case "local4":
+		return facilityLocal4, true
+	case "local5":
+		return facilityLocal5, true
+	case "local6":
+		return facilityLocal6, true
+	case "local7":
+		return facilityLocal7, true
+	default:
+		return 0, false
+	}
 }
 
 type syslogConnState struct {
@@ -96,7 +129,7 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 	if facName == "" {
 		facName = defaultSyslogFacility
 	}
-	fac, ok := syslogFacilities[facName]
+	fac, ok := parseSyslogFacility(facName)
 	if !ok {
 		return nil, fmt.Errorf("unsupported syslog facility %q", cfg.Facility)
 	}
@@ -125,9 +158,6 @@ func (h *SyslogHandler) dialLocked(ctx context.Context) error {
 	if !h.state.lastDialFail.IsZero() && time.Since(h.state.lastDialFail) < syslogReconnectCooldown {
 		return fmt.Errorf("syslog %s://%s reconnect cooling down", h.network, h.address)
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	d := net.Dialer{Timeout: syslogDialTimeout}
 	c, err := d.DialContext(ctx, h.network, h.address)
 	if err != nil {
@@ -151,10 +181,13 @@ func (h *SyslogHandler) Close() error {
 	return nil
 }
 
+// Enabled reports whether records at lvl are forwarded to the syslog sink.
 func (h *SyslogHandler) Enabled(_ context.Context, lvl slog.Level) bool {
 	return lvl >= h.level
 }
 
+// Handle formats r as an RFC 5424 syslog message and writes it to the sink,
+// transparently reconnecting once if the existing connection fails.
 func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 	sev := syslogSeverityInfo
 	switch {
@@ -165,7 +198,7 @@ func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 	case r.Level <= slog.LevelDebug:
 		sev = syslogSeverityDebug
 	}
-	pri := h.facility*8 + sev
+	pri := h.facility*syslogFacilityShift + sev
 	ts := r.Time
 	if ts.IsZero() {
 		ts = time.Now()
@@ -216,12 +249,14 @@ func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 	return nil
 }
 
+// WithAttrs returns a shallow clone of h with attrs appended to every emitted record.
 func (h *SyslogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	cp := *h
 	cp.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
 	return &cp
 }
 
+// WithGroup returns a shallow clone of h that qualifies subsequent attributes with name.
 func (h *SyslogHandler) WithGroup(name string) slog.Handler {
 	cp := *h
 	if cp.group == "" {

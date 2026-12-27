@@ -15,17 +15,18 @@ import (
 )
 
 const (
-	defaultReadLimit     = 100
-	maxReadLimit         = 5000
-	scanInitBufSize      = 4096
-	minInboundRecordLen  = 5
-	shortBookingMinLen   = 22
-	bookingBadgeWidth    = 5
-	y0SevenDigitMinLen   = 12 // 7-digit badge + 3-char header + 2-digit group (e.g. "000011300410...")
-	y0SevenDigitBadgeLen = 7
-	y0CompactSeqStart    = 5
-	y0CompactSeqEnd      = 7
-	y0CompactGroupEnd    = 9
+	defaultReadLimit        = 100
+	maxReadLimit            = 5000
+	scanInitBufSize         = 4096
+	minInboundRecordLen     = 5
+	shortBookingMinLen      = 22
+	bookingBadgeWidth       = 5
+	y0SevenDigitMinLen      = 12 // 7-digit badge + 3-char header + 2-digit group (e.g. "000011300410...")
+	y0SevenDigitBadgeLen    = 7
+	y0CompactSeqStart       = 5
+	y0CompactSeqEnd         = 7
+	y0CompactGroupEnd       = 9
+	changeTypeOperatingMode = "operating_mode"
 )
 
 // ListFiles lists audit NDJSON files filtered by stream ("config", "terminal", or "" for both).
@@ -40,7 +41,7 @@ func ListFilesInDir(dir, stream string) ([]FileInfo, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("read audit dir %q: %w", dir, err)
 	}
 	stream = strings.ToLower(strings.TrimSpace(stream))
 	out := make([]FileInfo, 0, len(entries))
@@ -121,7 +122,7 @@ func readFilteredEntries[T any](
 	badge = strings.TrimLeft(strings.TrimSpace(badge), "0")
 	kindFilter = strings.ToLower(strings.TrimSpace(kindFilter))
 
-	return readAuditEntries(targets, fileName != "", clampLimit(limit), func(e T) bool {
+	return readAuditEntries(dir, targets, fileName != "", clampLimit(limit), func(e T) bool {
 		termID, termSecondary, addr, bdg, kind := extract(e)
 		if terminal != "" &&
 			!strings.Contains(strings.ToLower(termID), terminal) &&
@@ -139,37 +140,26 @@ func readFilteredEntries[T any](
 	})
 }
 
-func readAuditEntries[T any](targets []string, singleFile bool, limit int, match func(T) bool) ([]T, error) {
+// readAuditEntries reads matching NDJSON audit entries from targets contained inside dir
+// via kernel-enforced [os.OpenRoot] (eliminating TOCTOU symlink and path-traversal races).
+func readAuditEntries[T any](dir string, targets []string, singleFile bool, limit int, match func(T) bool) ([]T, error) {
+	if len(targets) == 0 {
+		return make([]T, 0), nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return make([]T, 0), nil
+		}
+		return nil, fmt.Errorf("open audit dir %q: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
 	out := make([]T, 0)
-	for _, path := range targets {
-		f, err := os.Open(path)
+	for _, name := range targets {
+		fileEntries, err := readAuditFile(root, name, match)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("open audit file %q: %w", filepath.Base(path), err)
-		}
-		fileEntries := make([]T, 0)
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, scanInitBufSize), scanMaxLineSize)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			var e T
-			if err := json.Unmarshal([]byte(line), &e); err != nil {
-				continue
-			}
-			if !match(e) {
-				continue
-			}
-			fileEntries = append(fileEntries, e)
-		}
-		scanErr := sc.Err()
-		_ = f.Close()
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan audit file %q: %w", filepath.Base(path), scanErr)
+			return nil, err
 		}
 		if singleFile {
 			if len(fileEntries) > limit {
@@ -188,17 +178,48 @@ func readAuditEntries[T any](targets []string, singleFile bool, limit int, match
 	return out, nil
 }
 
+func readAuditFile[T any](root *os.Root, name string, match func(T) bool) ([]T, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return make([]T, 0), nil
+		}
+		return nil, fmt.Errorf("open audit file %q: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fileEntries := make([]T, 0)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, scanInitBufSize), scanMaxLineSize)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e T
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		if match(e) {
+			fileEntries = append(fileEntries, e)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan audit file %q: %w", name, err)
+	}
+	return fileEntries, nil
+}
+
 func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error) {
 	if fileName != "" {
 		clean := filepath.Base(fileName)
 		if clean != fileName || !strings.HasPrefix(clean, prefix) || !strings.HasSuffix(clean, fileSuffix) {
 			return nil, fmt.Errorf("invalid %s audit file name %q", stream, fileName)
 		}
-		target := filepath.Join(dir, clean)
-		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Lstat(filepath.Join(dir, clean)); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("refusing to read symlink %s audit file %q", stream, fileName)
 		}
-		return []string{target}, nil
+		return []string{clean}, nil
 	}
 	files, err := ListFilesInDir(dir, stream)
 	if err != nil {
@@ -206,7 +227,7 @@ func resolveTargetsInDir(dir, stream, prefix, fileName string) ([]string, error)
 	}
 	targets := make([]string, 0, len(files))
 	for _, fi := range slices.Backward(files) {
-		targets = append(targets, filepath.Join(dir, fi.Name))
+		targets = append(targets, fi.Name)
 	}
 	return targets, nil
 }
@@ -255,11 +276,11 @@ func ParseOutboundCommand(record string) (string, string, string) {
 	case strings.HasPrefix(body, "U1"):
 		return "clock_sync", "", body[2:]
 	case body == "T0":
-		return "operating_mode", "", "Online"
+		return changeTypeOperatingMode, "", "Online"
 	case body == "T1":
-		return "operating_mode", "", "Offline"
+		return changeTypeOperatingMode, "", "Offline"
 	case body == "T2":
-		return "operating_mode", "", "Autonomous"
+		return changeTypeOperatingMode, "", "Autonomous"
 	case body == "T8":
 		return "program_read", "", ""
 	default:

@@ -1,3 +1,5 @@
+// Command sekid runs the Seki TermProto access-control & time-attendance daemon
+// with optional integrated TimeAccess SQL bridge and local management IPC.
 package main
 
 import (
@@ -71,16 +73,8 @@ func main() {
 	}
 }
 
-func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) error {
-	cfg, err := config.Load(f.cfgPath)
-	if err != nil {
-		return err
-	}
-	if f.readOnly {
-		cfg.ReadOnly = true
-	}
-
-	logCfg := cfg.Logging
+func applyLogFlags(base config.LoggingConfig, f daemonFlags) config.LoggingConfig {
+	logCfg := base
 	if f.foreground {
 		if f.logFormat == "" && logCfg.Format == "" {
 			logCfg.Format = "text"
@@ -108,108 +102,82 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	if f.syslogTag != "" {
 		logCfg.Syslog.Tag = f.syslogTag
 	}
+	return logCfg
+}
 
-	eventHub := control.NewEventHub(0)
-	logger, closeLog, err := logging.Setup(logCfg, os.Stderr, eventHub.LogHandler(slog.LevelDebug))
+type TimeAccessRuntime struct {
+	daemon     *seki.Daemon
+	dbProvider control.DBProvider
+	bridge     *TimeAccess.Bridge
+	store      *TimeAccess.BufferedStore
+}
+
+func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags, logger *slog.Logger) (TimeAccessRuntime, error) {
+	if strings.TrimSpace(f.TimeAccessCfgPath) == "" {
+		return TimeAccessRuntime{}, nil
+	}
+	accCfg, err := TimeAccess.LoadConfig(f.TimeAccessCfgPath)
 	if err != nil {
-		return err
+		return TimeAccessRuntime{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}
-	defer func() { _ = closeLog() }()
-	slog.SetDefault(logger)
-
-	endpoint := strings.TrimSpace(f.controlSocket)
-	if endpoint == "" {
-		endpoint = strings.TrimSpace(cfg.ControlSocket)
+	if accCfg.Mode == TimeAccess.ModeInMemory && accCfg.Seki == nil {
+		cfgCopy := cfg
+		accCfg.Seki = &cfgCopy
 	}
-	if endpoint == "" {
-		endpoint = control.DefaultEndpoint()
+	var transport TimeAccess.Transport
+	if accCfg.Mode == TimeAccess.ModeInMemory {
+		// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
+		tOpts := []seki.Option{
+			seki.WithAppPush(false),
+			seki.WithHelperServer(false),
+		}
+		if f.readOnly || cfg.ReadOnly {
+			tOpts = append(tOpts, seki.WithReadOnly(true))
+		}
+		logger.InfoContext(ctx, "TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
+			"read_only", f.readOnly || cfg.ReadOnly || accCfg.Seki.ReadOnly)
+		transport = TimeAccess.NewInMemoryTransport(accCfg, logger, tOpts...)
 	}
-
-	var (
-		daemon     *seki.Daemon
-		dbProvider control.DBProvider
-		accBridge  *TimeAccess.Bridge
-		accStore   *TimeAccess.BufferedStore
-	)
-
-	if strings.TrimSpace(f.TimeAccessCfgPath) != "" {
-		accCfg, err := TimeAccess.LoadConfig(f.TimeAccessCfgPath)
-		if err != nil {
-			return fmt.Errorf("load TimeAccess config: %w", err)
-		}
-		if accCfg.Mode == TimeAccess.ModeInMemory && accCfg.Seki == nil {
-			cfgCopy := cfg
-			accCfg.Seki = &cfgCopy
-		}
-		var transport TimeAccess.Transport
-		if accCfg.Mode == TimeAccess.ModeInMemory {
-			// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
-			tOpts := []seki.Option{
-				seki.WithAppPush(false),
-				seki.WithHelperServer(false),
-			}
-			if f.readOnly || cfg.ReadOnly {
-				tOpts = append(tOpts, seki.WithReadOnly(true))
-			}
-			logger.Info("TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
-				"read_only", f.readOnly || cfg.ReadOnly || accCfg.Seki.ReadOnly)
-			transport = TimeAccess.NewInMemoryTransport(accCfg, logger, tOpts...)
-		}
-		rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
-		if err != nil {
-			return fmt.Errorf("init TimeAccess sql store: %w", err)
-		}
-		bufPath := strings.TrimSpace(accCfg.BufferFile)
-		if bufPath == "" {
-			dir := accCfg.AuditDir
-			if dir == "" {
-				dir = cfg.DataDir
-			}
-			bufPath = filepath.Join(dir, TimeAccess.DefaultBufferFileName)
-		}
-		accStore, err = TimeAccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
-		if err != nil {
-			_ = rawStore.Close()
-			return fmt.Errorf("init TimeAccess booking buffer: %w", err)
-		}
-		accBridge, err = TimeAccess.NewBridge(accCfg, accStore, transport, logger)
-		if err != nil {
-			_ = accStore.Close()
-			return fmt.Errorf("init TimeAccess bridge: %w", err)
-		}
-		accStore.StartReplay(ctx)
-		if err := accBridge.Start(ctx); err != nil {
-			_ = accStore.Close()
-			return fmt.Errorf("start TimeAccess bridge: %w", err)
-		}
-		if inmem, ok := accBridge.Transport().(*TimeAccess.InMemoryTransport); ok {
-			daemon = inmem.Daemon()
-		}
-		dbProvider = &TimeAccessDBProvider{
-			cfg:    accCfg,
-			store:  accStore,
-			bridge: accBridge,
-		}
+	rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
+	if err != nil {
+		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess sql store: %w", err)
 	}
-
-	if daemon == nil {
-		dOpts := []seki.Option{seki.WithLogger(logger)}
-		if f.readOnly {
-			dOpts = append(dOpts, seki.WithReadOnly(true))
+	bufPath := strings.TrimSpace(accCfg.BufferFile)
+	if bufPath == "" {
+		dir := accCfg.AuditDir
+		if dir == "" {
+			dir = cfg.DataDir
 		}
-		daemon, err = seki.New(cfg, dOpts...)
-		if err != nil {
-			cleanupTimeAccess(ctx, accBridge, accStore)
-			return err
-		}
-		if err := daemon.Start(ctx); err != nil {
-			cleanupTimeAccess(ctx, accBridge, accStore)
-			return err
-		}
+		bufPath = filepath.Join(dir, TimeAccess.DefaultBufferFileName)
 	}
+	accStore, err := TimeAccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
+	if err != nil {
+		_ = rawStore.Close()
+		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess booking buffer: %w", err)
+	}
+	accBridge, err := TimeAccess.NewBridge(accCfg, accStore, transport, logger)
+	if err != nil {
+		_ = accStore.Close()
+		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess bridge: %w", err)
+	}
+	accStore.StartReplay(ctx)
+	if err := accBridge.Start(ctx); err != nil {
+		_ = accStore.Close()
+		return TimeAccessRuntime{}, fmt.Errorf("start TimeAccess bridge: %w", err)
+	}
+	var daemon *seki.Daemon
+	if inmem, ok := accBridge.Transport().(*TimeAccess.InMemoryTransport); ok {
+		daemon = inmem.Daemon()
+	}
+	return TimeAccessRuntime{
+		daemon:     daemon,
+		dbProvider: &TimeAccessDBProvider{cfg: accCfg, store: accStore, bridge: accBridge},
+		bridge:     accBridge,
+		store:      accStore,
+	}, nil
+}
 
-	ctrlSrv := control.NewServer(endpoint, version, daemon, dbProvider, logger)
-	ctrlSrv.SetEventHub(eventHub)
+func registerReloadHandlers(ctrlSrv *control.Server, daemon *seki.Daemon, cfgPath string) {
 	type reloadSummary struct {
 		terminals control.TerminalReloadResponse
 		doors     control.DoorReloadResponse
@@ -219,13 +187,13 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	reloadAll := func() (reloadSummary, error) {
 		reloadMu.Lock()
 		defer reloadMu.Unlock()
-		newCfg, loadErr := config.Load(f.cfgPath)
+		newCfg, loadErr := config.Load(cfgPath)
 		if loadErr != nil {
-			return reloadSummary{}, fmt.Errorf("load %s: %w", f.cfgPath, loadErr)
+			return reloadSummary{}, fmt.Errorf("load %s: %w", cfgPath, loadErr)
 		}
 		tAdd, tUpd, tRem, reloadErr := daemon.ReloadTerminals(newCfg.Terminals)
 		if reloadErr != nil {
-			return reloadSummary{}, reloadErr
+			return reloadSummary{}, fmt.Errorf("reload terminals: %w", reloadErr)
 		}
 		dAdd, dUpd, dRem := daemon.ReloadDoors(newCfg.Doors)
 		agAdd, agUpd, agRem := daemon.ReloadAccessGroups(newCfg.AccessGroups)
@@ -237,22 +205,56 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		}, nil
 	}
 	ctrlSrv.SetTerminalReloader(func(_ context.Context) (control.TerminalReloadResponse, error) {
-		sum, reloadErr := reloadAll()
-		return sum.terminals, reloadErr
+		sum, err := reloadAll()
+		return sum.terminals, err
 	})
 	ctrlSrv.SetDoorReloader(func(_ context.Context) (control.DoorReloadResponse, error) {
-		sum, reloadErr := reloadAll()
-		return sum.doors, reloadErr
+		sum, err := reloadAll()
+		return sum.doors, err
 	})
 	ctrlSrv.SetGroupReloader(func(_ context.Context) (control.GroupReloadResponse, error) {
-		sum, reloadErr := reloadAll()
-		return sum.groups, reloadErr
+		sum, err := reloadAll()
+		return sum.groups, err
 	})
+}
+
+func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) error {
+	cfg, err := config.Load(f.cfgPath)
+	if err != nil {
+		return fmt.Errorf("load config %q: %w", f.cfgPath, err)
+	}
+	if f.readOnly {
+		cfg.ReadOnly = true
+	}
+
+	eventHub := control.NewEventHub(0)
+	//nolint:contextcheck // logging.Setup initializes static sinks before daemon lifecycle begins
+	logger, closeLog, err := logging.Setup(applyLogFlags(cfg.Logging, f), os.Stderr, eventHub.LogHandler(slog.LevelDebug))
+	if err != nil {
+		return fmt.Errorf("setup logging: %w", err)
+	}
+	defer func() { _ = closeLog() }()
+	slog.SetDefault(logger)
+
+	endpoint := resolveControlEndpoint(f.controlSocket, cfg.ControlSocket)
+	accRT, err := startTimeAccessBridge(ctx, cfg, f, logger)
+	if err != nil {
+		return err
+	}
+	daemon, err := ensureDaemonStarted(ctx, accRT, cfg, f.readOnly, logger)
+	if err != nil {
+		return err
+	}
+
+	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
+	ctrlSrv.SetEventHub(eventHub)
+	//nolint:contextcheck // ReloadTerminals spawns background actors owned by the daemon lifecycle, not the IPC request ctx
+	registerReloadHandlers(ctrlSrv, daemon, f.cfgPath)
 	if err := ctrlSrv.Start(ctx); err != nil {
 		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 		_ = daemon.Stop(shutCtx)
 		cancel()
-		cleanupTimeAccess(ctx, accBridge, accStore)
+		cleanupTimeAccess(ctx, accRT.bridge, accRT.store)
 		return fmt.Errorf("start control IPC: %w", err)
 	}
 
@@ -261,7 +263,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		"client", cfg.ClientName,
 		"stream", cfg.StreamName,
 		"control_socket", endpoint,
-		"TimeAccess_db", dbProvider != nil,
+		"TimeAccess_db", accRT.dbProvider != nil,
 		"read_only", cfg.ReadOnly,
 	)
 	if notifyReady != nil {
@@ -270,7 +272,40 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 
 	<-ctx.Done()
 	logger.InfoContext(ctx, "sekid shutting down")
+	return shutdownDaemon(ctx, ctrlSrv, daemon, accRT, logger)
+}
 
+func resolveControlEndpoint(flagVal, cfgVal string) string {
+	if ep := strings.TrimSpace(flagVal); ep != "" {
+		return ep
+	}
+	if ep := strings.TrimSpace(cfgVal); ep != "" {
+		return ep
+	}
+	return control.DefaultEndpoint()
+}
+
+func ensureDaemonStarted(ctx context.Context, accRT TimeAccessRuntime, cfg config.Config, readOnly bool, logger *slog.Logger) (*seki.Daemon, error) {
+	if accRT.daemon != nil {
+		return accRT.daemon, nil
+	}
+	dOpts := []seki.Option{seki.WithLogger(logger)}
+	if readOnly {
+		dOpts = append(dOpts, seki.WithReadOnly(true))
+	}
+	daemon, err := seki.New(cfg, dOpts...)
+	if err != nil {
+		cleanupTimeAccess(ctx, accRT.bridge, accRT.store)
+		return nil, fmt.Errorf("init daemon: %w", err)
+	}
+	if err := daemon.Start(ctx); err != nil {
+		cleanupTimeAccess(ctx, accRT.bridge, accRT.store)
+		return nil, fmt.Errorf("start daemon: %w", err)
+	}
+	return daemon, nil
+}
+
+func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.Daemon, accRT TimeAccessRuntime, logger *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 
@@ -278,8 +313,8 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	if err := ctrlSrv.Stop(shutCtx); err != nil {
 		errs = append(errs, fmt.Errorf("control IPC stop: %w", err))
 	}
-	if accBridge != nil {
-		if err := accBridge.Stop(shutCtx); err != nil {
+	if accRT.bridge != nil {
+		if err := accRT.bridge.Stop(shutCtx); err != nil {
 			errs = append(errs, fmt.Errorf("TimeAccess bridge stop: %w", err))
 		}
 	}
@@ -287,16 +322,16 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	if err := daemon.Stop(shutCtx); err != nil {
 		errs = append(errs, fmt.Errorf("daemon stop: %w", err))
 	}
-	if accStore != nil {
-		if err := accStore.Close(); err != nil {
+	if accRT.store != nil {
+		if err := accRT.store.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("TimeAccess store close: %w", err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		logger.Warn("sekid stopped with errors", "err", err)
+		logger.WarnContext(shutCtx, "sekid stopped with errors", "err", err)
 		return err
 	}
-	logger.Info("sekid stopped cleanly")
+	logger.InfoContext(shutCtx, "sekid stopped cleanly")
 	return nil
 }
 
@@ -379,21 +414,40 @@ func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 }
 
 func (p *TimeAccessDBProvider) TriggerSync(ctx context.Context) error {
-	return p.bridge.SyncNow(ctx, nil)
+	if err := p.bridge.SyncNow(ctx, nil); err != nil {
+		return fmt.Errorf("trigger TimeAccess sync: %w", err)
+	}
+	return nil
 }
 
 func (p *TimeAccessDBProvider) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
-	return p.store.LoadBadgeDirectory(ctx)
+	out, err := p.store.LoadBadgeDirectory(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load badge directory: %w", err)
+	}
+	return out, nil
 }
 
 func (p *TimeAccessDBProvider) ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
-	return p.store.LoadActiveTerminals(ctx)
+	out, err := p.store.LoadActiveTerminals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load active terminals: %w", err)
+	}
+	return out, nil
 }
 
 func (p *TimeAccessDBProvider) ListAccessGroups(ctx context.Context) ([]TimeAccess.AccessGroup, error) {
-	return p.store.LoadAccessGroups(ctx)
+	out, err := p.store.LoadAccessGroups(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load access groups: %w", err)
+	}
+	return out, nil
 }
 
 func (p *TimeAccessDBProvider) ListAccessRules(ctx context.Context) ([]TimeAccess.AccessRule, error) {
-	return p.store.LoadAccessRules(ctx)
+	out, err := p.store.LoadAccessRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load access rules: %w", err)
+	}
+	return out, nil
 }

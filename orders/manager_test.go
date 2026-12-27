@@ -96,8 +96,7 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 		status: TermProto.AckStatusOK, // 0x0003 real hardware ACK
 	}
 	mgr := NewManager(cfg, store, sender, logger)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr.Start(ctx)
 	defer mgr.Stop()
 

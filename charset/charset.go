@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"unicode/utf16"
@@ -21,27 +22,59 @@ const (
 	// DIN66003 maps German umlauts/eszett onto legacy 7-bit DIN 66003
 	// positions used by 7-bit DIN 66003 TermProto-compatible terminals.
 	DIN66003 Encoding = "DIN66003"
+
+	// 7-bit German DIN 66003 national replacement byte positions.
+	din66003UpperA byte = 0x5B // '[' -> 'Ä'
+	din66003UpperO byte = 0x5C // '\' -> 'Ö'
+	din66003UpperU byte = 0x5D // ']' -> 'Ü'
+	din66003LowerA byte = 0x7B // '{' -> 'ä'
+	din66003LowerO byte = 0x7C // '|' -> 'ö'
+	din66003LowerU byte = 0x7D // '}' -> 'ü'
+	din66003SharpS byte = 0x7E // '~' -> 'ß'
+
+	utf16BytesPerUnit = 2
 )
 
-// din66003ToRune maps 7-bit German DIN 66003 special bytes to Unicode.
-var din66003ToRune = map[byte]rune{
-	0x5B: 'Ä', // '['
-	0x5C: 'Ö', // '\'
-	0x5D: 'Ü', // ']'
-	0x7B: 'ä', // '{'
-	0x7C: 'ö', // '|'
-	0x7D: 'ü', // '}'
-	0x7E: 'ß', // '~'
+func decodeDIN66003(c byte) (rune, bool) {
+	switch c {
+	case din66003UpperA:
+		return 'Ä', true
+	case din66003UpperO:
+		return 'Ö', true
+	case din66003UpperU:
+		return 'Ü', true
+	case din66003LowerA:
+		return 'ä', true
+	case din66003LowerO:
+		return 'ö', true
+	case din66003LowerU:
+		return 'ü', true
+	case din66003SharpS:
+		return 'ß', true
+	default:
+		return 0, false
+	}
 }
 
-var runeToDIN66003 = map[rune]byte{
-	'Ä': 0x5B,
-	'Ö': 0x5C,
-	'Ü': 0x5D,
-	'ä': 0x7B,
-	'ö': 0x7C,
-	'ü': 0x7D,
-	'ß': 0x7E,
+func encodeDIN66003(r rune) (byte, bool) {
+	switch r {
+	case 'Ä':
+		return din66003UpperA, true
+	case 'Ö':
+		return din66003UpperO, true
+	case 'Ü':
+		return din66003UpperU, true
+	case 'ä':
+		return din66003LowerA, true
+	case 'ö':
+		return din66003LowerO, true
+	case 'ü':
+		return din66003LowerU, true
+	case 'ß':
+		return din66003SharpS, true
+	default:
+		return 0, false
+	}
 }
 
 // Decode converts raw terminal bytes into a UTF-8 Go string using enc.
@@ -53,7 +86,7 @@ func Decode(raw []byte, enc Encoding) string {
 	b.Grow(len(raw))
 	for _, c := range raw {
 		if enc == DIN66003 {
-			if r, ok := din66003ToRune[c]; ok {
+			if r, ok := decodeDIN66003(c); ok {
 				b.WriteRune(r)
 				continue
 			}
@@ -74,7 +107,7 @@ func Encode(s string, enc Encoding) []byte {
 		r, sz := utf8.DecodeRuneInString(s)
 		s = s[sz:]
 		if enc == DIN66003 {
-			if b, ok := runeToDIN66003[r]; ok {
+			if b, ok := encodeDIN66003(r); ok {
 				out = append(out, b)
 				continue
 			}
@@ -139,17 +172,17 @@ func DecodeUTF16BE(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-		raw = raw[2:]
+	if len(raw) >= utf16BytesPerUnit && raw[0] == 0xFE && raw[1] == 0xFF {
+		raw = raw[utf16BytesPerUnit:]
 	}
-	n := len(raw) / 2
+	n := len(raw) / utf16BytesPerUnit
 	if n == 0 {
 		return ""
 	}
 	// Fast path for pure 7-bit ASCII UTF-16BE (common for XML commands and <ACK>).
 	allASCII := true
 	for i := range n {
-		if raw[i*2] != 0x00 || raw[i*2+1] >= utf8.RuneSelf {
+		if raw[i*utf16BytesPerUnit] != 0x00 || raw[i*utf16BytesPerUnit+1] >= utf8.RuneSelf {
 			allASCII = false
 			break
 		}
@@ -157,7 +190,7 @@ func DecodeUTF16BE(raw []byte) string {
 	if allASCII {
 		out := make([]byte, n)
 		for i := range n {
-			out[i] = raw[i*2+1]
+			out[i] = raw[i*utf16BytesPerUnit+1]
 		}
 		return string(out)
 	}
@@ -169,7 +202,7 @@ func DecodeUTF16BE(raw []byte) string {
 		u16 = make([]uint16, n)
 	}
 	for i := range n {
-		u16[i] = binary.BigEndian.Uint16(raw[i*2:])
+		u16[i] = binary.BigEndian.Uint16(raw[i*utf16BytesPerUnit:])
 	}
 	return string(utf16.Decode(u16))
 }
@@ -180,10 +213,10 @@ func DecodeUTF16LE(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		raw = raw[2:]
+	if len(raw) >= utf16BytesPerUnit && raw[0] == 0xFF && raw[1] == 0xFE {
+		raw = raw[utf16BytesPerUnit:]
 	}
-	n := len(raw) / 2
+	n := len(raw) / utf16BytesPerUnit
 	if n == 0 {
 		return ""
 	}
@@ -195,7 +228,7 @@ func DecodeUTF16LE(raw []byte) string {
 		u16 = make([]uint16, n)
 	}
 	for i := range n {
-		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
+		u16[i] = binary.LittleEndian.Uint16(raw[i*utf16BytesPerUnit:])
 	}
 	return string(utf16.Decode(u16))
 }
@@ -203,7 +236,7 @@ func DecodeUTF16LE(raw []byte) string {
 // EncodeUTF16LEWithBOM encodes s as UTF-16 Little-Endian prefixed with a 0xFF 0xFE BOM,
 // matching LegacyBridge's PARA.rec and ZUTRITT.* staging files.
 func EncodeUTF16LEWithBOM(s string) []byte {
-	out := make([]byte, 2, 2+len(s)*2)
+	out := make([]byte, utf16BytesPerUnit, utf16BytesPerUnit+len(s)*utf16BytesPerUnit)
 	out[0], out[1] = 0xFF, 0xFE
 	for _, r := range s {
 		if r >= 0 && r <= utf16MaxBMP && (r < utf16SurrLo || r > utf16SurrHi) {
@@ -223,41 +256,28 @@ func EncodeUTF16LEWithBOM(s string) []byte {
 // If scratch is non-nil, its backing array is reused across calls to reduce allocations.
 func ReadUTF16BELine(r *bufio.Reader, maxBytes, maxLeadingNULs int, scratch *[]byte) (string, error) {
 	var stackBuf [128]byte
-	var raw []byte
+	raw := stackBuf[:0]
 	if scratch != nil {
 		raw = (*scratch)[:0]
-	} else {
-		raw = stackBuf[:0]
+		defer func() { *scratch = raw }()
 	}
-	var pair [2]byte
+	var pair [utf16BytesPerUnit]byte
 	leadingNULs := 0
 	for len(raw) < maxBytes {
 		if _, err := io.ReadFull(r, pair[:]); err != nil {
-			if scratch != nil {
-				*scratch = raw
-			}
-			return "", err
+			return "", fmt.Errorf("read UTF-16BE code unit: %w", err)
 		}
 		if len(raw) == 0 && pair[0] == 0x00 && pair[1] == 0x00 {
 			leadingNULs++
 			if leadingNULs > maxLeadingNULs {
-				if scratch != nil {
-					*scratch = raw
-				}
 				return "", errors.New("UTF-16BE line exceeded max leading NUL padding")
 			}
 			continue
 		}
 		raw = append(raw, pair[0], pair[1])
 		if pair[0] == 0x00 && pair[1] == '\n' {
-			if scratch != nil {
-				*scratch = raw
-			}
 			return DecodeUTF16BE(raw), nil
 		}
-	}
-	if scratch != nil {
-		*scratch = raw
 	}
 	return "", errors.New("UTF-16BE line exceeded max length")
 }

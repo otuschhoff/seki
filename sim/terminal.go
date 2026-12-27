@@ -5,6 +5,7 @@ package sim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -44,15 +45,15 @@ func NewTerminal(listenAddr, serverAddr string, logger *slog.Logger) (*Terminal,
 	}
 	laddr, err := net.ResolveUDPAddr("udp", listenAddr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve listen addr %q: %w", listenAddr, err)
 	}
 	saddr, err := net.ResolveUDPAddr("udp", serverAddr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve server addr %q: %w", serverAddr, err)
 	}
 	conn, err := net.ListenUDP("udp", laddr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listen udp %q: %w", listenAddr, err)
 	}
 	return &Terminal{
 		serverAddr: saddr,
@@ -66,11 +67,9 @@ func NewTerminal(listenAddr, serverAddr string, logger *slog.Logger) (*Terminal,
 func (t *Terminal) Start(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
-	t.wg.Add(1)
-	go func() {
-		defer t.wg.Done()
+	t.wg.Go(func() {
 		t.loop(runCtx)
-	}()
+	})
 }
 
 // Stop closes the simulated terminal socket.
@@ -87,10 +86,12 @@ func (t *Terminal) Stop() error {
 func (t *Terminal) SendConfigRequest(version uint16) error {
 	raw, err := TermProto.Encode(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigRequest, ConfigVersion: version})
 	if err != nil {
-		return err
+		return fmt.Errorf("encode ConfigRequest: %w", err)
 	}
-	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
-	return err
+	if _, err := t.conn.WriteToUDP(raw, t.serverAddr); err != nil {
+		return fmt.Errorf("send ConfigRequest: %w", err)
+	}
+	return nil
 }
 
 // SendStatus sends a 68-byte Status heartbeat (expects LivePulse).
@@ -101,10 +102,12 @@ func (t *Terminal) SendStatus() error {
 	t.mu.Unlock()
 	raw, err := TermProto.Encode(TermProto.Packet{Seq: seq, Type: TermProto.BlockDataEight, HasPayload: false})
 	if err != nil {
-		return err
+		return fmt.Errorf("encode Status: %w", err)
 	}
-	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
-	return err
+	if _, err := t.conn.WriteToUDP(raw, t.serverAddr); err != nil {
+		return fmt.Errorf("send Status: %w", err)
+	}
+	return nil
 }
 
 // SendBooking sends a DataEight booking record (expects DataEightAck).
@@ -120,14 +123,16 @@ func (t *Terminal) SendBooking(record string) (uint16, error) {
 		RawPayload: charset.Encode(record, t.enc),
 	})
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("encode DataEight booking: %w", err)
 	}
-	_, err = t.conn.WriteToUDP(raw, t.serverAddr)
-	return seq, err
+	if _, err := t.conn.WriteToUDP(raw, t.serverAddr); err != nil {
+		return seq, fmt.Errorf("send DataEight booking: %w", err)
+	}
+	return seq, nil
 }
 
 // Snapshot returns a copy of all records received via DataEleven/DataTwelve and ACK stats.
-func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []uint16, livePulses int) {
+func (t *Terminal) Snapshot() (bool, []string, []uint16, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	recs := append([]string(nil), t.receivedRecs...)
@@ -138,7 +143,7 @@ func (t *Terminal) Snapshot() (configured bool, records []string, ackedSwipes []
 func (t *Terminal) loop(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
-			t.logger.Error("panic recovered in sim-terminal receive loop", "panic", r, "stack", string(debug.Stack()))
+			t.logger.ErrorContext(ctx, "panic recovered in sim-terminal receive loop", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	buf := make([]byte, simUDPReadBufSize)

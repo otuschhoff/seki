@@ -94,24 +94,9 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 			bl[b] = struct{}{}
 		}
 	}
-	spoolPath := ""
-	offsetPath := ""
-	var spoolFile *os.File
-	if cfg.SpoolFile != "" {
-		if filepath.IsAbs(cfg.SpoolFile) {
-			spoolPath = cfg.SpoolFile
-		} else {
-			spoolPath = filepath.Join(dataDir, cfg.SpoolFile)
-		}
-		offsetPath = spoolPath + ".offset"
-		if err := os.MkdirAll(filepath.Dir(spoolPath), fsutil.DirPerm); err != nil {
-			return nil, fmt.Errorf("create spool dir: %w", err)
-		}
-		var err error
-		spoolFile, err = os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
-		if err != nil {
-			return nil, fmt.Errorf("open spool file %q: %w", spoolPath, err)
-		}
+	spoolPath, offsetPath, spoolFile, err := openSpoolFile(cfg.SpoolFile, dataDir)
+	if err != nil {
+		return nil, err
 	}
 	lineSep := cfg.LineSeparator
 	if lineSep == "" {
@@ -176,8 +161,27 @@ func (c *Client) Stop() {
 }
 
 // Metrics returns counters for monitoring / InfluxDB export.
-func (c *Client) Metrics() (spooled, pushed, filtered, pushErrors uint64) {
+func (c *Client) Metrics() (uint64, uint64, uint64, uint64) {
 	return c.spooledTotal.Load(), c.pushedTotal.Load(), c.filteredTotal.Load(), c.pushErrorTotal.Load()
+}
+
+func openSpoolFile(spoolCfg, dataDir string) (string, string, *os.File, error) {
+	if spoolCfg == "" {
+		return "", "", nil, nil
+	}
+	spoolPath := spoolCfg
+	if !filepath.IsAbs(spoolCfg) {
+		spoolPath = filepath.Join(dataDir, spoolCfg)
+	}
+	if err := os.MkdirAll(filepath.Dir(spoolPath), fsutil.DirPerm); err != nil {
+		return "", "", nil, fmt.Errorf("create spool dir: %w", err)
+	}
+	//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational inspection by sekictl
+	f, err := os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("open spool file %q: %w", spoolPath, err)
+	}
+	return spoolPath, spoolPath + ".offset", f, nil
 }
 
 // IsBlacklisted reports whether record should be excluded from the booking spool
@@ -270,37 +274,35 @@ func (c *Client) safeDeliver(ctx context.Context, conn net.Conn, reader *bufio.R
 	return outConn, outReader, keepGoing
 }
 
-func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (net.Conn, *bufio.Reader, bool) {
-	for {
-		if ctx.Err() != nil {
-			return conn, reader, false
+func (c *Client) dialAndHandshake(ctx context.Context) (net.Conn, *bufio.Reader, error) {
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("dial LegacyBridge %s: %w", c.cfg.TargetAddr, err)
+	}
+	reader := bufio.NewReader(conn)
+	if c.connectFrame != "" {
+		if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
+			_ = conn.Close()
+			return nil, nil, fmt.Errorf("connect handshake with %s: %w", c.cfg.TargetAddr, err)
 		}
+	}
+	c.logger.InfoContext(ctx, "connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
+	return conn, reader, nil
+}
+
+func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (net.Conn, *bufio.Reader, bool) {
+	for ctx.Err() == nil {
 		if conn == nil {
 			var err error
-			conn, err = (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
+			conn, reader, err = c.dialAndHandshake(ctx)
 			if err != nil {
 				c.pushErrorTotal.Add(1)
-				c.logger.WarnContext(ctx, "dial LegacyBridge failed, retrying", "target", c.cfg.TargetAddr, "err", err)
+				c.logger.WarnContext(ctx, "LegacyBridge connect failed; retrying", "target", c.cfg.TargetAddr, "err", err)
 				if !sleepCtx(ctx, c.reconnectDelay) {
 					return nil, nil, false
 				}
 				continue
 			}
-			reader = bufio.NewReader(conn)
-			if c.connectFrame != "" {
-				if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
-					c.pushErrorTotal.Add(1)
-					c.logger.WarnContext(ctx, "LegacyBridge connect handshake failed; reconnecting", "target", c.cfg.TargetAddr, "err", err)
-					_ = conn.Close()
-					conn = nil
-					reader = nil
-					if !sleepCtx(ctx, c.reconnectDelay) {
-						return nil, nil, false
-					}
-					continue
-				}
-			}
-			c.logger.InfoContext(ctx, "connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 		}
 
 		if err := c.sendOne(ctx, conn, reader, record); err != nil {
@@ -317,6 +319,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 		c.pushedTotal.Add(1)
 		return conn, reader, true
 	}
+	return conn, reader, false
 }
 
 func (c *Client) encodeFrame(payload string) []byte {

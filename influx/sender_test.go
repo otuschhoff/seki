@@ -123,11 +123,14 @@ func TestSenderEnvTokenFallback(t *testing.T) {
 
 func TestSenderLineProtocolEscapesBackslash(t *testing.T) {
 	t.Parallel()
-	if got := escapeTagValue(`SiteA\AC=1,2 `); got != `SiteA\\AC\=1\,2\ ` {
+	if got := escapeTagValue(`SiteA\AC=1,2 ` + "\r\n"); got != `SiteA\\AC\=1\,2\ ` {
 		t.Fatalf("escapeTagValue = %q", got)
 	}
-	if got := measEscaper.Replace(`seki\prod,1 `); got != `seki\\prod\,1\ ` {
-		t.Fatalf("measEscaper = %q", got)
+	if got := escapeTagValue(""); got != defaultTagValue {
+		t.Fatalf("escapeTagValue(empty) = %q, want %q", got, defaultTagValue)
+	}
+	if got := escapeMeasurement(`seki\prod=1,2 ` + "\n"); got != `seki\\prod=1\,2\ ` {
+		t.Fatalf("escapeMeasurement = %q", got)
 	}
 }
 

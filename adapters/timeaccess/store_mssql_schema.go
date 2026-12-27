@@ -212,7 +212,7 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 	if err != nil {
 		return nil, fmt.Errorf("query badge directory: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []BadgeDirectoryEntry
 	for rows.Next() {

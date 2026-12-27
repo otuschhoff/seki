@@ -50,6 +50,8 @@ type coalesceKey struct {
 var ErrManagerStopped = errors.New("orders: manager stopped")
 
 // RecordSender abstracts TermProto.Engine for clean dependency injection and testing.
+//
+//nolint:interfacebloat // 6-method cohesive abstraction of TermProto.Engine capabilities required by Manager
 type RecordSender interface {
 	SendRecord(ctx context.Context, TermProtoAddr string, record string) (uint16, string, error)
 	SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error)
@@ -155,28 +157,24 @@ func (m *Manager) Start(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
+	m.wg.Go(func() {
 		defer func() {
 			if r := recover(); r != nil {
-				m.logger.Error("panic recovered in order worker", "panic", r, "stack", string(debug.Stack()))
+				m.logger.ErrorContext(runCtx, "panic recovered in order worker", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
 		m.worker(runCtx)
-	}()
+	})
 
 	if m.cfg.BackupTime != "" {
-		m.wg.Add(1)
-		go func() {
-			defer m.wg.Done()
+		m.wg.Go(func() {
 			defer func() {
 				if r := recover(); r != nil {
-					m.logger.Error("panic recovered in backup scheduler", "panic", r, "stack", string(debug.Stack()))
+					m.logger.ErrorContext(runCtx, "panic recovered in backup scheduler", "panic", r, "stack", string(debug.Stack()))
 				}
 			}()
 			m.backupLoop(runCtx)
-		}()
+		})
 	}
 }
 
@@ -193,7 +191,7 @@ func (m *Manager) Stop() {
 }
 
 // Metrics returns total submitted and failed order counts.
-func (m *Manager) Metrics() (total, failed uint64) {
+func (m *Manager) Metrics() (uint64, uint64) {
 	return m.ordersTotal.Load(), m.ordersFailed.Load()
 }
 
@@ -222,14 +220,9 @@ func (m *Manager) StartStream(_ context.Context, client, stream string) error {
 	return m.validStream(client, stream)
 }
 
-// SubmitOrder validates, persists, and enqueues req for sequential execution, returning
-// an Order with a strictly 23-character "ORDER_YYYYMMDDHHMMSSmmm" section identifier.
-// Redundant pending fileless sync orders (DateTimeWrite / DaylightSavingTime with the
-// same GID/DID/Subcommand) are coalesced onto the already-queued pending Order so
-// bursty callers share one terminal push while still observing its completion status.
-func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, error) {
+func (m *Manager) validateOrderRequest(req *OrderRequest) error {
 	if m.stopped.Load() {
-		return Order{}, ErrManagerStopped
+		return ErrManagerStopped
 	}
 	if req.Client == "" {
 		req.Client = m.cfg.ClientName
@@ -238,15 +231,27 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 		req.Stream = m.cfg.StreamName
 	}
 	if err := m.validStream(req.Client, req.Stream); err != nil {
-		return Order{}, err
+		return err
 	}
 	if len(req.Data) > maxStagingFileSz {
-		return Order{}, fmt.Errorf("order data exceeds %d byte limit", maxStagingFileSz)
+		return fmt.Errorf("order data exceeds %d byte limit", maxStagingFileSz)
 	}
 	if len(req.Data) == 0 && req.File != "" {
 		if _, err := m.stagingRelPath(req.File); err != nil {
-			return Order{}, err
+			return err
 		}
+	}
+	return nil
+}
+
+// SubmitOrder validates, persists, and enqueues req for sequential execution, returning
+// an Order with a strictly 23-character "ORDER_YYYYMMDDHHMMSSmmm" section identifier.
+// Redundant pending fileless sync orders (DateTimeWrite / DaylightSavingTime with the
+// same GID/DID/Subcommand) are coalesced onto the already-queued pending Order so
+// bursty callers share one terminal push while still observing its completion status.
+func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, error) {
+	if err := m.validateOrderRequest(&req); err != nil {
+		return Order{}, err
 	}
 
 	ck, coalesceable := makeCoalesceKey(req.OrderType, req.Subcommand, req.GID, req.DID)
@@ -286,9 +291,7 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 	}
 	select {
 	case <-ctx.Done():
-		if delErr := m.store.Delete(id); delErr != nil {
-			m.logger.ErrorContext(ctx, "failed rolling back canceled order", "order_id", id, "err", delErr)
-		}
+		m.rollbackUnqueuedOrder(ctx, id)
 		return Order{}, fmt.Errorf("submit order canceled: %w", ctx.Err())
 	case m.queue <- id:
 		if coalesceable {
@@ -297,10 +300,14 @@ func (m *Manager) SubmitOrder(ctx context.Context, req OrderRequest) (Order, err
 		m.ordersTotal.Add(1)
 		return o, nil
 	default:
-		if delErr := m.store.Delete(id); delErr != nil {
-			m.logger.ErrorContext(ctx, "failed rolling back unqueued order", "order_id", id, "err", delErr)
-		}
+		m.rollbackUnqueuedOrder(ctx, id)
 		return Order{}, errors.New("order queue full")
+	}
+}
+
+func (m *Manager) rollbackUnqueuedOrder(ctx context.Context, id string) {
+	if err := m.store.Delete(id); err != nil {
+		m.logger.ErrorContext(ctx, "failed rolling back unqueued order", "order_id", id, "err", err)
 	}
 }
 
@@ -345,8 +352,10 @@ func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid
 	if err := m.validStream(client, stream); err != nil {
 		return err
 	}
-	_, _, err := m.sender.SendToGIDDID(ctx, gid, did, record)
-	return err
+	if _, _, err := m.sender.SendToGIDDID(ctx, gid, did, record); err != nil {
+		return fmt.Errorf("send data record to %02d%02d: %w", gid, did, err)
+	}
+	return nil
 }
 
 // StreamHealth returns runtime health snapshots for all configured terminals.

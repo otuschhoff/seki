@@ -183,7 +183,7 @@ type SyslogConfig struct {
 	Facility string `json:"facility,omitempty"` // daemon, local0..local7 (default "daemon")
 }
 
-// Location returns the configured *time.Location for terminal clock/DST commands,
+// Location returns the configured *[time.Location] for terminal clock/DST commands,
 // falling back to [time.Local] when Timezone is empty or invalid.
 func (c Config) Location() *time.Location {
 	if tz := strings.TrimSpace(c.Timezone); tz != "" {

@@ -115,22 +115,24 @@ func (dw *dailyWriter) activeFileName() string {
 	return dw.prefix + dw.day + fileSuffix
 }
 
-func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (name string, rotated bool, err error) {
+func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, bool, error) {
 	dw.mu.Lock()
 	defer dw.mu.Unlock()
 	day := ts.UTC().Format(dayLayout)
+	rotated := false
 	if dw.file == nil || dw.day != day {
 		if dw.file != nil {
 			_ = dw.file.Close()
 			dw.file = nil
 		}
 		if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
-			return "", false, err
+			return "", false, fmt.Errorf("create audit dir %q: %w", dir, err)
 		}
 		fname := dw.prefix + day + fileSuffix
+		//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational access for sekictl
 		f, err := os.OpenFile(filepath.Join(dir, fname), os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
-			return "", false, err
+			return "", false, fmt.Errorf("open audit file %q: %w", fname, err)
 		}
 		dw.file = f
 		dw.day = day
@@ -140,7 +142,7 @@ func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (name string
 		_ = dw.file.Close()
 		dw.file = nil
 		dw.day = ""
-		return "", rotated, err
+		return "", rotated, fmt.Errorf("write audit line: %w", err)
 	}
 	return dw.prefix + day + fileSuffix, rotated, nil
 }
@@ -158,6 +160,7 @@ type Trail struct {
 
 	cfgWriter  dailyWriter
 	termWriter dailyWriter
+	bufPool    sync.Pool
 
 	retMu         sync.Mutex
 	maxBytes      int64
@@ -182,7 +185,12 @@ func New(dir string, configEnabled, terminalEnabled bool, maxBytes int64, logger
 		logger:     logger.With("component", "audit-trail"),
 		cfgWriter:  dailyWriter{prefix: configPrefix},
 		termWriter: dailyWriter{prefix: terminalPrefix},
-		maxBytes:   maxBytes,
+		bufPool: sync.Pool{
+			New: func() any {
+				return bytes.NewBuffer(make([]byte, 0, initAuditBufCap))
+			},
+		},
+		maxBytes: maxBytes,
 	}
 	t.configEnabled.Store(configEnabled)
 	t.terminalEnabled.Store(terminalEnabled)
@@ -241,29 +249,26 @@ func (t *Trail) Close() error {
 	return errors.Join(t.cfgWriter.close(), t.termWriter.close())
 }
 
-var auditBufPool = sync.Pool{
-	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 256))
-	},
-}
+const (
+	initAuditBufCap      = 256
+	maxPooledAuditBufCap = 8 * 1024
+)
 
-const maxPooledAuditBufCap = 8 * 1024
-
-func encodeAuditLine(ev any) ([]byte, func(), error) {
-	buf, ok := auditBufPool.Get().(*bytes.Buffer)
+func (t *Trail) encodeAuditLine(ev any) ([]byte, func(), error) {
+	buf, ok := t.bufPool.Get().(*bytes.Buffer)
 	if !ok {
-		buf = bytes.NewBuffer(make([]byte, 0, 256))
+		buf = bytes.NewBuffer(make([]byte, 0, initAuditBufCap))
 	}
 	buf.Reset()
 	if err := json.NewEncoder(buf).Encode(ev); err != nil {
 		if buf.Cap() <= maxPooledAuditBufCap {
-			auditBufPool.Put(buf)
+			t.bufPool.Put(buf)
 		}
-		return nil, func() {}, err
+		return nil, func() {}, fmt.Errorf("encode audit entry: %w", err)
 	}
 	release := func() {
 		if buf.Cap() <= maxPooledAuditBufCap {
-			auditBufPool.Put(buf)
+			t.bufPool.Put(buf)
 		}
 	}
 	return buf.Bytes(), release, nil
@@ -289,7 +294,7 @@ func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackSt
 	if sendErr != nil {
 		ev.Error = sendErr.Error()
 	}
-	raw, release, err := encodeAuditLine(ev)
+	raw, release, err := t.encodeAuditLine(ev)
 	if err != nil {
 		return
 	}
@@ -330,7 +335,7 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 		Seq:        seq,
 		Raw:        record,
 	}
-	raw, release, err := encodeAuditLine(ev)
+	raw, release, err := t.encodeAuditLine(ev)
 	if err != nil {
 		return
 	}
@@ -407,6 +412,21 @@ func (t *Trail) syncUsageLocked() {
 	t.termFileCount = termFiles
 }
 
+func tallyAuditFiles(files []FileInfo) (int64, int, int) {
+	var total int64
+	var cfgFiles, termFiles int
+	for _, f := range files {
+		total += f.SizeBytes
+		switch f.Stream {
+		case StreamConfig:
+			cfgFiles++
+		case StreamTerminal:
+			termFiles++
+		}
+	}
+	return total, cfgFiles, termFiles
+}
+
 func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 	files, err := ListFilesInDir(t.dir, "")
 	if err != nil {
@@ -419,38 +439,29 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 		}
 		return files[i].Name < files[j].Name
 	})
-	var total int64
-	var cfgFiles, termFiles int
+	total, cfgFiles, termFiles := tallyAuditFiles(files)
+	if t.maxBytes <= 0 || len(files) <= 1 {
+		t.currentBytes, t.cfgFileCount, t.termFileCount = total, cfgFiles, termFiles
+		return
+	}
 	for _, f := range files {
-		total += f.SizeBytes
+		if total <= t.maxBytes {
+			break
+		}
+		if f.Name == activeCfg || f.Name == activeTerm {
+			continue
+		}
+		if err := os.Remove(filepath.Join(t.dir, f.Name)); err != nil {
+			continue
+		}
+		total -= f.SizeBytes
 		switch f.Stream {
 		case StreamConfig:
-			cfgFiles++
+			cfgFiles--
 		case StreamTerminal:
-			termFiles++
+			termFiles--
 		}
+		t.retiredFiles.Add(1)
 	}
-	if t.maxBytes > 0 && len(files) > 1 {
-		for _, f := range files {
-			if total <= t.maxBytes {
-				break
-			}
-			if f.Name == activeCfg || f.Name == activeTerm {
-				continue
-			}
-			if err := os.Remove(filepath.Join(t.dir, f.Name)); err == nil {
-				total -= f.SizeBytes
-				switch f.Stream {
-				case StreamConfig:
-					cfgFiles--
-				case StreamTerminal:
-					termFiles--
-				}
-				t.retiredFiles.Add(1)
-			}
-		}
-	}
-	t.currentBytes = total
-	t.cfgFileCount = cfgFiles
-	t.termFileCount = termFiles
+	t.currentBytes, t.cfgFileCount, t.termFileCount = total, cfgFiles, termFiles
 }

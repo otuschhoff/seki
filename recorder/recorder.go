@@ -36,19 +36,16 @@ const (
 
 	minMaxBytes        int64 = 64 * 1024 // 64 KiB minimum cap
 	minSegmentBytes    int64 = 4096      // 4 KiB minimum per-file segment fallback
+	segmentHalfDivisor int64 = 2
 	filePrefix               = "rawio-"
 	fileSuffix               = ".ndjson"
 	scanMaxLineSize          = 256 * 1024
+	scanInitBufSize          = 4096
+	defaultReadLimit         = 100
+	maxReadLimit             = 5000
 	initRecordLineCap        = 256
 	maxPooledRecordCap       = 16 << 10
 )
-
-var recordLinePool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 0, initRecordLineCap)
-		return &b
-	},
-}
 
 // Entry is one raw UDP datagram captured in NDJSON format for inspection or replay.
 type Entry struct {
@@ -89,6 +86,7 @@ type Recorder struct {
 	enabled      atomic.Bool
 	entriesTotal atomic.Uint64
 	retiredFiles atomic.Uint64
+	linePool     sync.Pool
 
 	mu           sync.Mutex
 	maxBytes     int64
@@ -116,7 +114,7 @@ func New(dir string, enabled bool, maxBytes, segmentBytes int64, logger *slog.Lo
 		segmentBytes = DefaultSegmentBytes
 	}
 	if segmentBytes > maxBytes {
-		segmentBytes = maxBytes / 2
+		segmentBytes = maxBytes / segmentHalfDivisor
 		if segmentBytes < minSegmentBytes {
 			segmentBytes = maxBytes
 		}
@@ -129,6 +127,12 @@ func New(dir string, enabled bool, maxBytes, segmentBytes int64, logger *slog.Lo
 		logger:       logger.With("component", "raw-recorder"),
 		maxBytes:     maxBytes,
 		segmentBytes: segmentBytes,
+		linePool: sync.Pool{
+			New: func() any {
+				b := make([]byte, 0, initRecordLineCap)
+				return &b
+			},
+		},
 	}
 	r.enabled.Store(enabled)
 	if enabled {
@@ -180,7 +184,7 @@ func (r *Recorder) SetMaxBytes(maxBytes int64) error {
 	defer r.mu.Unlock()
 	r.maxBytes = maxBytes
 	if r.segmentBytes > maxBytes {
-		r.segmentBytes = maxBytes / 2
+		r.segmentBytes = maxBytes / segmentHalfDivisor
 		if r.segmentBytes < minSegmentBytes {
 			r.segmentBytes = maxBytes
 		}
@@ -197,7 +201,7 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 		return
 	}
 	now := time.Now().UTC()
-	bp, ok := recordLinePool.Get().(*[]byte)
+	bp, ok := r.linePool.Get().(*[]byte)
 	if !ok {
 		b := make([]byte, 0, initRecordLineCap)
 		bp = &b
@@ -206,7 +210,7 @@ func (r *Recorder) Record(dir string, peer netip.AddrPort, blockType, seq uint16
 	defer func() {
 		if cap(line) <= maxPooledRecordCap {
 			*bp = line[:0]
-			recordLinePool.Put(bp)
+			r.linePool.Put(bp)
 		}
 	}()
 
@@ -311,7 +315,7 @@ func ListFilesInDir(dir string) ([]FileInfo, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("read recording dir %q: %w", dir, err)
 	}
 	out := make([]FileInfo, 0, len(entries))
 	for _, de := range entries {
@@ -343,67 +347,37 @@ func (r *Recorder) ReadEntries(fileName string, limit int, dirFilter string) ([]
 }
 
 // ReadEntriesFromDir reads raw I/O entries from dir without constructing a Recorder writer.
+// Files are opened via kernel-enforced [os.OpenRoot] to eliminate symlink/traversal TOCTOU races.
 func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]Entry, error) {
 	if limit <= 0 {
-		limit = 100
+		limit = defaultReadLimit
 	}
-	if limit > 5000 {
-		limit = 5000
+	if limit > maxReadLimit {
+		limit = maxReadLimit
 	}
 	dirFilter = strings.ToLower(strings.TrimSpace(dirFilter))
 
-	var targets []string
-	if fileName != "" {
-		clean := filepath.Base(fileName)
-		if clean != fileName || !strings.HasPrefix(clean, filePrefix) || !strings.HasSuffix(clean, fileSuffix) {
-			return nil, fmt.Errorf("invalid recording file name %q", fileName)
-		}
-		target := filepath.Join(dir, clean)
-		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing to read symlink recording file %q", fileName)
-		}
-		targets = []string{target}
-	} else {
-		files, err := ListFilesInDir(dir)
-		if err != nil {
-			return nil, err
-		}
-		// Read newest files first until limit is satisfied.
-		for _, fi := range slices.Backward(files) {
-			targets = append(targets, filepath.Join(dir, fi.Name))
-		}
+	targets, err := resolveRecordingTargets(dir, fileName)
+	if err != nil {
+		return nil, err
 	}
+	if len(targets) == 0 {
+		return make([]Entry, 0), nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return make([]Entry, 0), nil
+		}
+		return nil, fmt.Errorf("open recording dir %q: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
 
 	out := make([]Entry, 0)
-	for _, path := range targets {
-		f, err := os.Open(path)
+	for _, name := range targets {
+		fileEntries, err := readRecordingFile(root, name, dirFilter)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("open recording %q: %w", filepath.Base(path), err)
-		}
-		fileEntries := make([]Entry, 0)
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 4096), scanMaxLineSize)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			var e Entry
-			if err := json.Unmarshal([]byte(line), &e); err != nil {
-				continue
-			}
-			if dirFilter != "" && !strings.EqualFold(e.Direction, dirFilter) {
-				continue
-			}
-			fileEntries = append(fileEntries, e)
-		}
-		scanErr := sc.Err()
-		_ = f.Close()
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan recording %q: %w", filepath.Base(path), scanErr)
+			return nil, err
 		}
 		if fileName != "" {
 			if len(fileEntries) > limit {
@@ -411,7 +385,6 @@ func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]En
 			}
 			return fileEntries, nil
 		}
-		// Newest entries from newest files.
 		for i := len(fileEntries) - 1; i >= 0 && len(out) < limit; i-- {
 			out = append(out, fileEntries[i])
 		}
@@ -419,11 +392,63 @@ func ReadEntriesFromDir(dir, fileName string, limit int, dirFilter string) ([]En
 			break
 		}
 	}
-	// Reverse back into chronological order for readable display.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out, nil
+}
+
+func resolveRecordingTargets(dir, fileName string) ([]string, error) {
+	if fileName != "" {
+		clean := filepath.Base(fileName)
+		if clean != fileName || !strings.HasPrefix(clean, filePrefix) || !strings.HasSuffix(clean, fileSuffix) {
+			return nil, fmt.Errorf("invalid recording file name %q", fileName)
+		}
+		if info, err := os.Lstat(filepath.Join(dir, clean)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to read symlink recording file %q", fileName)
+		}
+		return []string{clean}, nil
+	}
+	files, err := ListFilesInDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]string, 0, len(files))
+	for _, fi := range slices.Backward(files) {
+		targets = append(targets, fi.Name)
+	}
+	return targets, nil
+}
+
+func readRecordingFile(root *os.Root, name, dirFilter string) ([]Entry, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return make([]Entry, 0), nil
+		}
+		return nil, fmt.Errorf("open recording %q: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fileEntries := make([]Entry, 0)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, scanInitBufSize), scanMaxLineSize)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		if dirFilter != "" && !strings.EqualFold(e.Direction, dirFilter) {
+			continue
+		}
+		fileEntries = append(fileEntries, e)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan recording %q: %w", name, err)
+	}
+	return fileEntries, nil
 }
 
 func (r *Recorder) rotateLocked(now time.Time) error {
@@ -431,14 +456,19 @@ func (r *Recorder) rotateLocked(now time.Time) error {
 		r.logger.Warn("failed closing previous recording segment on rotate", "err", err)
 	}
 	if err := os.MkdirAll(r.dir, fsutil.DirPerm); err != nil {
-		return err
+		return fmt.Errorf("create recorder dir %q: %w", r.dir, err)
 	}
+	root, err := os.OpenRoot(r.dir)
+	if err != nil {
+		return fmt.Errorf("open recorder root %q: %w", r.dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
 	r.seqCounter++
 	name := fmt.Sprintf("%s%s-%04d%s", filePrefix, now.UTC().Format("20060102-150405Z"), r.seqCounter, fileSuffix)
-	path := filepath.Join(r.dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 	if err != nil {
-		return err
+		return fmt.Errorf("open recording segment %q: %w", name, err)
 	}
 	r.curFile = f
 	r.curName = name

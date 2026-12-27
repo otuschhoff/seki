@@ -32,21 +32,21 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return fmt.Errorf("write temp file %q: %w", tmpPath, err)
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
-		return err
+		return fmt.Errorf("chmod temp file %q: %w", tmpPath, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return err
+		return fmt.Errorf("sync temp file %q: %w", tmpPath, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return fmt.Errorf("close temp file %q: %w", tmpPath, err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return err
+		return fmt.Errorf("rename temp file to %q: %w", path, err)
 	}
 	cleanup = false
 	return nil

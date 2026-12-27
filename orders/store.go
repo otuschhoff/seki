@@ -46,8 +46,8 @@ type Order struct {
 	RecordsTotal int       `json:"records_total"`
 	ErrorMessage string    `json:"error_message,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
-	StartedAt    time.Time `json:"started_at,omitempty"`
-	FinishedAt   time.Time `json:"finished_at,omitempty"`
+	StartedAt    time.Time `json:"started_at,omitzero"`
+	FinishedAt   time.Time `json:"finished_at,omitzero"`
 }
 
 // Store persists Orders in an atomic JSON file.
@@ -66,6 +66,7 @@ func NewStore(path string) (*Store, error) {
 		path:   path,
 		orders: make(map[string]Order),
 	}
+	//nolint:gosec // G304: path is the configured local order store path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -186,7 +187,10 @@ func (s *Store) flushLocked() error {
 	}
 	raw, err := json.Marshal(list)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal order store: %w", err)
 	}
-	return fsutil.AtomicWriteFile(s.path, raw, fsutil.FilePerm)
+	if err := fsutil.AtomicWriteFile(s.path, raw, fsutil.FilePerm); err != nil {
+		return fmt.Errorf("write order store %q: %w", s.path, err)
+	}
+	return nil
 }
