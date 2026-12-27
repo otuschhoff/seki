@@ -174,11 +174,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	if utf16be {
 		frameLimit = maxFrameBytes * 2
 	}
-	rem := frameLimit + 1 - int64(reader.Buffered())
-	if rem < 0 {
-		rem = 0
-	}
-	lr.N = rem
+	lr.N = max(frameLimit+1-int64(reader.Buffered()), 0)
 
 	var buf bytes.Buffer
 	var lineRaw []byte
@@ -224,11 +220,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				}
 			}
 			// Account for any bytes already prefetched by bufio.Reader for the next frame.
-			rem := frameLimit + 1 - int64(reader.Buffered())
-			if rem < 1 {
-				rem = 1
-			}
-			lr.N = rem
+			lr.N = max(frameLimit+1-int64(reader.Buffered()), 1)
 		}
 	}
 }

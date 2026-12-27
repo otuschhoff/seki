@@ -96,7 +96,7 @@ func (m *Manager) executeOrder(ctx context.Context, id string) {
 }
 
 // stagingRelPath validates that filePath stays within cfg.StagingDir (when configured)
-// and returns the relative path suitable for os.Root.Open.
+// and returns the relative path suitable for [os.Root.Open].
 func (m *Manager) stagingRelPath(filePath string) (string, error) {
 	if strings.TrimSpace(filePath) == "" {
 		return "", errors.New("order has no file path")
@@ -124,7 +124,7 @@ func (m *Manager) stagingRelPath(filePath string) (string, error) {
 	return rel, nil
 }
 
-// splitStagingFile opens filePath using kernel-enforced os.OpenRoot containment
+// splitStagingFile opens filePath using kernel-enforced [os.OpenRoot] containment
 // when StagingDir is configured, eliminating symlink traversal and TOCTOU races.
 func (m *Manager) splitStagingFile(filePath string) (SplitResult, string, error) {
 	rel, err := m.stagingRelPath(filePath)

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -339,9 +340,14 @@ func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte
 	if err != nil {
 		return nil, err
 	}
+	const bitsPerByte = 8
+	ecBytes := etype.GetHMACBitLength() / bitsPerByte
+	if ecBytes < 0 || ecBytes > math.MaxUint16 {
+		return nil, fmt.Errorf("ad ldap: unexpected HMAC byte length %d", ecBytes)
+	}
 	resp := &gssapi.WrapToken{
 		Flags:     gssFlagAcceptorSubkey,
-		EC:        uint16(etype.GetHMACBitLength() / 8),
+		EC:        uint16(ecBytes),
 		SndSeqNum: 1,
 		Payload:   payload,
 	}

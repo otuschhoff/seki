@@ -317,7 +317,7 @@ func appendDiffSamples(dst []diffSampleRow, check, source string, items []string
 	if limit > 0 && n > limit {
 		n = limit
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		dst = append(dst, diffSampleRow{Check: check, Source: source, Record: items[i]})
 	}
 	return dst

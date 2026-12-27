@@ -17,7 +17,7 @@ import (
 	"github.com/otuschhoff/seki/config"
 )
 
-// ParseLevel parses a textual log level into slog.Level.
+// ParseLevel parses a textual log level into [slog.Level].
 func ParseLevel(levelStr string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(levelStr)) {
 	case "debug":
@@ -33,7 +33,7 @@ func ParseLevel(levelStr string) (slog.Level, error) {
 	}
 }
 
-// Setup builds a structured *slog.Logger writing to console (stderr if nil),
+// Setup builds a structured *[slog.Logger] writing to console (stderr if nil),
 // optional OS native log (Windows Event Log on Windows; journald via stderr on Linux),
 // an optional separate syslog sink, and any caller-supplied extraHandlers (e.g. control.EventHub).
 // The returned cleanup func flushes and closes all auxiliary sinks.
@@ -160,7 +160,7 @@ func writeSanitizedString(b *strings.Builder, s string) {
 		b.WriteString(s)
 		return
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == '\r' || s[i] == '\n' {
 			b.WriteByte(' ')
 			continue
@@ -170,7 +170,7 @@ func writeSanitizedString(b *strings.Builder, s string) {
 }
 
 // appendFormattedAttrs formats baseAttrs and record attributes into b using
-// type-aware formatting (avoiding fmt.Sprint heap allocations for common types).
+// type-aware formatting (avoiding [fmt.Sprint] heap allocations for common types).
 func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Attr, r slog.Record, sanitizeNewlines bool) {
 	var numBuf [64]byte
 	writeStr := func(s string) {

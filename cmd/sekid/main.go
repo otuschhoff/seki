@@ -199,11 +199,11 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		}
 		daemon, err = seki.New(cfg, dOpts...)
 		if err != nil {
-			cleanupTimeAccess(accBridge, accStore)
+			cleanupTimeAccess(ctx, accBridge, accStore)
 			return err
 		}
 		if err := daemon.Start(ctx); err != nil {
-			cleanupTimeAccess(accBridge, accStore)
+			cleanupTimeAccess(ctx, accBridge, accStore)
 			return err
 		}
 	}
@@ -249,14 +249,14 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		return sum.groups, reloadErr
 	})
 	if err := ctrlSrv.Start(ctx); err != nil {
-		shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 		_ = daemon.Stop(shutCtx)
 		cancel()
-		cleanupTimeAccess(accBridge, accStore)
+		cleanupTimeAccess(ctx, accBridge, accStore)
 		return fmt.Errorf("start control IPC: %w", err)
 	}
 
-	logger.Info("sekid started",
+	logger.InfoContext(ctx, "sekid started",
 		"version", version,
 		"client", cfg.ClientName,
 		"stream", cfg.StreamName,
@@ -269,9 +269,9 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	}
 
 	<-ctx.Done()
-	logger.Info("sekid shutting down")
+	logger.InfoContext(ctx, "sekid shutting down")
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 
 	var errs []error
@@ -300,8 +300,8 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 	return nil
 }
 
-func cleanupTimeAccess(bridge *TimeAccess.Bridge, store *TimeAccess.BufferedStore) {
-	shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+func cleanupTimeAccess(ctx context.Context, bridge *TimeAccess.Bridge, store *TimeAccess.BufferedStore) {
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 	if bridge != nil {
 		_ = bridge.Stop(shutCtx)

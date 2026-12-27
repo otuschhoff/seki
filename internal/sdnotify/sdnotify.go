@@ -91,10 +91,8 @@ func WatchdogInterval() time.Duration {
 	if usec > maxWatchdogUSec {
 		usec = maxWatchdogUSec
 	}
-	half := time.Duration(usec) * time.Microsecond / 2
-	if half < time.Millisecond {
-		half = time.Millisecond
-	}
+	const watchdogIntervalDivisor = 2
+	half := max(time.Duration(usec)*time.Microsecond/watchdogIntervalDivisor, time.Millisecond)
 	return half
 }
 
@@ -111,12 +109,10 @@ func StartWatchdog(ctx context.Context, logger *slog.Logger) func() {
 
 	wdCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer func() {
 			if r := recover(); r != nil {
-				logger.Error("panic recovered in systemd watchdog loop", "panic", r, "stack", string(debug.Stack()))
+				logger.ErrorContext(wdCtx, "panic recovered in systemd watchdog loop", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
 		ticker := time.NewTicker(interval)
@@ -127,11 +123,11 @@ func StartWatchdog(ctx context.Context, logger *slog.Logger) func() {
 				return
 			case <-ticker.C:
 				if _, err := Notify("WATCHDOG=1"); err != nil {
-					logger.Warn("systemd watchdog notify failed", "err", err)
+					logger.WarnContext(wdCtx, "systemd watchdog notify failed", "err", err)
 				}
 			}
 		}
-	}()
+	})
 
 	var once sync.Once
 	return func() {

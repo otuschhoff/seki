@@ -65,7 +65,7 @@ type Config struct {
 	Layout BookingLayout `json:"booking_layout"`
 }
 
-// Location returns the configured *time.Location, falling back to time.Local if empty/invalid.
+// Location returns the configured *[time.Location], falling back to [time.Local] if empty/invalid.
 func (c Config) Location() *time.Location {
 	if tz := strings.TrimSpace(c.Timezone); tz != "" {
 		if loc, err := time.LoadLocation(tz); err == nil {

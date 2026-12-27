@@ -448,14 +448,14 @@ func (s *BufferedStore) replayLoop(ctx context.Context) {
 	runDrain := func() {
 		defer func() {
 			if r := recover(); r != nil {
-				s.logger.Error("panic recovered in TimeAccess buffer replay", "panic", r, "stack", string(debug.Stack()))
+				s.logger.ErrorContext(ctx, "panic recovered in TimeAccess buffer replay", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
 		if s.pending.Load() == 0 {
 			return
 		}
 		if _, err := s.DrainOnce(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Debug("buffered booking replay deferred; SQL still unreachable", "pending", s.pending.Load(), "err", err)
+			s.logger.DebugContext(ctx, "buffered booking replay deferred; SQL still unreachable", "pending", s.pending.Load(), "err", err)
 		}
 	}
 

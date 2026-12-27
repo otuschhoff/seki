@@ -65,7 +65,7 @@ FROM (VALUES
 	if err != nil {
 		return nil, fmt.Errorf("verify TimeAccess schema: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	byTable := make(map[string]*TableCheck, len(requiredTimeAccessTables))
 	out := make([]TableCheck, len(requiredTimeAccessTables))

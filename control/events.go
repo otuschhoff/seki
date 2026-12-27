@@ -124,7 +124,7 @@ func (h *EventHub) Subscribe(historyCount int) ([]Event, <-chan Event, func(), e
 	return replay, ch, unsub, nil
 }
 
-// LogHandler returns a slog.Handler that publishes every log record at or above
+// LogHandler returns a [slog.Handler] that publishes every log record at or above
 // minLevel into the EventHub so `sekictl monitor` observes all daemon actions.
 func (h *EventHub) LogHandler(minLevel slog.Level) slog.Handler {
 	return &eventLogHandler{

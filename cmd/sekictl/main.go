@@ -1,3 +1,4 @@
+// Command sekictl is the management, inspection, and diagnostic CLI for sekid.
 package main
 
 import (

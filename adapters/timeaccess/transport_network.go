@@ -116,12 +116,10 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 	t.ln = ln
 	t.mu.Unlock()
 
-	t.logger.Info("listening for Seki live bookings (UTF-16BE)", "addr", ln.Addr().String())
-	t.wg.Add(1)
-	go func() {
-		defer t.wg.Done()
+	t.logger.InfoContext(ctx, "listening for Seki live bookings (UTF-16BE)", "addr", ln.Addr().String())
+	t.wg.Go(func() {
 		t.acceptLoop(runCtx, ln)
-	}()
+	})
 	return nil
 }
 
@@ -226,7 +224,7 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 		if strings.Contains(trimmed, disconnectMarker) {
 			_ = conn.SetWriteDeadline(time.Now().Add(netIOTimeout))
 			if _, err := conn.Write(LegacyBridgeACK16); err != nil {
-				t.logger.Debug("booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
+				t.logger.DebugContext(ctx, "booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 			}
 			return
 		}
@@ -283,7 +281,7 @@ func marshalHelperCmd(cmd helperCmdXML) (string, error) {
 }
 
 // ExecuteOrder stages p.Data atomically to StagingDir (when present), submits WriteOrderDirect
-// over a reused UTF-16BE TCP :3001 Helper connection using xml.Marshal, and polls ReadOrderStatus
+// over a reused UTF-16BE TCP :3001 Helper connection using [xml.Marshal], and polls ReadOrderStatus
 // until FinishedOK/FinishedError. Automatically redials once if a pooled connection was closed.
 func (t *NetworkTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (string, error) {
 	filePath := ""

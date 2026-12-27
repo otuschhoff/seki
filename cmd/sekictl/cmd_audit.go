@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -14,7 +15,13 @@ import (
 	"github.com/otuschhoff/seki/control"
 )
 
-const defaultShowLimit = 100
+const (
+	defaultShowLimit  = 100
+	auditTimestampFmt = "2006-01-02 15:04:05Z"
+	bytesPerKiB       = 1 << 10
+	bytesPerMiB       = 1 << 20
+	bytesPerGiB       = 1 << 30
+)
 
 func newAuditCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
@@ -231,7 +238,20 @@ func newAuditFilesCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
-func newAuditChangesCmd(opts *rootOpts) *cobra.Command {
+type auditQuerySpec[T any] struct {
+	use         string
+	short       string
+	titlePrefix string
+	fileHelp    string
+	termHelp    string
+	typeHelp    string
+	baseName    string
+	extraCols   []tblx.Column
+	load        func(stateReader, context.Context, string, int, string, string, string) ([]T, error)
+	toRow       func(T) tblx.Row
+}
+
+func newAuditQueryCmd[T any](opts *rootOpts, spec auditQuerySpec[T]) *cobra.Command {
 	var (
 		fileName   string
 		limit      int
@@ -240,148 +260,116 @@ func newAuditChangesCmd(opts *rootOpts) *cobra.Command {
 		typeFilter string
 		tf         tableFlags
 	)
+	const baseColCount = 4
+	cols := make([]tblx.Column, 0, baseColCount+len(spec.extraCols))
+	cols = append(cols,
+		tblx.LeftColumn("TimestampUTC"),
+		tblx.LeftColumn("Terminal"),
+		tblx.LeftColumn("Addr"),
+		tblx.LeftColumn("Badge"),
+	)
+	cols = append(cols, spec.extraCols...)
+
 	cmd := &cobra.Command{
-		Use:   "changes",
-		Short: "Show authorization & configuration changes sent to terminals (badge auth/revoke, rules, DST, mode)",
+		Use:   spec.use,
+		Short: spec.short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return showConfigAudit(cmd, opts, fileName, limit, terminal, badge, typeFilter, tf)
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]T, error) {
+				return spec.load(r, cmd.Context(), fileName, limit, terminal, badge, typeFilter)
+			})
+			if err != nil {
+				return err
+			}
+			rows := make([]tblx.Row, 0, len(entries))
+			for _, e := range entries {
+				rows = append(rows, spec.toRow(e))
+			}
+			return renderAndExport(cmd, tblx.Table{
+				Title:   fmt.Sprintf("%s (%d)", spec.titlePrefix, len(entries)),
+				Columns: cols,
+				Rows:    rows,
+			}, tf)
 		},
 	}
-	cmd.Flags().StringVar(&fileName, "file", "", "Specific config audit file name")
+	cmd.Flags().StringVar(&fileName, "file", "", spec.fileHelp)
 	cmd.Flags().IntVarP(&limit, "limit", "n", defaultShowLimit, "Maximum number of entries to show")
-	cmd.Flags().StringVar(&terminal, "terminal", "", "Filter by terminal ID, name, or TermProto address")
+	cmd.Flags().StringVar(&terminal, "terminal", "", spec.termHelp)
 	cmd.Flags().StringVar(&badge, "badge", "", "Filter by badge ID")
-	cmd.Flags().StringVar(&typeFilter, "type", "", "Filter by change type (e.g. badge_authorize, badge_revoke, access_rule)")
-	addTableFlags(cmd, &tf, "sekid-audit-changes")
+	cmd.Flags().StringVar(&typeFilter, "type", "", spec.typeHelp)
+	addTableFlags(cmd, &tf, spec.baseName)
 	return cmd
+}
+
+func configAuditRow(e audit.ConfigEntry) tblx.Row {
+	return tblx.Row{
+		e.Timestamp.UTC().Format(auditTimestampFmt),
+		e.TerminalID, e.Address, e.Badge, e.ChangeType, e.Details, e.AckStatus, e.Error,
+	}
+}
+
+func terminalAuditRow(e audit.TerminalEntry) tblx.Row {
+	return tblx.Row{
+		e.Timestamp.UTC().Format(auditTimestampFmt),
+		e.TerminalID, e.Address, e.Badge, e.EventType, e.Code, e.Seq, e.Raw,
+	}
+}
+
+func newAuditChangesCmd(opts *rootOpts) *cobra.Command {
+	return newAuditQueryCmd(opts, auditQuerySpec[audit.ConfigEntry]{
+		use:         "changes",
+		short:       "Show authorization & configuration changes sent to terminals (badge auth/revoke, rules, DST, mode)",
+		titlePrefix: "Authorization & Config Audit",
+		fileHelp:    "Specific config audit file name",
+		termHelp:    "Filter by terminal ID, name, or TermProto address",
+		typeHelp:    "Filter by change type (e.g. badge_authorize, badge_revoke, access_rule)",
+		baseName:    "sekid-audit-changes",
+		extraCols:   []tblx.Column{tblx.LeftColumn("ChangeType"), tblx.LeftColumn("Details"), tblx.LeftColumn("Ack"), tblx.LeftColumn("Error")},
+		load:        stateReader.AuditConfigEntries,
+		toRow:       configAuditRow,
+	})
 }
 
 func newAuditBookingsCmd(opts *rootOpts) *cobra.Command {
-	var (
-		fileName   string
-		limit      int
-		terminal   string
-		badge      string
-		typeFilter string
-		tf         tableFlags
-	)
-	cmd := &cobra.Command{
-		Use:   "bookings",
-		Short: "Show terminal-originated swipes, timelogs, and events",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return showTerminalAudit(cmd, opts, fileName, limit, terminal, badge, typeFilter, tf)
-		},
-	}
-	cmd.Flags().StringVar(&fileName, "file", "", "Specific terminal audit file name")
-	cmd.Flags().IntVarP(&limit, "limit", "n", defaultShowLimit, "Maximum number of entries to show")
-	cmd.Flags().StringVar(&terminal, "terminal", "", "Filter by terminal ID, IP, or TermProto address")
-	cmd.Flags().StringVar(&badge, "badge", "", "Filter by badge ID")
-	cmd.Flags().StringVar(&typeFilter, "type", "", "Filter by event type (e.g. time_booking, access_booking, status)")
-	addTableFlags(cmd, &tf, "sekid-audit-bookings")
-	return cmd
-}
-
-func showConfigAudit(cmd *cobra.Command, opts *rootOpts, fileName string, limit int, terminal, badge, changeType string, tf tableFlags) error {
-	entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.ConfigEntry, error) {
-		return r.AuditConfigEntries(cmd.Context(), fileName, limit, terminal, badge, changeType)
+	return newAuditQueryCmd(opts, auditQuerySpec[audit.TerminalEntry]{
+		use:         "bookings",
+		short:       "Show terminal-originated swipes, timelogs, and events",
+		titlePrefix: "Terminal-Originated Event Audit",
+		fileHelp:    "Specific terminal audit file name",
+		termHelp:    "Filter by terminal ID, IP, or TermProto address",
+		typeHelp:    "Filter by event type (e.g. time_booking, access_booking, status)",
+		baseName:    "sekid-audit-bookings",
+		extraCols:   []tblx.Column{tblx.LeftColumn("EventType"), tblx.LeftColumn("Code"), tblx.RightColumn("Seq"), tblx.LeftColumn("Raw")},
+		load:        stateReader.AuditTerminalEntries,
+		toRow:       terminalAuditRow,
 	})
-	if err != nil {
-		return err
-	}
-	rows := make([]tblx.Row, 0, len(entries))
-	for _, e := range entries {
-		rows = append(rows, tblx.Row{
-			e.Timestamp.UTC().Format("2006-01-02 15:04:05Z"),
-			e.TerminalID,
-			e.Address,
-			e.Badge,
-			e.ChangeType,
-			e.Details,
-			e.AckStatus,
-			e.Error,
-		})
-	}
-	model := tblx.Table{
-		Title: fmt.Sprintf("Authorization & Config Audit (%d)", len(entries)),
-		Columns: []tblx.Column{
-			tblx.LeftColumn("TimestampUTC"),
-			tblx.LeftColumn("Terminal"),
-			tblx.LeftColumn("Addr"),
-			tblx.LeftColumn("Badge"),
-			tblx.LeftColumn("ChangeType"),
-			tblx.LeftColumn("Details"),
-			tblx.LeftColumn("Ack"),
-			tblx.LeftColumn("Error"),
-		},
-		Rows: rows,
-	}
-	return renderAndExport(cmd, model, tf)
-}
-
-func showTerminalAudit(cmd *cobra.Command, opts *rootOpts, fileName string, limit int, terminal, badge, eventType string, tf tableFlags) error {
-	entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.TerminalEntry, error) {
-		return r.AuditTerminalEntries(cmd.Context(), fileName, limit, terminal, badge, eventType)
-	})
-	if err != nil {
-		return err
-	}
-	rows := make([]tblx.Row, 0, len(entries))
-	for _, e := range entries {
-		rows = append(rows, tblx.Row{
-			e.Timestamp.UTC().Format("2006-01-02 15:04:05Z"),
-			e.TerminalID,
-			e.Address,
-			e.Badge,
-			e.EventType,
-			e.Code,
-			e.Seq,
-			e.Raw,
-		})
-	}
-	model := tblx.Table{
-		Title: fmt.Sprintf("Terminal-Originated Event Audit (%d)", len(entries)),
-		Columns: []tblx.Column{
-			tblx.LeftColumn("TimestampUTC"),
-			tblx.LeftColumn("Terminal"),
-			tblx.LeftColumn("Addr"),
-			tblx.LeftColumn("Badge"),
-			tblx.LeftColumn("EventType"),
-			tblx.LeftColumn("Code"),
-			tblx.RightColumn("Seq"),
-			tblx.LeftColumn("Raw"),
-		},
-		Rows: rows,
-	}
-	return renderAndExport(cmd, model, tf)
 }
 
 // parseByteSize parses human-readable byte sizes such as "64KB", "256MB", "1GB", or raw integers.
 func parseByteSize(s string) (int64, error) {
 	raw := strings.ToUpper(strings.TrimSpace(s))
 	if raw == "" {
-		return 0, fmt.Errorf("empty byte size")
+		return 0, errors.New("empty byte size")
 	}
 	mult := int64(1)
 	suffixes := []struct {
 		sfx string
 		mul int64
 	}{
-		{"GIB", 1 << 30},
-		{"GB", 1 << 30},
-		{"G", 1 << 30},
-		{"MIB", 1 << 20},
-		{"MB", 1 << 20},
-		{"M", 1 << 20},
-		{"KIB", 1 << 10},
-		{"KB", 1 << 10},
-		{"K", 1 << 10},
+		{"GIB", bytesPerGiB},
+		{"GB", bytesPerGiB},
+		{"G", bytesPerGiB},
+		{"MIB", bytesPerMiB},
+		{"MB", bytesPerMiB},
+		{"M", bytesPerMiB},
+		{"KIB", bytesPerKiB},
+		{"KB", bytesPerKiB},
+		{"K", bytesPerKiB},
 		{"B", 1},
 	}
 	for _, item := range suffixes {
-		if strings.HasSuffix(raw, item.sfx) {
-			raw = strings.TrimSpace(strings.TrimSuffix(raw, item.sfx))
+		if trimmed, ok := strings.CutSuffix(raw, item.sfx); ok {
+			raw = strings.TrimSpace(trimmed)
 			mult = item.mul
 			break
 		}

@@ -52,7 +52,7 @@ type syslogConnState struct {
 	lastDialFail time.Time
 }
 
-// SyslogHandler is a cross-platform pure-Go RFC 5424 slog.Handler supporting
+// SyslogHandler is a cross-platform pure-Go RFC 5424 [slog.Handler] supporting
 // UDP, TCP, and Unix domain socket syslog destinations.
 type SyslogHandler struct {
 	network  string

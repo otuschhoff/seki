@@ -60,7 +60,7 @@ func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
 	return store, nil
 }
 
-// OpenMSSQLStoreLazy opens a pooled sql.DB handle without requiring SQL Server
+// OpenMSSQLStoreLazy opens a pooled [sql.DB] handle without requiring SQL Server
 // to be reachable at startup (ideal when paired with BufferedStore for offline catch-up).
 func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 	if strings.TrimSpace(dsn) == "" {
@@ -293,7 +293,7 @@ func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error
 	if err != nil {
 		return nil, fmt.Errorf("query ZUTRITTSGRUPPEN: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []AccessGroup
 	for rows.Next() {
@@ -321,7 +321,7 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 	if err != nil {
 		return nil, fmt.Errorf("pop AUSWEISWARTESCHLANGE: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []BadgeQueueItem
 	for rows.Next() {

@@ -50,7 +50,7 @@ const (
 	FlagSubtermSupport = 16
 )
 
-// Duration is a time.Duration that marshals/unmarshals as a Go duration string (e.g. "3s").
+// Duration is a [time.Duration] that marshals/unmarshals as a Go duration string (e.g. "3s").
 type Duration time.Duration
 
 // MarshalJSON encodes Duration as a quoted Go duration string.
@@ -81,7 +81,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Std returns the underlying time.Duration.
+// Std returns the underlying [time.Duration].
 func (d Duration) Std() time.Duration {
 	return time.Duration(d)
 }
@@ -184,7 +184,7 @@ type SyslogConfig struct {
 }
 
 // Location returns the configured *time.Location for terminal clock/DST commands,
-// falling back to time.Local when Timezone is empty or invalid.
+// falling back to [time.Local] when Timezone is empty or invalid.
 func (c Config) Location() *time.Location {
 	if tz := strings.TrimSpace(c.Timezone); tz != "" {
 		if loc, err := time.LoadLocation(tz); err == nil {

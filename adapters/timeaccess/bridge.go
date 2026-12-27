@@ -119,11 +119,9 @@ func (b *Bridge) Start(ctx context.Context) error {
 	b.cancel = cancel
 	b.started = true
 
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
+	b.wg.Go(func() {
 		b.pollLoops(runCtx)
-	}()
+	})
 	return nil
 }
 
@@ -153,7 +151,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		return err
 	}
 	<-ctx.Done()
-	shutCtx, cancel := context.WithTimeout(context.Background(), seki.DefaultShutdownTimeout)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 	return b.Stop(shutCtx)
 }
@@ -164,7 +162,7 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 	b.bookingsReceived.Add(1)
 	parsed, err := ParseBooking(rawRecord, b.cfg.Layout, b.loc)
 	if err != nil {
-		b.logger.Warn("ignoring unparseable booking record", "prefix", safePrefix(rawRecord, logPrefixRunes), "len", len(rawRecord), "err", err)
+		b.logger.WarnContext(ctx, "ignoring unparseable booking record", "prefix", safePrefix(rawRecord, logPrefixRunes), "len", len(rawRecord), "err", err)
 		return nil
 	}
 	if parsed.Kind == BookingKindStatus {
@@ -174,7 +172,7 @@ func (b *Bridge) HandleBooking(ctx context.Context, rawRecord string) error {
 		b.appendAuditLine(parsed.Raw)
 	}
 	if err := b.store.InsertBooking(ctx, parsed); err != nil {
-		b.logger.Error("failed inserting booking into SQL", "terminal", parsed.Terminal, "code", parsed.Code, "err", err)
+		b.logger.ErrorContext(ctx, "failed inserting booking into SQL", "terminal", parsed.Terminal, "code", parsed.Code, "err", err)
 		return err
 	}
 	b.bookingsStored.Add(1)
@@ -275,7 +273,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	if len(badgeFilter) > 0 {
 		b.syncsCompleted.Add(1)
 		if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
-			b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+			b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 		}
 		return nil
 	}
@@ -351,7 +349,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	}
 	b.syncsCompleted.Add(1)
 	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
-		b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+		b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 	}
 	return nil
 }
@@ -365,7 +363,7 @@ func (b *Bridge) syncDirect(ctx context.Context, dp DirectProvisioner, employees
 	if !fullSync {
 		b.syncsCompleted.Add(1)
 		if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("sekid: partial badge push complete (%d employees)", len(employees))); err != nil {
-			b.logger.Warn("failed writing SQL EREIGNIS event", "err", err)
+			b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 		}
 		return nil
 	}
@@ -433,10 +431,10 @@ func (b *Bridge) pollLoops(ctx context.Context) {
 			for _, want := range b.cfg.SyncTimes {
 				if strings.TrimSpace(want) == hhmm {
 					lastSchedKey = key
-					b.logger.Info("starting scheduled provisioning sync", "time", hhmm, "timezone", b.loc.String())
+					b.logger.InfoContext(ctx, "starting scheduled provisioning sync", "time", hhmm, "timezone", b.loc.String())
 					b.safeRun("scheduledSync", func() {
 						if err := b.SyncNow(ctx, nil); err != nil {
-							b.logger.Error("scheduled provisioning sync failed", "err", err)
+							b.logger.ErrorContext(ctx, "scheduled provisioning sync failed", "err", err)
 						}
 					})
 					break
@@ -460,7 +458,7 @@ func (b *Bridge) checkFlags(ctx context.Context) {
 	for _, flnr := range []int{flagRegenerateAndSend, flagSendOnly} {
 		fired, err := b.store.PollAndClearFlag(ctx, flnr)
 		if err != nil {
-			b.logger.Warn("poll FLAGS failed", "flnr", flnr, "err", err)
+			b.logger.WarnContext(ctx, "poll FLAGS failed", "flnr", flnr, "err", err)
 			continue
 		}
 		if fired {
@@ -469,9 +467,9 @@ func (b *Bridge) checkFlags(ctx context.Context) {
 	}
 	// Coalesce simultaneous 5555 + 5556 triggers into a single full sync.
 	if len(firedFlags) > 0 {
-		b.logger.Info("on-demand sync triggered via SQL FLAGS", "flags", firedFlags)
+		b.logger.InfoContext(ctx, "on-demand sync triggered via SQL FLAGS", "flags", firedFlags)
 		if err := b.SyncNow(ctx, nil); err != nil {
-			b.logger.Error("on-demand sync failed", "flags", firedFlags, "err", err)
+			b.logger.ErrorContext(ctx, "on-demand sync failed", "flags", firedFlags, "err", err)
 		}
 	}
 }
@@ -479,16 +477,16 @@ func (b *Bridge) checkFlags(ctx context.Context) {
 func (b *Bridge) checkBadgeQueue(ctx context.Context) {
 	items, err := b.store.PopBadgeQueue(ctx)
 	if err != nil {
-		b.logger.Warn("poll AUSWEISWARTESCHLANGE failed", "err", err)
+		b.logger.WarnContext(ctx, "poll AUSWEISWARTESCHLANGE failed", "err", err)
 		return
 	}
 	items = dedupBadgeQueue(items)
 	if len(items) == 0 {
 		return
 	}
-	b.logger.Info("pushing immediate badge updates", "count", len(items))
+	b.logger.InfoContext(ctx, "pushing immediate badge updates", "count", len(items))
 	if err := b.SyncNow(ctx, items); err != nil {
-		b.logger.Error("immediate badge push failed", "err", err)
+		b.logger.ErrorContext(ctx, "immediate badge push failed", "err", err)
 	}
 }
 

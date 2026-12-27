@@ -34,6 +34,10 @@ const (
 	disconnectFrame     = "<-e>" // standard TCP :3005 session-end frame
 	maxACKBytes         = 1024
 	maxLeadingNULs      = 4
+	maxSpoolLineBytes   = 16 * 1024 // 16 KiB safety cap per spool line (TermProto records are <= 512 B)
+	spoolReadBufSize    = 4096
+	initWireBufCap      = 256
+	utf16NULPairLen     = 2
 	spoolTimestampFmt   = "2006-01-02 15:04:05"
 	offsetFlushBatch    = 32
 	panicRestartBackoff = time.Second
@@ -52,6 +56,7 @@ type Client struct {
 	spoolFile      *os.File
 	spoolBuf       []byte // guarded by spoolMu
 	pushBuf        []byte // owned exclusively by the push loop goroutine
+	replyBuf       []byte // reusable scratch buffer for UTF-16BE ACK reads (owned by push loop goroutine)
 	blacklist      map[string]struct{}
 	reconnectDelay time.Duration
 	respTimeout    time.Duration
@@ -124,8 +129,9 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 		spoolPath:      spoolPath,
 		offsetPath:     offsetPath,
 		spoolFile:      spoolFile,
-		spoolBuf:       make([]byte, 0, 256),
-		pushBuf:        make([]byte, 0, 256),
+		spoolBuf:       make([]byte, 0, initWireBufCap),
+		pushBuf:        make([]byte, 0, initWireBufCap),
+		replyBuf:       make([]byte, 0, initWireBufCap),
 		blacklist:      bl,
 		reconnectDelay: rd,
 		respTimeout:    rt,
@@ -142,15 +148,13 @@ func (c *Client) Start(ctx context.Context) {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
+	c.wg.Go(func() {
 		if c.spoolPath != "" {
 			c.spoolPushLoop(runCtx)
 		} else {
 			c.memPushLoop(runCtx)
 		}
-	}()
+	})
 }
 
 // Stop stops the push loop, waits for exit, and closes the persistent spool file.
@@ -223,10 +227,10 @@ func (c *Client) HandleBooking(ctx context.Context, ev TermProto.BookingEvent) e
 	select {
 	case c.memCh <- ev.Record:
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("enqueue booking canceled: %w", ctx.Err())
 	default:
 		c.pushErrorTotal.Add(1)
-		c.logger.Warn("apppush memory queue full; dropping booking (configure spool_file for durability)", "tid", ev.TerminalID, "seq", ev.Seq)
+		c.logger.WarnContext(ctx, "apppush memory queue full; dropping booking (configure spool_file for durability)", "tid", ev.TerminalID, "seq", ev.Seq)
 	}
 	return nil
 }
@@ -252,15 +256,18 @@ func (c *Client) memPushLoop(ctx context.Context) {
 	}
 }
 
-func (c *Client) safeDeliver(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (outConn net.Conn, outReader *bufio.Reader, keepGoing bool) {
-	outConn, outReader, keepGoing = conn, reader, true
-	defer func() {
-		if r := recover(); r != nil {
-			c.logger.Error("panic recovered in apppush memPushLoop", "panic", r, "stack", string(debug.Stack()))
-			keepGoing = sleepCtx(ctx, panicRestartBackoff)
-		}
+func (c *Client) safeDeliver(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (net.Conn, *bufio.Reader, bool) {
+	outConn, outReader, keepGoing := conn, reader, true
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				c.logger.ErrorContext(ctx, "panic recovered in apppush memPushLoop", "panic", r, "stack", string(debug.Stack()))
+				keepGoing = sleepCtx(ctx, panicRestartBackoff)
+			}
+		}()
+		outConn, outReader, keepGoing = c.deliverWithRetry(ctx, conn, reader, record)
 	}()
-	return c.deliverWithRetry(ctx, conn, reader, record)
+	return outConn, outReader, keepGoing
 }
 
 func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bufio.Reader, record string) (net.Conn, *bufio.Reader, bool) {
@@ -273,7 +280,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			conn, err = (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
 			if err != nil {
 				c.pushErrorTotal.Add(1)
-				c.logger.Warn("dial LegacyBridge failed, retrying", "target", c.cfg.TargetAddr, "err", err)
+				c.logger.WarnContext(ctx, "dial LegacyBridge failed, retrying", "target", c.cfg.TargetAddr, "err", err)
 				if !sleepCtx(ctx, c.reconnectDelay) {
 					return nil, nil, false
 				}
@@ -283,7 +290,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			if c.connectFrame != "" {
 				if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
 					c.pushErrorTotal.Add(1)
-					c.logger.Warn("LegacyBridge connect handshake failed; reconnecting", "target", c.cfg.TargetAddr, "err", err)
+					c.logger.WarnContext(ctx, "LegacyBridge connect handshake failed; reconnecting", "target", c.cfg.TargetAddr, "err", err)
 					_ = conn.Close()
 					conn = nil
 					reader = nil
@@ -293,12 +300,12 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 					continue
 				}
 			}
-			c.logger.Info("connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
+			c.logger.InfoContext(ctx, "connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 		}
 
 		if err := c.sendOne(ctx, conn, reader, record); err != nil {
 			c.pushErrorTotal.Add(1)
-			c.logger.Warn("push booking failed; reconnecting", "err", err)
+			c.logger.WarnContext(ctx, "push booking failed; reconnecting", "err", err)
 			_ = conn.Close()
 			conn = nil
 			reader = nil
@@ -366,16 +373,20 @@ func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reade
 // as NUL-free "<ACK>\r\n" replies without leaving trailing NUL bytes in the stream.
 func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 	if !c.utf16be {
-		return reader.ReadString('\n')
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", fmt.Errorf("read ASCII reply line: %w", err)
+		}
+		return line, nil
 	}
-	line, err := charset.ReadUTF16BELine(reader, maxACKBytes, maxLeadingNULs, nil)
+	line, err := charset.ReadUTF16BELine(reader, maxACKBytes, maxLeadingNULs, &c.replyBuf)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read UTF-16BE reply line: %w", err)
 	}
 	// Consume an immediately-buffered trailing UTF-16BE NUL (LegacyBridge's 16-byte LegacyBridgeACK).
-	if reader.Buffered() >= 2 {
-		if peek, err := reader.Peek(2); err == nil && peek[0] == 0x00 && peek[1] == 0x00 {
-			_, _ = reader.Discard(2)
+	if reader.Buffered() >= utf16NULPairLen {
+		if peek, err := reader.Peek(utf16NULPairLen); err == nil && peek[0] == 0x00 && peek[1] == 0x00 {
+			_, _ = reader.Discard(utf16NULPairLen)
 		}
 	}
 	return line, nil

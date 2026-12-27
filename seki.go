@@ -326,7 +326,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 
 	if d.helperEnabled && d.helperSrv != nil {
 		if err := d.helperSrv.Start(ctx); err != nil {
-			d.rollbackStartLocked()
+			d.rollbackStartLocked(ctx)
 			return err
 		}
 	}
@@ -337,9 +337,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) rollbackStartLocked() {
+func (d *Daemon) rollbackStartLocked(ctx context.Context) {
 	d.stopped = true
-	shutCtx, cancel := context.WithTimeout(context.Background(), d.shutdownTimeout)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.shutdownTimeout)
 	defer cancel()
 	if d.influxSender != nil {
 		d.influxSender.Stop()
@@ -426,7 +426,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	<-ctx.Done()
-	shutCtx, cancel := context.WithTimeout(context.Background(), d.shutdownTimeout)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.shutdownTimeout)
 	defer cancel()
 	return d.Stop(shutCtx)
 }

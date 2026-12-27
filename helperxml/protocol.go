@@ -319,7 +319,7 @@ func parseOrderRequest(cmd Command) orders.OrderRequest {
 			req.DID = v
 		}
 	}
-	for _, line := range strings.Split(cmd.Body, "\n") {
+	for line := range strings.SplitSeq(cmd.Body, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "<") {
 			continue

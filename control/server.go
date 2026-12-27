@@ -81,7 +81,7 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 	}
 }
 
-// SetEventHub attaches an external EventHub (e.g. wired into sekid's root slog.Logger).
+// SetEventHub attaches an external EventHub (e.g. wired into sekid's root [slog.Logger]).
 func (s *Server) SetEventHub(hub *EventHub) {
 	if hub == nil {
 		return

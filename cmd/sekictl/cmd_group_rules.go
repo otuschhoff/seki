@@ -256,7 +256,7 @@ func newGroupRuleShowCmd(opts *rootOpts) *cobra.Command {
 				}
 			}
 			model := tblx.Table{
-				Title:   fmt.Sprintf("Access Rule %s", dr.RuleID),
+				Title:   "Access Rule " + dr.RuleID,
 				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
 				Rows: []tblx.Row{
 					{"Rule ID", dr.RuleID},
