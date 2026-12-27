@@ -107,7 +107,7 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, ti)
 		return
 	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
+	writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
 }
 
 func probeFlightKey(want string, targets []config.TerminalConfig) string {
@@ -139,7 +139,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 		targets = append(targets, tc)
 	}
 	if want != "" && len(targets) == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("terminal %q not found", want)})
+		writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
 		return
 	}
 
@@ -171,7 +171,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 				close(stopCancel)
 				waveCancel()
 				if rec := recover(); rec != nil {
-					s.logger.Error("panic recovered in terminal probe wave", "key", key, "panic", rec, "stack", string(debug.Stack()))
+					s.logger.ErrorContext(waveCtx, "panic recovered in terminal probe wave", "key", key, "panic", rec, "stack", string(debug.Stack()))
 				}
 				s.probeMu.Lock()
 				delete(s.probeFlights, key)
@@ -187,7 +187,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 		cp := append([]TerminalProbeResult(nil), flight.results...)
 		writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
 	case <-r.Context().Done():
-		writeJSON(w, http.StatusRequestTimeout, map[string]string{"error": r.Context().Err().Error()})
+		writeErrorJSON(w, http.StatusRequestTimeout, r.Context().Err().Error())
 	}
 }
 
@@ -202,29 +202,14 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 	sem := make(chan struct{}, maxProbeConcurrency)
 	var wg sync.WaitGroup
 	for i, tc := range targets {
-		h := healthByTID[tc.TerminalID()]
-		prog := tc.ProgramNumber
-		if h.ObservedProgram != "" {
-			prog = h.ObservedProgram
-		}
-		res := TerminalProbeResult{
-			TerminalID:    tc.TerminalID(),
-			Address:       tc.TermProtoAddress(),
-			Name:          tc.Name,
-			IP:            tc.IP,
-			Disabled:      tc.Disabled,
-			ReadOnly:      cfg.ReadOnly,
-			Online:        h.Online,
-			ProgramNumber: prog,
-			LastSeen:      h.LastSeen,
-		}
+		res := initialProbeResult(tc, healthByTID[tc.TerminalID()], cfg.ReadOnly)
 		if tc.Disabled {
 			results[i] = res
 			continue
 		}
 		if cfg.ReadOnly || !canProbe {
-			res.Reachable = h.Online
-			if !h.Online {
+			res.Reachable = res.Online
+			if !res.Online {
 				res.Error = "offline (passive check; read-only mode)"
 			}
 			results[i] = res
@@ -237,39 +222,58 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 			results[i] = res
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
-			defer func() {
-				if rec := recover(); rec != nil {
-					s.logger.Error("panic recovered during terminal probe",
-						"terminal", tc.Name,
-						"addr", tc.TermProtoAddress(),
-						"panic", rec,
-						"stack", string(debug.Stack()),
-					)
-					res.Error = fmt.Sprintf("internal probe panic: %v", rec)
-					results[i] = res
-				}
-			}()
-			pCtx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
-			defer cancel()
-			start := time.Now()
-			ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
-			res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
-			res.AckStatus = ack
-			switch {
-			case err != nil:
-				res.Error = err.Error()
-			case !TermProto.IsAckOK(ack):
-				res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
-			default:
-				res.Reachable = true
-			}
-			results[i] = res
-		}()
+			results[i] = s.probeOneTerminal(ctx, prober, tc, res)
+		})
 	}
 	wg.Wait()
 	return results
+}
+
+func initialProbeResult(tc config.TerminalConfig, h TermProto.TerminalHealth, readOnly bool) TerminalProbeResult {
+	prog := tc.ProgramNumber
+	if h.ObservedProgram != "" {
+		prog = h.ObservedProgram
+	}
+	return TerminalProbeResult{
+		TerminalID:    tc.TerminalID(),
+		Address:       tc.TermProtoAddress(),
+		Name:          tc.Name,
+		IP:            tc.IP,
+		Disabled:      tc.Disabled,
+		ReadOnly:      readOnly,
+		Online:        h.Online,
+		ProgramNumber: prog,
+		LastSeen:      h.LastSeen,
+	}
+}
+
+func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc config.TerminalConfig, res TerminalProbeResult) TerminalProbeResult {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.logger.ErrorContext(ctx, "panic recovered during terminal probe",
+				"terminal", tc.Name,
+				"addr", tc.TermProtoAddress(),
+				"panic", rec,
+				"stack", string(debug.Stack()),
+			)
+			res.Error = fmt.Sprintf("internal probe panic: %v", rec)
+		}
+	}()
+	pCtx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
+	defer cancel()
+	start := time.Now()
+	ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
+	res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
+	res.AckStatus = ack
+	switch {
+	case err != nil:
+		res.Error = err.Error()
+	case !TermProto.IsAckOK(ack):
+		res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
+	default:
+		res.Reachable = true
+	}
+	return res
 }

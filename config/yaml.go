@@ -13,25 +13,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// quotedRequiredKeys lists YAML config keys whose values are notorious for
-// YAML implicit-typing or indicator-character pitfalls (leading-zero IDs,
-// HH:MM times, IPv4 addresses, TermProto "@" addresses, control escapes, or
-// boolean-like words such as "Off"/"No"). Unquoted scalars under these keys
-// are rejected during YAML loading and always double-quoted on YAML export.
-var quotedRequiredKeys = map[string]struct{}{
-	"program_number":          {},
-	"nightly_backup_time":     {},
-	"sync_times":              {},
-	"ip":                      {},
-	"host_ip":                 {},
-	"client_name":             {},
-	"stream_name":             {},
-	"streams":                 {},
-	"encoding":                {},
-	"wire_encoding":           {},
-	"line_separator":          {},
-	"shutdown_operating_mode": {},
-	"blacklist":               {},
+// isQuotedRequiredKey reports whether key is a YAML config field prone to
+// implicit-typing or indicator-character pitfalls (leading-zero IDs, HH:MM
+// times, IPv4 addresses, TermProto "@" addresses, control escapes, or boolean-like
+// words such as "Off"/"No"). Unquoted scalars under these keys are rejected on
+// load and always double-quoted on export.
+func isQuotedRequiredKey(key string) bool {
+	switch key {
+	case "program_number",
+		"nightly_backup_time",
+		"sync_times",
+		"ip",
+		"host_ip",
+		"client_name",
+		"stream_name",
+		"streams",
+		"encoding",
+		"wire_encoding",
+		"line_separator",
+		"shutdown_operating_mode",
+		"blacklist":
+		return true
+	default:
+		return false
+	}
 }
 
 // IsYAMLPath reports whether path has a .yaml or .yml file extension.
@@ -74,7 +79,7 @@ func decodeStrictJSON(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return err
+		return fmt.Errorf("decode JSON config: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected trailing content in config document")
@@ -85,7 +90,7 @@ func decodeStrictJSON(raw []byte, dst any) error {
 func unmarshalYAML(raw []byte, dst any) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return err
+		return fmt.Errorf("decode YAML config: %w", err)
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return errors.New("empty YAML document")
@@ -106,7 +111,7 @@ func unmarshalYAML(raw []byte, dst any) error {
 // nesting/alias budgets in a single pass while converting to JSON-compatible Go values.
 func convertYAMLNode(node *yaml.Node, parentKey string, depth int, budget *int) (any, error) {
 	if node == nil {
-		return nil, nil
+		return nil, errors.New("unexpected nil YAML node")
 	}
 	if depth > maxYAMLDepth {
 		return nil, fmt.Errorf("line %d: YAML nesting/alias depth exceeds limit (%d)", node.Line, maxYAMLDepth)
@@ -119,30 +124,16 @@ func convertYAMLNode(node *yaml.Node, parentKey string, depth int, budget *int) 
 	switch node.Kind {
 	case yaml.DocumentNode:
 		if len(node.Content) == 0 {
-			return nil, nil
+			return nil, errors.New("empty YAML document")
 		}
 		return convertYAMLNode(node.Content[0], "", depth+1, budget)
 	case yaml.AliasNode:
+		if node.Alias == nil {
+			return nil, fmt.Errorf("line %d: dangling YAML alias", node.Line)
+		}
 		return convertYAMLNode(node.Alias, parentKey, depth+1, budget)
 	case yaml.MappingNode:
-		seen := make(map[string]int, len(node.Content)/2)
-		m := make(map[string]any, len(node.Content)/2)
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			k := node.Content[i]
-			if k.Kind != yaml.ScalarNode {
-				return nil, fmt.Errorf("line %d: YAML mapping keys must be scalar strings", k.Line)
-			}
-			if prevLine, dup := seen[k.Value]; dup {
-				return nil, fmt.Errorf("line %d: duplicate YAML key %q (first defined on line %d)", k.Line, k.Value, prevLine)
-			}
-			seen[k.Value] = k.Line
-			v, err := convertYAMLNode(node.Content[i+1], k.Value, depth+1, budget)
-			if err != nil {
-				return nil, err
-			}
-			m[k.Value] = v
-		}
-		return m, nil
+		return convertYAMLMapping(node, depth, budget)
 	case yaml.SequenceNode:
 		out := make([]any, 0, len(node.Content))
 		for _, item := range node.Content {
@@ -154,21 +145,46 @@ func convertYAMLNode(node *yaml.Node, parentKey string, depth int, budget *int) 
 		}
 		return out, nil
 	case yaml.ScalarNode:
-		if _, mustQuote := quotedRequiredKeys[parentKey]; mustQuote {
-			if (node.Tag != "!!null" || node.Value != "") &&
-				node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 {
-				return nil, fmt.Errorf("line %d: %q must be a quoted string (got unquoted %s — write %q)",
-					node.Line, parentKey, node.Value, node.Value)
-			}
-		}
-		var v any
-		if err := node.Decode(&v); err != nil {
-			return nil, fmt.Errorf("line %d: decode scalar %q: %w", node.Line, node.Value, err)
-		}
-		return v, nil
+		return convertYAMLScalar(node, parentKey)
 	default:
 		return nil, fmt.Errorf("line %d: unsupported YAML node kind %d", node.Line, node.Kind)
 	}
+}
+
+func convertYAMLScalar(node *yaml.Node, parentKey string) (any, error) {
+	if isQuotedRequiredKey(parentKey) &&
+		(node.Tag != "!!null" || node.Value != "") &&
+		node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 {
+		return nil, fmt.Errorf("line %d: %q must be a quoted string (got unquoted %s — write %q)",
+			node.Line, parentKey, node.Value, node.Value)
+	}
+	var v any
+	if err := node.Decode(&v); err != nil {
+		return nil, fmt.Errorf("line %d: decode scalar %q: %w", node.Line, node.Value, err)
+	}
+	return v, nil
+}
+
+func convertYAMLMapping(node *yaml.Node, depth int, budget *int) (map[string]any, error) {
+	const pairLen = 2
+	seen := make(map[string]int, len(node.Content)/pairLen)
+	m := make(map[string]any, len(node.Content)/pairLen)
+	for i := 0; i+1 < len(node.Content); i += pairLen {
+		k := node.Content[i]
+		if k.Kind != yaml.ScalarNode {
+			return nil, fmt.Errorf("line %d: YAML mapping keys must be scalar strings", k.Line)
+		}
+		if prevLine, dup := seen[k.Value]; dup {
+			return nil, fmt.Errorf("line %d: duplicate YAML key %q (first defined on line %d)", k.Line, k.Value, prevLine)
+		}
+		seen[k.Value] = k.Line
+		v, err := convertYAMLNode(node.Content[i+1], k.Value, depth+1, budget)
+		if err != nil {
+			return nil, err
+		}
+		m[k.Value] = v
+	}
+	return m, nil
 }
 
 // MarshalYAML encodes v as human-readable 2-space YAML using its JSON field
@@ -177,12 +193,12 @@ func convertYAMLNode(node *yaml.Node, parentKey string, depth int, budget *int) 
 func MarshalYAML(v any) ([]byte, error) {
 	jsonBytes, err := json.Marshal(v)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal config to intermediate JSON: %w", err)
 	}
 	// JSON is valid YAML 1.2; parsing it into yaml.Node preserves Go struct field order.
 	var doc yaml.Node
 	if err := yaml.Unmarshal(jsonBytes, &doc); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse intermediate JSON as YAML: %w", err)
 	}
 	styleYAMLNode(&doc, "")
 
@@ -191,10 +207,10 @@ func MarshalYAML(v any) ([]byte, error) {
 	enc.SetIndent(yamlIndentSpaces)
 	if err := enc.Encode(&doc); err != nil {
 		_ = enc.Close()
-		return nil, err
+		return nil, fmt.Errorf("encode YAML config: %w", err)
 	}
 	if err := enc.Close(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("close YAML encoder: %w", err)
 	}
 	return buf.Bytes(), nil
 }
@@ -225,7 +241,7 @@ func styleYAMLNode(node *yaml.Node, parentKey string) {
 			node.Style = 0
 			return
 		}
-		if _, mustQuote := quotedRequiredKeys[parentKey]; mustQuote || needsYAMLQuoting(node.Value) {
+		if isQuotedRequiredKey(parentKey) || needsYAMLQuoting(node.Value) {
 			node.Style = yaml.DoubleQuotedStyle
 		} else {
 			node.Style = 0

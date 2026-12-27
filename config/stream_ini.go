@@ -22,33 +22,24 @@ func isSecretKey(key string) bool {
 	return false
 }
 
-// ImportStreamINI parses a stream*.ini stream configuration file (supporting UTF-16BE,
-// UTF-16LE, and UTF-8/ASCII encodings, and stripping any plaintext *Password* fields)
-// and produces a clean Config struct.
-func ImportStreamINI(path, clientName, streamName string) (Config, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("read ini %q: %w", path, err)
-	}
-	var text string
+func decodeINIBytes(raw []byte) string {
+	const (
+		utf16BOMLen = 2
+		utf8BOMLen  = 3
+	)
 	switch {
-	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		text = charset.DecodeUTF16BE(raw[2:])
-	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		text = charset.DecodeUTF16LE(raw[2:])
-	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
-		text = string(raw[3:])
+	case len(raw) >= utf16BOMLen && raw[0] == 0xFE && raw[1] == 0xFF:
+		return charset.DecodeUTF16BE(raw[utf16BOMLen:])
+	case len(raw) >= utf16BOMLen && raw[0] == 0xFF && raw[1] == 0xFE:
+		return charset.DecodeUTF16LE(raw[utf16BOMLen:])
+	case len(raw) >= utf8BOMLen && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
+		return string(raw[utf8BOMLen:])
 	default:
-		text = string(raw)
+		return string(raw)
 	}
+}
 
-	cfg := DefaultConfig()
-	cfg.ClientName = clientName
-	cfg.StreamName = streamName
-	cfg.AppPush.ClientName = clientName
-	cfg.AppPush.StreamName = streamName
-	cfg.Terminals = nil
-
+func parseINISections(text string) (map[string]map[string]string, error) {
 	sections := make(map[string]map[string]string)
 	curSec := ""
 	sc := bufio.NewScanner(strings.NewReader(text))
@@ -64,22 +55,146 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			}
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok && curSec != "" {
-			key := strings.TrimSpace(k)
-			if isSecretKey(key) {
-				continue // never import plaintext passwords/secrets/tokens
-			}
-			secMap := sections[curSec]
-			if secMap == nil {
-				secMap = make(map[string]string)
-				sections[curSec] = secMap
-			}
-			secMap[key] = strings.TrimSpace(v)
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || curSec == "" {
+			continue
 		}
+		key := strings.TrimSpace(k)
+		if isSecretKey(key) {
+			continue // never import plaintext passwords/secrets/tokens
+		}
+		secMap := sections[curSec]
+		if secMap == nil {
+			secMap = make(map[string]string)
+			sections[curSec] = secMap
+		}
+		secMap[key] = strings.TrimSpace(v)
 	}
 	if err := sc.Err(); err != nil {
-		return Config{}, fmt.Errorf("scan ini %q: %w", path, err)
+		return nil, fmt.Errorf("scan ini: %w", err)
 	}
+	return sections, nil
+}
+
+func parseINITerminal(sec string, kv map[string]string, sections map[string]map[string]string, defaultPort int) (TerminalConfig, bool, error) {
+	if kv["GID"] == "" || kv["BaseTerminal"] != "" {
+		// Skip non-terminal sections and RS-485 sub-terminals (which share their master's IP/range).
+		return TerminalConfig{}, false, nil
+	}
+	var adapterKV map[string]string
+	ip := kv["IPAddress"]
+	if ip == "" && kv["NetworkAdapter"] != "" {
+		adapterKV = sections[kv["NetworkAdapter"]]
+		if adapterKV != nil {
+			ip = adapterKV["AdapterIPAddress"]
+		}
+	}
+	if ip == "" {
+		return TerminalConfig{}, false, nil
+	}
+
+	gid, err := strconv.Atoi(kv["GID"])
+	if err != nil {
+		return TerminalConfig{}, false, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
+	}
+	did, err := parseOptionalINIInt(sec, "DID", kv["DID"], 0)
+	if err != nil {
+		return TerminalConfig{}, false, err
+	}
+	port, err := parseOptionalINIInt(sec, "Port", kv["Port"], defaultPort)
+	if err != nil {
+		return TerminalConfig{}, false, err
+	}
+
+	subEnabled, rangeEnd := parseINISubRange(kv, adapterKV, did)
+	bps := 0
+	if adapterKV != nil && adapterKV["BPS"] != "" {
+		if v, parseErr := strconv.Atoi(adapterKV["BPS"]); parseErr == nil && v > 0 {
+			bps = v
+		}
+	}
+	flags := 0
+	if subEnabled {
+		flags |= FlagSubtermSupport
+	}
+	enc := charset.ISO88591
+	if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
+		enc = charset.DIN66003
+	}
+	name := kv["Name"]
+	if name == "" {
+		name = sec
+	}
+	disabled := strings.EqualFold(kv["TemporarilyDisabled"], "Y") ||
+		(adapterKV != nil && strings.EqualFold(adapterKV["TemporarilyDisabled"], "Y"))
+
+	return TerminalConfig{
+		Name:             name,
+		IP:               ip,
+		Port:             port,
+		GID:              gid,
+		DID:              did,
+		DeviceRangeStart: did,
+		DeviceRangeEnd:   rangeEnd,
+		Model:            kv["Type"],
+		ProgramNumber:    kv["ProgramNumber"],
+		BPS:              bps,
+		Mode:             parseINISerialMode(adapterKV),
+		Type:             parseINIInterfaceType(adapterKV),
+		Flags:            flags,
+		Encoding:         enc,
+		Disabled:         disabled,
+	}, true, nil
+}
+
+func parseOptionalINIInt(sec, field, raw string, fallback int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("section [%s] invalid %s %q: %w", sec, field, raw, err)
+	}
+	return v, nil
+}
+
+func parseINISubRange(kv, adapterKV map[string]string, did int) (bool, int) {
+	src := kv
+	if adapterKV != nil {
+		// When a NETWORKADAPTER section is present, its SubterminalSupportEnabled/Range
+		// is authoritative (the TERMINAL section may advertise hardware capability even when disabled).
+		src = adapterKV
+	}
+	subEnabled := strings.EqualFold(src["SubterminalSupportEnabled"], "Y")
+	rangeEnd := did
+	if subEnabled && src["SubterminalsRange"] != "" {
+		if r, err := strconv.Atoi(src["SubterminalsRange"]); err == nil && r > rangeEnd {
+			rangeEnd = r
+		}
+	}
+	return subEnabled, rangeEnd
+}
+
+// ImportStreamINI parses a stream*.ini stream configuration file (supporting UTF-16BE,
+// UTF-16LE, and UTF-8/ASCII encodings, and stripping any plaintext *Password* fields)
+// and produces a clean Config struct.
+func ImportStreamINI(path, clientName, streamName string) (Config, error) {
+	//nolint:gosec // G304: path is an operator-supplied stream.ini import path
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read ini %q: %w", path, err)
+	}
+	sections, err := parseINISections(decodeINIBytes(raw))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse ini %q: %w", path, err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.ClientName = clientName
+	cfg.StreamName = streamName
+	cfg.AppPush.ClientName = clientName
+	cfg.AppPush.StreamName = streamName
+	cfg.Terminals = nil
 
 	secNames := make([]string, 0, len(sections))
 	for sec := range sections {
@@ -87,13 +202,7 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 	}
 	slices.Sort(secNames)
 
-	defaultPort := DefaultUDPPort
-	if hostSec := sections["HOST"]; hostSec != nil {
-		if p, err := strconv.Atoi(hostSec["UDPPort"]); err == nil && p > 0 {
-			defaultPort = p
-			cfg.UDPListen = fmt.Sprintf(":%d", p)
-		}
-	}
+	defaultPort := applyHostSection(&cfg, sections)
 
 	for _, sec := range secNames {
 		kv := sections[sec]
@@ -101,108 +210,36 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 			cfg.HostIP = hip
 		}
 		if bl := kv["Blacklist"]; bl != "" {
-			var list []string
-			for tok := range strings.SplitSeq(bl, ";") {
-				if tok = strings.TrimSpace(tok); tok != "" {
-					list = append(list, tok)
-				}
-			}
-			cfg.AppPush.Blacklist = list
+			cfg.AppPush.Blacklist = splitINIList(bl)
 		}
-		if kv["GID"] == "" {
-			continue
+		tc, ok, parseErr := parseINITerminal(sec, kv, sections, defaultPort)
+		if parseErr != nil {
+			return Config{}, parseErr
 		}
-		if kv["BaseTerminal"] != "" {
-			continue // RS-485 sub-terminals share their master controller's IP and DeviceRangeEnd
+		if ok {
+			cfg.Terminals = append(cfg.Terminals, tc)
 		}
-		var adapterKV map[string]string
-		ip := kv["IPAddress"]
-		if ip == "" && kv["NetworkAdapter"] != "" {
-			adapterKV = sections[kv["NetworkAdapter"]]
-			if adapterKV != nil {
-				ip = adapterKV["AdapterIPAddress"]
-			}
-		}
-		if ip == "" {
-			continue
-		}
-		gid, err := strconv.Atoi(kv["GID"])
-		if err != nil {
-			return Config{}, fmt.Errorf("section [%s] invalid GID %q: %w", sec, kv["GID"], err)
-		}
-		did := 0
-		if kv["DID"] != "" {
-			did, err = strconv.Atoi(kv["DID"])
-			if err != nil {
-				return Config{}, fmt.Errorf("section [%s] invalid DID %q: %w", sec, kv["DID"], err)
-			}
-		}
-		port := defaultPort
-		if kv["Port"] != "" {
-			port, err = strconv.Atoi(kv["Port"])
-			if err != nil {
-				return Config{}, fmt.Errorf("section [%s] invalid Port %q: %w", sec, kv["Port"], err)
-			}
-		}
-		rangeStart := did
-		rangeEnd := did
-		var subEnabled bool
-		var subRangeStr string
-		if adapterKV != nil {
-			// When a NETWORKADAPTER section is present, its SubterminalSupportEnabled/Range
-			// is authoritative (the TERMINAL section may advertise hardware capability even when disabled).
-			subEnabled = strings.EqualFold(adapterKV["SubterminalSupportEnabled"], "Y")
-			subRangeStr = adapterKV["SubterminalsRange"]
-		} else {
-			subEnabled = strings.EqualFold(kv["SubterminalSupportEnabled"], "Y")
-			subRangeStr = kv["SubterminalsRange"]
-		}
-		if subEnabled && subRangeStr != "" {
-			if r, err := strconv.Atoi(subRangeStr); err == nil && r > rangeEnd {
-				rangeEnd = r
-			}
-		}
-		bps := 0
-		if adapterKV != nil && adapterKV["BPS"] != "" {
-			if v, err := strconv.Atoi(adapterKV["BPS"]); err == nil && v > 0 {
-				bps = v
-			}
-		}
-		mode := parseINISerialMode(adapterKV)
-		ifType := parseINIInterfaceType(adapterKV)
-		flags := 0
-		if subEnabled {
-			flags |= FlagSubtermSupport
-		}
-		enc := charset.ISO88591
-		if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
-			enc = charset.DIN66003
-		}
-		name := kv["Name"]
-		if name == "" {
-			name = sec
-		}
-		disabled := strings.EqualFold(kv["TemporarilyDisabled"], "Y") ||
-			(adapterKV != nil && strings.EqualFold(adapterKV["TemporarilyDisabled"], "Y"))
-		cfg.Terminals = append(cfg.Terminals, TerminalConfig{
-			Name:             name,
-			IP:               ip,
-			Port:             port,
-			GID:              gid,
-			DID:              did,
-			DeviceRangeStart: rangeStart,
-			DeviceRangeEnd:   rangeEnd,
-			Model:            kv["Type"],
-			ProgramNumber:    kv["ProgramNumber"],
-			BPS:              bps,
-			Mode:             mode,
-			Type:             ifType,
-			Flags:            flags,
-			Encoding:         enc,
-			Disabled:         disabled,
-		})
 	}
-	slices.SortFunc(cfg.Terminals, func(a, b TerminalConfig) int {
+	sortTerminals(cfg.Terminals)
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("validate imported ini %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func applyHostSection(cfg *Config, sections map[string]map[string]string) int {
+	if hostSec := sections["HOST"]; hostSec != nil {
+		if p, err := strconv.Atoi(hostSec["UDPPort"]); err == nil && p > 0 {
+			cfg.UDPListen = fmt.Sprintf(":%d", p)
+			return p
+		}
+	}
+	return DefaultUDPPort
+}
+
+func sortTerminals(terminals []TerminalConfig) {
+	slices.SortFunc(terminals, func(a, b TerminalConfig) int {
 		if c := cmp.Compare(a.GID, b.GID); c != 0 {
 			return c
 		}
@@ -211,11 +248,16 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	cfg.ApplyDefaults()
-	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("validate imported ini %q: %w", path, err)
+}
+
+func splitINIList(s string) []string {
+	var list []string
+	for tok := range strings.SplitSeq(s, ";") {
+		if tok = strings.TrimSpace(tok); tok != "" {
+			list = append(list, tok)
+		}
 	}
-	return cfg, nil
+	return list
 }
 
 // parseINISerialMode maps INI Databits/Parity/Stopbits keys into a ConfigData Mode bitmask.

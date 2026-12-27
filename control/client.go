@@ -190,7 +190,7 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("build event stream request: %w", err)
 	}
 	res, err := c.streamHTTP.Do(req)
 	if err != nil {
@@ -201,7 +201,7 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, onEv
 	}
 	defer func() { _ = res.Body.Close() }()
 
-	if res.StatusCode >= 400 {
+	if res.StatusCode >= http.StatusBadRequest {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, maxControlResponseBytes))
 		return fmt.Errorf("sekid events (%d): %s", res.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -346,7 +346,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://sekid"+path, bodyReader)
 	if err != nil {
-		return err
+		return fmt.Errorf("build control IPC request %s %s: %w", method, path, err)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -361,7 +361,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 	if err != nil {
 		return fmt.Errorf("read sekid response: %w", err)
 	}
-	if res.StatusCode >= 400 {
+	if res.StatusCode >= http.StatusBadRequest {
 		var errBody struct {
 			Error string `json:"error"`
 		}

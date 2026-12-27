@@ -54,7 +54,7 @@ type TerminalInfo struct {
 	Disabled         bool      `json:"disabled"`
 	Configured       bool      `json:"configured"`
 	Online           bool      `json:"online"`
-	LastSeen         time.Time `json:"last_seen,omitempty"`
+	LastSeen         time.Time `json:"last_seen,omitzero"`
 	LastRecvSeq      uint16    `json:"last_recv_seq"`
 	LastSentSeq      uint16    `json:"last_sent_seq"`
 	PacketsIn        uint64    `json:"packets_in"`
@@ -82,7 +82,7 @@ type TerminalProbeResult struct {
 	AckStatus     uint16    `json:"ack_status,omitempty"`
 	LatencyMS     float64   `json:"latency_ms"`
 	ProgramNumber string    `json:"program_number,omitempty"`
-	LastSeen      time.Time `json:"last_seen,omitempty"`
+	LastSeen      time.Time `json:"last_seen,omitzero"`
 	Error         string    `json:"error,omitempty"`
 }
 
@@ -140,7 +140,7 @@ type DBHealthResponse struct {
 	ReplayedTotal    uint64    `json:"replayed_total"`
 	BufferFile       string    `json:"buffer_file,omitempty"`
 	BufferLastError  string    `json:"buffer_last_error,omitempty"`
-	LastReplayAt     time.Time `json:"last_replay_at,omitempty"`
+	LastReplayAt     time.Time `json:"last_replay_at,omitzero"`
 	BookingsReceived uint64    `json:"bookings_received"`
 	BookingsStored   uint64    `json:"bookings_stored"`
 	SyncsCompleted   uint64    `json:"syncs_completed"`

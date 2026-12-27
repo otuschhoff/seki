@@ -214,15 +214,11 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 		{Name: "Upper-A", IP: "10.0.0.1", Port: 30464, GID: 1, DID: 0},  // TermProto addr "A@"
 		{Name: "Lower-a", IP: "10.0.0.2", Port: 30464, GID: 33, DID: 0}, // TermProto addr "a@"
 	}
-	pd := &probeDaemon{
-		fakeDaemon: fakeDaemon{
-			cfg: cfg,
-			health: []TermProto.TerminalHealth{
-				{TerminalID: "0100", ObservedProgram: "751-LIVE", Online: true},
-				{TerminalID: "3300", ObservedProgram: "660-LIVE", Online: true},
-			},
-		},
-		gate: make(chan struct{}),
+	pd := &probeDaemon{gate: make(chan struct{})}
+	pd.cfg = cfg
+	pd.health = []TermProto.TerminalHealth{
+		{TerminalID: "0100", ObservedProgram: "751-LIVE", Online: true},
+		{TerminalID: "3300", ObservedProgram: "660-LIVE", Online: true},
 	}
 
 	sock := filepath.Join(t.TempDir(), "sekid.sock")
@@ -242,11 +238,9 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 	errs := make([]error, 3)
 	queries := []string{"A@", "0100", "a@"}
 	for i, q := range queries {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res[i], errs[i] = cli.ProbeTerminals(ctx, q)
-		}()
+		})
 	}
 
 	// Wait briefly so all three HTTP handlers register before releasing the gate.

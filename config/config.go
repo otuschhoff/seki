@@ -48,6 +48,21 @@ const (
 	FlagContentionMode = 4
 	FlagDisableStatus  = 8
 	FlagSubtermSupport = 16
+
+	// DefaultReconnectDelay is the default reconnect backoff for outbound app_push.
+	DefaultReconnectDelay = 5 * time.Second
+	// DefaultResponseTimeout is the default ACK read timeout for outbound app_push.
+	DefaultResponseTimeout = 10 * time.Second
+	// DefaultInfluxInterval is the default push interval for InfluxDB v2 metrics.
+	DefaultInfluxInterval = 30 * time.Second
+	// DefaultInfluxTimeout is the default HTTP timeout for InfluxDB v2 writes.
+	DefaultInfluxTimeout = 10 * time.Second
+	// DefaultAckTimeout is the default TermProto UDP DataAck timeout.
+	DefaultAckTimeout = 3 * time.Second
+	// DefaultMaxRetries is the default TermProto UDP DataEleven retransmit count.
+	DefaultMaxRetries = 3
+	// DefaultAliveTimeout is the default inactivity window before a terminal is marked offline.
+	DefaultAliveTimeout = 60 * time.Second
 )
 
 // Duration is a [time.Duration] that marshals/unmarshals as a Go duration string (e.g. "3s").
@@ -55,7 +70,11 @@ type Duration time.Duration
 
 // MarshalJSON encodes Duration as a quoted Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Duration(d).String())
+	b, err := json.Marshal(time.Duration(d).String())
+	if err != nil {
+		return nil, fmt.Errorf("marshal duration: %w", err)
+	}
+	return b, nil
 }
 
 // UnmarshalJSON decodes a Go duration string (or integer nanoseconds) into Duration.
@@ -100,10 +119,10 @@ type Config struct {
 	ReadOnly      bool                `json:"read_only_terminals"`
 	ShutdownMode  string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
 	BackupTime    string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
-	Logging       LoggingConfig       `json:"logging,omitempty"`
-	InfluxDB      InfluxDBConfig      `json:"influxdb,omitempty"`
-	Recording     RawRecordingConfig  `json:"recording,omitempty"`
-	Audit         AuditConfig         `json:"audit,omitempty"`
+	Logging       LoggingConfig       `json:"logging,omitzero"`
+	InfluxDB      InfluxDBConfig      `json:"influxdb,omitzero"`
+	Recording     RawRecordingConfig  `json:"recording,omitzero"`
+	Audit         AuditConfig         `json:"audit,omitzero"`
 	AppPush       AppPushConfig       `json:"app_push"`
 	Timings       TimingConfig        `json:"timings"`
 	Terminals     []TerminalConfig    `json:"terminals"`
@@ -171,7 +190,7 @@ type LoggingConfig struct {
 	Level  string       `json:"level,omitempty"`  // debug, info, warn, error
 	Format string       `json:"format,omitempty"` // json, text
 	OSLog  bool         `json:"os_log,omitempty"` // enable OS native log (Windows Event Log / journald)
-	Syslog SyslogConfig `json:"syslog,omitempty"`
+	Syslog SyslogConfig `json:"syslog,omitzero"`
 }
 
 // SyslogConfig configures a separate syslog destination (local Unix /dev/log or remote UDP/TCP).
@@ -274,6 +293,7 @@ func (t TerminalConfig) TerminalID() string {
 
 // Load reads and validates a JSON or YAML configuration file.
 func Load(path string) (Config, error) {
+	//nolint:gosec // G304: path is an operator-supplied configuration file path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
@@ -307,29 +327,33 @@ func (c *Config) ApplyDefaults() {
 		c.AppPush.WireEncoding = WireEncodingUTF16BE
 	}
 	if c.AppPush.ReconnectDelay == 0 {
-		c.AppPush.ReconnectDelay = Duration(5 * time.Second)
+		c.AppPush.ReconnectDelay = Duration(DefaultReconnectDelay)
 	}
 	if c.AppPush.ResponseTimeout == 0 {
-		c.AppPush.ResponseTimeout = Duration(10 * time.Second)
+		c.AppPush.ResponseTimeout = Duration(DefaultResponseTimeout)
 	}
 	if c.InfluxDB.Interval == 0 {
-		c.InfluxDB.Interval = Duration(30 * time.Second)
+		c.InfluxDB.Interval = Duration(DefaultInfluxInterval)
 	}
 	if c.InfluxDB.Timeout == 0 {
-		c.InfluxDB.Timeout = Duration(10 * time.Second)
+		c.InfluxDB.Timeout = Duration(DefaultInfluxTimeout)
 	}
 	if c.Timings.AckTimeout == 0 {
-		c.Timings.AckTimeout = Duration(3 * time.Second)
+		c.Timings.AckTimeout = Duration(DefaultAckTimeout)
 	}
 	if c.Timings.MaxRetries == 0 {
-		c.Timings.MaxRetries = 3
+		c.Timings.MaxRetries = DefaultMaxRetries
 	}
 	if c.Timings.AliveTimeout == 0 {
-		c.Timings.AliveTimeout = Duration(60 * time.Second)
+		c.Timings.AliveTimeout = Duration(DefaultAliveTimeout)
 	}
 	if c.Timings.ConfigPollTimeout == 0 {
 		c.Timings.ConfigPollTimeout = DefaultPollTimeoutMS
 	}
+	c.applyTerminalAndRuleDefaults()
+}
+
+func (c *Config) applyTerminalAndRuleDefaults() {
 	for i := range c.Terminals {
 		if c.Terminals[i].Port == 0 {
 			c.Terminals[i].Port = DefaultUDPPort

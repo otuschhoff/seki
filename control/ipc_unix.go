@@ -60,6 +60,7 @@ func listenIPC(ctx context.Context, endpoint string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen unix socket %q: %w", endpoint, err)
 	}
+	//nolint:gosec // G302: 0660 allows group-scoped sekictl operators (seki group) to connect over Unix IPC
 	if err := os.Chmod(endpoint, socketFilePerm); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(endpoint)
@@ -72,7 +73,11 @@ func dialIPC(ctx context.Context, endpoint string) (net.Conn, error) {
 	if strings.TrimSpace(endpoint) == "" {
 		endpoint = DefaultEndpoint()
 	}
-	return (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("dial unix control socket %q: %w", endpoint, err)
+	}
+	return conn, nil
 }
 
 func cleanupIPC(endpoint string) {

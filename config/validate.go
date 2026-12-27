@@ -24,29 +24,51 @@ func (c Config) Validate() error {
 			return fmt.Errorf("invalid host_ip %q (must be IPv4)", c.HostIP)
 		}
 	}
-	for name, addr := range map[string]string{
-		"udp_listen":    c.UDPListen,
-		"helper_listen": c.HelperListen,
-	} {
-		if addr != "" {
-			if _, _, err := net.SplitHostPort(addr); err != nil {
-				return fmt.Errorf("invalid %s %q: %w", name, addr, err)
+	listenAddrs := [2]struct{ name, addr string }{
+		{"udp_listen", c.UDPListen},
+		{"helper_listen", c.HelperListen},
+	}
+	for _, la := range listenAddrs {
+		if la.addr != "" {
+			if _, _, err := net.SplitHostPort(la.addr); err != nil {
+				return fmt.Errorf("invalid %s %q: %w", la.name, la.addr, err)
 			}
 		}
 	}
-	if c.InfluxDB.Enabled {
-		if strings.TrimSpace(c.InfluxDB.URL) == "" {
-			return errors.New("influxdb.url is required when influxdb is enabled")
-		}
-		if strings.TrimSpace(c.InfluxDB.Org) == "" || strings.TrimSpace(c.InfluxDB.Bucket) == "" {
-			return errors.New("influxdb.org and influxdb.bucket are required when influxdb is enabled")
-		}
-		if c.InfluxDB.Interval < 0 {
-			return errors.New("influxdb.interval must be >= 0")
-		}
-		if c.InfluxDB.Timeout < 0 {
-			return errors.New("influxdb.timeout must be >= 0")
-		}
+	if err := c.validateIntegrations(); err != nil {
+		return err
+	}
+	if err := c.validateTimingsAndSchedule(); err != nil {
+		return err
+	}
+	if err := c.validateTerminals(); err != nil {
+		return err
+	}
+	return c.validateAccessEntries()
+}
+
+func (c Config) validateInfluxDB() error {
+	if !c.InfluxDB.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(c.InfluxDB.URL) == "" {
+		return errors.New("influxdb.url is required when influxdb is enabled")
+	}
+	if strings.TrimSpace(c.InfluxDB.Org) == "" || strings.TrimSpace(c.InfluxDB.Bucket) == "" {
+		return errors.New("influxdb.org and influxdb.bucket are required when influxdb is enabled")
+	}
+	if c.InfluxDB.Interval < 0 {
+		return errors.New("influxdb.interval must be >= 0")
+	}
+	if c.InfluxDB.Timeout < 0 {
+		return errors.New("influxdb.timeout must be >= 0")
+	}
+	return nil
+}
+
+func (c Config) validateIntegrations() error {
+	if err := c.validateInfluxDB(); err != nil {
+		return err
 	}
 	if c.AppPush.Enabled && c.AppPush.TargetAddr != "" {
 		if _, _, err := net.SplitHostPort(c.AppPush.TargetAddr); err != nil {
@@ -55,9 +77,13 @@ func (c Config) Validate() error {
 	}
 	switch strings.ToLower(strings.TrimSpace(c.AppPush.WireEncoding)) {
 	case "", WireEncodingUTF16BE, WireEncodingASCII:
+		return nil
 	default:
 		return fmt.Errorf("invalid app_push.wire_encoding %q (want %q or %q)", c.AppPush.WireEncoding, WireEncodingUTF16BE, WireEncodingASCII)
 	}
+}
+
+func (c Config) validateTimingsAndSchedule() error {
 	if tz := strings.TrimSpace(c.Timezone); tz != "" {
 		if _, err := time.LoadLocation(tz); err != nil {
 			return fmt.Errorf("invalid timezone %q: %w", c.Timezone, err)
@@ -91,54 +117,60 @@ func (c Config) Validate() error {
 			return fmt.Errorf("invalid nightly_backup_time %q (want HH:MM): %w", c.BackupTime, err)
 		}
 	}
-	if err := c.validateTerminals(); err != nil {
-		return err
-	}
-	return c.validateAccessEntries()
+	return nil
 }
 
 func (c Config) validateTerminals() error {
 	seenAddr := make(map[string]struct{}, len(c.Terminals))
-	seenIP := make(map[string]struct{}, len(c.Terminals))
+	seenIP := make(map[netip.Addr]struct{}, len(c.Terminals))
 	for i, t := range c.Terminals {
 		if t.Disabled {
 			continue
 		}
-		if _, err := netip.ParseAddr(t.IP); err != nil {
-			return fmt.Errorf("terminal[%d] (%s) invalid ip %q: %w", i, t.Name, t.IP, err)
+		if err := validateOneTerminal(i, t, seenIP, seenAddr); err != nil {
+			return err
 		}
-		if t.Port < 0 || t.Port > math.MaxUint16 {
-			return fmt.Errorf("terminal[%d] (%s) port %d out of range 0..65535", i, t.Name, t.Port)
-		}
-		if t.GID < 0 || t.GID > MaxTermProtoID || t.DID < 0 || t.DID > MaxTermProtoID {
-			return fmt.Errorf("terminal[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, t.Name, MaxTermProtoID, t.GID, t.DID)
-		}
-		if t.DeviceRangeStart < 0 || t.DeviceRangeEnd < 0 || t.DeviceRangeStart > MaxTermProtoID || t.DeviceRangeEnd > MaxTermProtoID || t.DeviceRangeStart > t.DeviceRangeEnd {
-			return fmt.Errorf("terminal[%d] (%s) invalid device_range %d..%d (want 0..%d with start <= end)", i, t.Name, t.DeviceRangeStart, t.DeviceRangeEnd, MaxTermProtoID)
-		}
-		if t.BPS < 0 || t.Mode < 0 || t.Type < 0 || t.Flags < 0 {
-			return fmt.Errorf("terminal[%d] (%s) serial/config values must be >= 0", i, t.Name)
-		}
-		if _, dup := seenIP[t.IP]; dup {
-			return fmt.Errorf("duplicate terminal IP %q", t.IP)
-		}
-		seenIP[t.IP] = struct{}{}
+	}
+	return nil
+}
 
-		primaryAddr := t.TermProtoAddress()
-		if _, dup := seenAddr[primaryAddr]; dup {
-			return fmt.Errorf("duplicate TermProto address %q (GID=%d DID=%d)", primaryAddr, t.GID, t.DID)
+func validateOneTerminal(i int, t TerminalConfig, seenIP map[netip.Addr]struct{}, seenAddr map[string]struct{}) error {
+	parsedIP, err := netip.ParseAddr(t.IP)
+	if err != nil {
+		return fmt.Errorf("terminal[%d] (%s) invalid ip %q: %w", i, t.Name, t.IP, err)
+	}
+	canonIP := parsedIP.Unmap()
+	if t.Port < 0 || t.Port > math.MaxUint16 {
+		return fmt.Errorf("terminal[%d] (%s) port %d out of range 0..65535", i, t.Name, t.Port)
+	}
+	if t.GID < 0 || t.GID > MaxTermProtoID || t.DID < 0 || t.DID > MaxTermProtoID {
+		return fmt.Errorf("terminal[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, t.Name, MaxTermProtoID, t.GID, t.DID)
+	}
+	if t.DeviceRangeStart < 0 || t.DeviceRangeEnd < 0 || t.DeviceRangeStart > MaxTermProtoID || t.DeviceRangeEnd > MaxTermProtoID || t.DeviceRangeStart > t.DeviceRangeEnd {
+		return fmt.Errorf("terminal[%d] (%s) invalid device_range %d..%d (want 0..%d with start <= end)", i, t.Name, t.DeviceRangeStart, t.DeviceRangeEnd, MaxTermProtoID)
+	}
+	if t.BPS < 0 || t.Mode < 0 || t.Type < 0 || t.Flags < 0 {
+		return fmt.Errorf("terminal[%d] (%s) serial/config values must be >= 0", i, t.Name)
+	}
+	if _, dup := seenIP[canonIP]; dup {
+		return fmt.Errorf("duplicate terminal IP %q", t.IP)
+	}
+	seenIP[canonIP] = struct{}{}
+
+	primaryAddr := t.TermProtoAddress()
+	if _, dup := seenAddr[primaryAddr]; dup {
+		return fmt.Errorf("duplicate TermProto address %q (GID=%d DID=%d)", primaryAddr, t.GID, t.DID)
+	}
+	seenAddr[primaryAddr] = struct{}{}
+	for did := t.DeviceRangeStart; did <= t.DeviceRangeEnd; did++ {
+		subAddr := formatTermProtoAddrBytes(t.GID, did)
+		if subAddr == primaryAddr {
+			continue
 		}
-		seenAddr[primaryAddr] = struct{}{}
-		for did := t.DeviceRangeStart; did <= t.DeviceRangeEnd; did++ {
-			subAddr := string([]byte{byte(TermProtoAddrBase + t.GID), byte(TermProtoAddrBase + did)})
-			if subAddr == primaryAddr {
-				continue
-			}
-			if _, dup := seenAddr[subAddr]; dup {
-				return fmt.Errorf("overlapping sub-terminal TermProto address %q (GID=%d DID=%d)", subAddr, t.GID, did)
-			}
-			seenAddr[subAddr] = struct{}{}
+		if _, dup := seenAddr[subAddr]; dup {
+			return fmt.Errorf("overlapping sub-terminal TermProto address %q (GID=%d DID=%d)", subAddr, t.GID, did)
 		}
+		seenAddr[subAddr] = struct{}{}
 	}
 	return nil
 }
@@ -165,6 +197,10 @@ func (c Config) validateAccessEntries() error {
 		}
 		seenGroupID[g.ID] = struct{}{}
 	}
+	return c.validateAccessRules()
+}
+
+func (c Config) validateAccessRules() error {
 	seenRuleID := make(map[string]struct{}, len(c.AccessRules))
 	for i, r := range c.AccessRules {
 		if r.GroupID <= 0 {
@@ -179,13 +215,8 @@ func (c Config) validateAccessEntries() error {
 		if _, err := time.Parse(BackupTimeLayout, r.ToHHMM); err != nil {
 			return fmt.Errorf("access_rule[%d] invalid to %q (want HH:MM): %w", i, r.ToHHMM, err)
 		}
-		if len(r.DayMask) != 7 {
+		if !isBinaryDayMask(r.DayMask) {
 			return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
-		}
-		for j := range 7 {
-			if r.DayMask[j] != '0' && r.DayMask[j] != '1' {
-				return fmt.Errorf("access_rule[%d] invalid day_mask %q (want 7 chars of 0/1)", i, r.DayMask)
-			}
 		}
 		if vf := strings.TrimSpace(r.ValidFrom); vf != "" {
 			if _, err := time.Parse(DateLayoutISO, vf); err != nil {

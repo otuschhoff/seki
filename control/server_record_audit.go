@@ -13,7 +13,11 @@ import (
 	"github.com/otuschhoff/seki/recorder"
 )
 
-const maxConfigReqBytes = 64 * 1024
+const (
+	maxConfigReqBytes        = 64 * 1024
+	errRecorderNotConfigured = "raw I/O recorder not configured"
+	errAuditNotConfigured    = "audit trail not configured"
+)
 
 func parseLimitParam(q url.Values) (int, error) {
 	raw := strings.TrimSpace(q.Get("limit"))
@@ -44,7 +48,7 @@ func (s *Server) getAuditTrail() *audit.Trail {
 func (s *Server) handleRecordingStatus(w http.ResponseWriter, _ *http.Request) {
 	rec := s.getRecorder()
 	if rec == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "raw I/O recorder not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errRecorderNotConfigured)
 		return
 	}
 	writeJSON(w, http.StatusOK, rec.Status())
@@ -53,23 +57,23 @@ func (s *Server) handleRecordingStatus(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 	rec := s.getRecorder()
 	if rec == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "raw I/O recorder not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errRecorderNotConfigured)
 		return
 	}
 	var req RecordingConfigRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxConfigReqBytes)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
 	if req.MaxBytes != nil {
 		if err := rec.SetMaxBytes(*req.MaxBytes); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	if req.Enabled != nil {
 		if err := rec.SetEnabled(*req.Enabled); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
@@ -79,12 +83,12 @@ func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRecordingFiles(w http.ResponseWriter, _ *http.Request) {
 	rec := s.getRecorder()
 	if rec == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "raw I/O recorder not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errRecorderNotConfigured)
 		return
 	}
 	files, err := rec.ListFiles()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, RecordingFilesResponse{Files: files})
@@ -93,18 +97,18 @@ func (s *Server) handleRecordingFiles(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleRecordingEntries(w http.ResponseWriter, r *http.Request) {
 	rec := s.getRecorder()
 	if rec == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "raw I/O recorder not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errRecorderNotConfigured)
 		return
 	}
 	q := r.URL.Query()
 	limit, err := parseLimitParam(q)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	entries, err := rec.ReadEntries(strings.TrimSpace(q.Get("file")), limit, strings.TrimSpace(q.Get("dir")))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, RecordingEntriesResponse{Entries: entries})
@@ -113,7 +117,7 @@ func (s *Server) handleRecordingEntries(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAuditStatus(w http.ResponseWriter, _ *http.Request) {
 	tr := s.getAuditTrail()
 	if tr == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
 		return
 	}
 	writeJSON(w, http.StatusOK, tr.Status())
@@ -122,29 +126,29 @@ func (s *Server) handleAuditStatus(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 	tr := s.getAuditTrail()
 	if tr == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
 		return
 	}
 	var req AuditConfigRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxConfigReqBytes)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
 	if req.MaxBytes != nil {
 		if err := tr.SetMaxBytes(*req.MaxBytes); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	if req.ConfigEnabled != nil {
 		if err := tr.SetConfigEnabled(*req.ConfigEnabled); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
 	if req.TerminalEnabled != nil {
 		if err := tr.SetTerminalEnabled(*req.TerminalEnabled); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
@@ -154,12 +158,12 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditFiles(w http.ResponseWriter, r *http.Request) {
 	tr := s.getAuditTrail()
 	if tr == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
 		return
 	}
 	files, err := tr.ListFiles(strings.TrimSpace(r.URL.Query().Get("stream")))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, AuditFilesResponse{Files: files})
@@ -190,17 +194,17 @@ func parseAuditEntryQuery(q url.Values) (auditEntryQuery, error) {
 func (s *Server) serveAuditEntries(w http.ResponseWriter, r *http.Request, load func(*audit.Trail, auditEntryQuery) (any, error)) {
 	tr := s.getAuditTrail()
 	if tr == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "audit trail not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
 		return
 	}
 	aq, err := parseAuditEntryQuery(r.URL.Query())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	resp, err := load(tr, aq)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)

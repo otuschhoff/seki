@@ -103,7 +103,7 @@ func (h *EventHub) Subscribe(historyCount int) ([]Event, <-chan Event, func(), e
 		n := min(historyCount, h.count)
 		replay = make([]Event, n)
 		start := (h.head + h.count - n) % h.cap
-		for i := 0; i < n; i++ {
+		for i := range n {
 			replay[i] = h.ring[(start+i)%h.cap]
 		}
 	}
@@ -144,6 +144,39 @@ func (h *eventLogHandler) Enabled(_ context.Context, lvl slog.Level) bool {
 	return lvl >= h.level
 }
 
+func joinEventAttrKey(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	if key == "" {
+		return prefix
+	}
+	return prefix + "." + key
+}
+
+func eventAttrValue(v slog.Value) any {
+	switch v.Kind() {
+	case slog.KindString:
+		return v.String()
+	case slog.KindInt64:
+		return v.Int64()
+	case slog.KindUint64:
+		return v.Uint64()
+	case slog.KindBool:
+		return v.Bool()
+	case slog.KindFloat64:
+		return v.Float64()
+	case slog.KindDuration:
+		return v.Duration().String()
+	case slog.KindTime:
+		return v.Time().UTC().Format(time.RFC3339)
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+		return fmt.Sprint(v.Any())
+	default:
+		return fmt.Sprint(v.Any())
+	}
+}
+
 func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 	ev := Event{
 		Timestamp: r.Time.UTC(),
@@ -158,23 +191,13 @@ func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 		}
 		v := a.Value.Resolve()
 		if v.Kind() == slog.KindGroup {
-			nextPrefix := prefix
-			if a.Key != "" {
-				if nextPrefix == "" {
-					nextPrefix = a.Key
-				} else {
-					nextPrefix = nextPrefix + "." + a.Key
-				}
-			}
+			nextPrefix := joinEventAttrKey(prefix, a.Key)
 			for _, ga := range v.Group() {
 				addAttr(nextPrefix, ga)
 			}
 			return
 		}
-		key := a.Key
-		if prefix != "" {
-			key = prefix + "." + key
-		}
+		key := joinEventAttrKey(prefix, a.Key)
 		if key == "component" && ev.Component == "" {
 			ev.Component = v.String()
 			return
@@ -182,29 +205,12 @@ func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 		if attrs == nil {
 			attrs = make(map[string]any, len(h.attrs)+r.NumAttrs())
 		}
-		switch v.Kind() {
-		case slog.KindString:
-			attrs[key] = v.String()
-		case slog.KindInt64:
-			attrs[key] = v.Int64()
-		case slog.KindUint64:
-			attrs[key] = v.Uint64()
-		case slog.KindBool:
-			attrs[key] = v.Bool()
-		case slog.KindFloat64:
-			attrs[key] = v.Float64()
-		case slog.KindDuration:
-			attrs[key] = v.Duration().String()
-		case slog.KindTime:
-			attrs[key] = v.Time().UTC().Format(time.RFC3339)
-		case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
-			attrs[key] = fmt.Sprint(v.Any())
-		default:
-			attrs[key] = fmt.Sprint(v.Any())
-		}
+		attrs[key] = eventAttrValue(v)
 	}
+	// Pre-attached h.attrs already carry any group prefix active when WithAttrs
+	// was called, per log/slog.Handler semantics.
 	for _, a := range h.attrs {
-		addAttr(h.group, a)
+		addAttr("", a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
 		addAttr(h.group, a)
@@ -217,32 +223,42 @@ func (h *eventLogHandler) Handle(_ context.Context, r slog.Record) error {
 
 func (h *eventLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	cp := *h
-	cp.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	cp.attrs = make([]slog.Attr, len(h.attrs), len(h.attrs)+len(attrs))
+	copy(cp.attrs, h.attrs)
+	for _, a := range attrs {
+		if h.group != "" && a.Key != "" {
+			a.Key = joinEventAttrKey(h.group, a.Key)
+		}
+		cp.attrs = append(cp.attrs, a)
+	}
 	return &cp
 }
 
 func (h *eventLogHandler) WithGroup(name string) slog.Handler {
 	cp := *h
-	if cp.group == "" {
-		cp.group = name
-	} else {
-		cp.group = cp.group + "." + name
-	}
+	cp.group = joinEventAttrKey(cp.group, name)
 	return &cp
 }
+
+const (
+	eventLevelDebug = 0
+	eventLevelInfo  = 1
+	eventLevelWarn  = 2
+	eventLevelError = 3
+)
 
 func eventLevelRank(level string) int {
 	switch strings.ToUpper(strings.TrimSpace(level)) {
 	case "DEBUG":
-		return 0
+		return eventLevelDebug
 	case "INFO", "":
-		return 1
+		return eventLevelInfo
 	case "WARN", "WARNING":
-		return 2
+		return eventLevelWarn
 	case "ERROR":
-		return 3
+		return eventLevelError
 	default:
-		return 1
+		return eventLevelInfo
 	}
 }
 

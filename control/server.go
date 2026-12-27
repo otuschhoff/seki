@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -125,12 +126,12 @@ func (s *Server) SetGroupReloader(fn func(ctx context.Context) (GroupReloadRespo
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request, fn func(context.Context) (ReloadResponse, error), resource string) {
 	if fn == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": resource + " reload is not configured"})
+		writeErrorJSON(w, http.StatusNotImplemented, resource+" reload is not configured")
 		return
 	}
 	resp, err := fn(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.invalidateDBReadCache()
@@ -195,15 +196,16 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCtx := r.Context()
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.logger.Error("panic recovered in control IPC handler",
+				s.logger.ErrorContext(reqCtx, "panic recovered in control IPC handler",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+				writeErrorJSON(w, http.StatusInternalServerError, "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -235,14 +237,14 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				s.logger.Error("panic recovered in control IPC server", "panic", r, "stack", string(debug.Stack()))
+				s.logger.ErrorContext(ctx, "panic recovered in control IPC server", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.logger.Error("control IPC server error", "err", err)
+			s.logger.ErrorContext(ctx, "control IPC server error", "err", err)
 		}
 	}()
-	s.logger.Info("control IPC listening", "endpoint", s.endpoint)
+	s.logger.InfoContext(ctx, "control IPC listening", "endpoint", s.endpoint)
 	return nil
 }
 
@@ -260,7 +262,9 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	var err error
 	if srv != nil {
-		err = srv.Shutdown(ctx)
+		if shutErr := srv.Shutdown(ctx); shutErr != nil {
+			err = fmt.Errorf("shutdown control IPC server: %w", shutErr)
+		}
 	}
 	cleanupIPC(s.endpoint)
 	return err
@@ -346,6 +350,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+type apiError struct {
+	Error string `json:"error"`
+}
+
+func writeErrorJSON(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, apiError{Error: msg})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

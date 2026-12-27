@@ -17,52 +17,63 @@ const (
 	doorSourceConfigOnly   = "config-only"
 )
 
-// BuildDoorMappings merges configured TermProto controllers (cfg.Terminals) with
-// optional TimeAccess SQL dbo.TERMINALS rows to produce a sorted bidirectional map
-// between individual doors/readers and the physical controllers that drive them.
-//
-// When sqlTerms is nil/empty (e.g. without --bridge-config), all configured
-// RS-485 sub-terminal slots from cfg.Terminals are still emitted as config-only
-// entries so door-to-terminal topology remains inspectable offline.
 func hasSubTerminalRange(tc config.TerminalConfig) bool {
 	return tc.DeviceRangeEnd > tc.DeviceRangeStart || tc.DeviceRangeStart > 0
 }
 
-func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []DoorInfo {
-	findController := func(gid, did int) *config.TerminalConfig {
-		for i := range cfg.Terminals {
-			tc := &cfg.Terminals[i]
-			if tc.GID != gid {
-				continue
-			}
-			if tc.DID == did || (hasSubTerminalRange(*tc) && did >= tc.DeviceRangeStart && did <= tc.DeviceRangeEnd) {
-				return tc
-			}
-		}
-		return nil
-	}
-	findControllerByRef := func(ref string) *config.TerminalConfig {
-		q := strings.TrimSpace(ref)
-		if q == "" {
-			return nil
-		}
-		for i := range cfg.Terminals {
-			tc := &cfg.Terminals[i]
+func findDoorController(terminals []config.TerminalConfig, ref string, gid, did int) *config.TerminalConfig {
+	if q := strings.TrimSpace(ref); q != "" {
+		for i := range terminals {
+			tc := &terminals[i]
 			if tc.TerminalID() == q || tc.TermProtoAddress() == q || tc.IP == q || strings.EqualFold(tc.Name, q) {
 				return tc
 			}
 		}
-		return nil
 	}
-
-	doorOverrides := make(map[string]config.DoorConfig, len(cfg.Doors))
-	for _, dc := range cfg.Doors {
-		doorOverrides[dc.TermProtoAddress()] = dc
+	for i := range terminals {
+		tc := &terminals[i]
+		if tc.GID != gid {
+			continue
+		}
+		if tc.DID == did || (hasSubTerminalRange(*tc) && did >= tc.DeviceRangeStart && did <= tc.DeviceRangeEnd) {
+			return tc
+		}
 	}
+	return nil
+}
 
-	seenAddr := make(map[string]struct{}, len(sqlTerms)+len(cfg.Doors))
-	out := make([]DoorInfo, 0, len(sqlTerms)+len(cfg.Doors)+len(cfg.Terminals))
+func applyControllerMeta(di *DoorInfo, ctrl *config.TerminalConfig) {
+	di.Active = di.Active && !ctrl.Disabled
+	di.ControllerID = ctrl.TerminalID()
+	di.ControllerAddr = ctrl.TermProtoAddress()
+	di.ControllerName = ctrl.Name
+	di.ControllerIP = ctrl.IP
+	di.ControllerModel = ctrl.Model
+}
 
+func applyDoorOverride(di *DoorInfo, dc config.DoorConfig) {
+	if name := strings.TrimSpace(dc.Name); name != "" {
+		di.Name = name
+	}
+	if typ := strings.TrimSpace(dc.Type); typ != "" {
+		di.Type = typ
+	}
+	if dc.AccessEnabled != nil {
+		di.AccessEnabled = *dc.AccessEnabled
+	}
+	if dc.Disabled {
+		di.Active = false
+	}
+	di.Source = doorSourceSQLAndConfig
+}
+
+func appendSQLDoorMappings(
+	out []DoorInfo,
+	sqlTerms []TimeAccess.Terminal,
+	doorOverrides map[string]config.DoorConfig,
+	terminals []config.TerminalConfig,
+	seenAddr map[string]struct{},
+) []DoorInfo {
 	for _, st := range sqlTerms {
 		if strings.EqualFold(strings.TrimSpace(st.Type), "Gruppe") {
 			continue
@@ -85,42 +96,29 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			Source:        doorSourceSQLOnly,
 		}
 		dc, hasOverride := doorOverrides[addr]
-		var ctrl *config.TerminalConfig
-		if hasOverride && dc.Controller != "" {
-			ctrl = findControllerByRef(dc.Controller)
+		ctrlRef := ""
+		if hasOverride {
+			ctrlRef = dc.Controller
 		}
-		if ctrl == nil {
-			ctrl = findController(gid, did)
-		}
-		if ctrl != nil {
-			di.Active = st.Active && !ctrl.Disabled
-			di.ControllerID = ctrl.TerminalID()
-			di.ControllerAddr = ctrl.TermProtoAddress()
-			di.ControllerName = ctrl.Name
-			di.ControllerIP = ctrl.IP
-			di.ControllerModel = ctrl.Model
+		if ctrl := findDoorController(terminals, ctrlRef, gid, did); ctrl != nil {
+			applyControllerMeta(&di, ctrl)
 			di.Source = doorSourceSQLAndConfig
 		}
 		if hasOverride {
-			if strings.TrimSpace(dc.Name) != "" {
-				di.Name = strings.TrimSpace(dc.Name)
-			}
-			if strings.TrimSpace(dc.Type) != "" {
-				di.Type = strings.TrimSpace(dc.Type)
-			}
-			if dc.AccessEnabled != nil {
-				di.AccessEnabled = *dc.AccessEnabled
-			}
-			if dc.Disabled {
-				di.Active = false
-			}
-			di.Source = doorSourceSQLAndConfig
+			applyDoorOverride(&di, dc)
 		}
 		out = append(out, di)
 	}
+	return out
+}
 
-	// Emit explicit config-defined doors not already covered by SQL.
-	for _, dc := range cfg.Doors {
+func appendConfigDoorMappings(
+	out []DoorInfo,
+	doors []config.DoorConfig,
+	terminals []config.TerminalConfig,
+	seenAddr map[string]struct{},
+) []DoorInfo {
+	for _, dc := range doors {
 		addr, err := TermProto.FormatAddress(dc.GID, dc.DID)
 		if err != nil {
 			continue
@@ -129,15 +127,10 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			continue
 		}
 		seenAddr[addr] = struct{}{}
-		ctrl := findControllerByRef(dc.Controller)
-		if ctrl == nil {
-			ctrl = findController(dc.GID, dc.DID)
-		}
 		accessEnabled := true
 		if dc.AccessEnabled != nil {
 			accessEnabled = *dc.AccessEnabled
 		}
-		active := !dc.Disabled
 		di := DoorInfo{
 			Index:         dc.GID*config.TEIndexStride + dc.DID,
 			DoorID:        dc.DoorID(),
@@ -146,43 +139,48 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			DID:           dc.DID,
 			Name:          strings.TrimSpace(dc.Name),
 			Type:          strings.TrimSpace(dc.Type),
-			Active:        active,
+			Active:        !dc.Disabled,
 			AccessEnabled: accessEnabled,
 			Source:        doorSourceConfigOnly,
 		}
-		if ctrl != nil {
-			di.Active = active && !ctrl.Disabled
-			di.ControllerID = ctrl.TerminalID()
-			di.ControllerAddr = ctrl.TermProtoAddress()
-			di.ControllerName = ctrl.Name
-			di.ControllerIP = ctrl.IP
-			di.ControllerModel = ctrl.Model
+		if ctrl := findDoorController(terminals, dc.Controller, dc.GID, dc.DID); ctrl != nil {
+			applyControllerMeta(&di, ctrl)
 			if di.Name == "" {
 				di.Name = fmt.Sprintf("%s door %02d", ctrl.Name, dc.DID)
 			}
 		}
 		out = append(out, di)
 	}
+	return out
+}
 
-	// Emit any configured controller/sub-terminal slots not already covered by SQL.
-	for _, tc := range cfg.Terminals {
-		var dids []int
-		if hasSubTerminalRange(tc) {
-			dids = make([]int, 0, tc.DeviceRangeEnd-tc.DeviceRangeStart+2)
-			hasSelf := false
-			for d := tc.DeviceRangeStart; d <= tc.DeviceRangeEnd; d++ {
-				if d == tc.DID {
-					hasSelf = true
-				}
-				dids = append(dids, d)
-			}
-			if !hasSelf {
-				dids = append([]int{tc.DID}, dids...)
-			}
-		} else {
-			dids = []int{tc.DID}
+func controllerDoorDIDs(tc config.TerminalConfig) []int {
+	if !hasSubTerminalRange(tc) {
+		return []int{tc.DID}
+	}
+	dids := make([]int, 0, tc.DeviceRangeEnd-tc.DeviceRangeStart+2)
+	hasSelf := false
+	for d := tc.DeviceRangeStart; d <= tc.DeviceRangeEnd; d++ {
+		if d == tc.DID {
+			hasSelf = true
 		}
-		for _, did := range dids {
+		dids = append(dids, d)
+	}
+	if !hasSelf {
+		dids = append([]int{tc.DID}, dids...)
+	}
+	return dids
+}
+
+func appendControllerSlotDoors(
+	out []DoorInfo,
+	terminals []config.TerminalConfig,
+	seenAddr map[string]struct{},
+) []DoorInfo {
+	for _, tc := range terminals {
+		modelLow := strings.ToLower(tc.Model)
+		modelAccess := strings.Contains(modelLow, "ac3") || strings.Contains(modelLow, "accessctrl")
+		for _, did := range controllerDoorDIDs(tc) {
 			addr, err := TermProto.FormatAddress(tc.GID, did)
 			if err != nil {
 				continue
@@ -195,24 +193,42 @@ func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []Door
 			if did != tc.DID {
 				name = fmt.Sprintf("%s sub-door %02d", tc.Name, did)
 			}
-			out = append(out, DoorInfo{
-				Index:           tc.GID*config.TEIndexStride + did,
-				DoorID:          fmt.Sprintf("%02d%02d", tc.GID, did),
-				Address:         addr,
-				GID:             tc.GID,
-				DID:             did,
-				Name:            name,
-				Active:          !tc.Disabled,
-				AccessEnabled:   did != tc.DID || strings.Contains(strings.ToLower(tc.Model), "ac3") || strings.Contains(strings.ToLower(tc.Model), "accessctrl"),
-				ControllerID:    tc.TerminalID(),
-				ControllerAddr:  tc.TermProtoAddress(),
-				ControllerName:  tc.Name,
-				ControllerIP:    tc.IP,
-				ControllerModel: tc.Model,
-				Source:          doorSourceConfigOnly,
-			})
+			di := DoorInfo{
+				Index:         tc.GID*config.TEIndexStride + did,
+				DoorID:        fmt.Sprintf("%02d%02d", tc.GID, did),
+				Address:       addr,
+				GID:           tc.GID,
+				DID:           did,
+				Name:          name,
+				Active:        true,
+				AccessEnabled: did != tc.DID || modelAccess,
+				Source:        doorSourceConfigOnly,
+			}
+			applyControllerMeta(&di, &tc)
+			out = append(out, di)
 		}
 	}
+	return out
+}
+
+// BuildDoorMappings merges configured TermProto controllers (cfg.Terminals) with
+// optional TimeAccess SQL dbo.TERMINALS rows to produce a sorted bidirectional map
+// between individual doors/readers and the physical controllers that drive them.
+//
+// When sqlTerms is nil/empty (e.g. without --bridge-config), all configured
+// RS-485 sub-terminal slots from cfg.Terminals are still emitted as config-only
+// entries so door-to-terminal topology remains inspectable offline.
+func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []DoorInfo {
+	doorOverrides := make(map[string]config.DoorConfig, len(cfg.Doors))
+	for _, dc := range cfg.Doors {
+		doorOverrides[dc.TermProtoAddress()] = dc
+	}
+
+	seenAddr := make(map[string]struct{}, len(sqlTerms)+len(cfg.Doors))
+	out := make([]DoorInfo, 0, len(sqlTerms)+len(cfg.Doors)+len(cfg.Terminals))
+	out = appendSQLDoorMappings(out, sqlTerms, doorOverrides, cfg.Terminals, seenAddr)
+	out = appendConfigDoorMappings(out, cfg.Doors, cfg.Terminals, seenAddr)
+	out = appendControllerSlotDoors(out, cfg.Terminals, seenAddr)
 
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].GID != out[j].GID {

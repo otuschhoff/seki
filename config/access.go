@@ -16,6 +16,15 @@ const (
 	DayMaskWeekend  = "0000011"
 	DayMaskNone     = "0000000"
 	DateLayoutISO   = "2006-01-02"
+
+	dayMaskLen = 7
+	dayMon     = 0
+	dayTue     = 1
+	dayWed     = 2
+	dayThu     = 3
+	dayFri     = 4
+	daySat     = 5
+	daySun     = 6
 )
 
 // DoorConfig describes an explicit door/reader definition or override in seki config.
@@ -77,6 +86,39 @@ func (r AccessRuleConfig) EffectiveID() string {
 	return fmt.Sprintf("cfg-%d-%s", r.GroupID, strings.TrimSpace(r.Door))
 }
 
+func isBinaryDayMask(s string) bool {
+	if len(s) != dayMaskLen {
+		return false
+	}
+	for i := range dayMaskLen {
+		if s[i] != '0' && s[i] != '1' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseDayName(name string) (int, bool) {
+	switch name {
+	case "mon", "monday", "mo":
+		return dayMon, true
+	case "tue", "tuesday", "di":
+		return dayTue, true
+	case "wed", "wednesday", "mi":
+		return dayWed, true
+	case "thu", "thursday", "do":
+		return dayThu, true
+	case "fri", "friday", "fr":
+		return dayFri, true
+	case "sat", "saturday", "sa":
+		return daySat, true
+	case "sun", "sunday", "so":
+		return daySun, true
+	default:
+		return 0, false
+	}
+}
+
 // ParseDayMask parses either a 7-character '0'/'1' Mon..Sun bitmask or a
 // human-friendly day specification ("Mon-Sun", "Mon-Fri", "Sat-Sun", "Mon,Wed,Fri", "None", "all").
 func ParseDayMask(spec string) (string, error) {
@@ -84,17 +126,8 @@ func ParseDayMask(spec string) (string, error) {
 	if s == "" {
 		return DayMaskAll, nil
 	}
-	if len(s) == 7 {
-		isMask := true
-		for i := range 7 {
-			if s[i] != '0' && s[i] != '1' {
-				isMask = false
-				break
-			}
-		}
-		if isMask {
-			return s, nil
-		}
+	if isBinaryDayMask(s) {
+		return s, nil
 	}
 	switch strings.ToLower(s) {
 	case "all", "mon-sun", "daily", "everyday":
@@ -108,37 +141,34 @@ func ParseDayMask(spec string) (string, error) {
 	case "none", "off":
 		return DayMaskNone, nil
 	}
-	dayIndex := map[string]int{
-		"mon": 0, "monday": 0, "mo": 0,
-		"tue": 1, "tuesday": 1, "di": 1,
-		"wed": 2, "wednesday": 2, "mi": 2,
-		"thu": 3, "thursday": 3, "do": 3,
-		"fri": 4, "friday": 4, "fr": 4,
-		"sat": 5, "saturday": 5, "sa": 5,
-		"sun": 6, "sunday": 6, "so": 6,
-	}
-	bits := []byte("0000000")
+	bits := []byte(DayMaskNone)
+	matched := false
 	for part := range strings.SplitSeq(s, ",") {
 		p := strings.TrimSpace(strings.ToLower(part))
 		if p == "" {
 			continue
 		}
 		if a, b, ok := strings.Cut(p, "-"); ok {
-			start, ok1 := dayIndex[strings.TrimSpace(a)]
-			end, ok2 := dayIndex[strings.TrimSpace(b)]
+			start, ok1 := parseDayName(strings.TrimSpace(a))
+			end, ok2 := parseDayName(strings.TrimSpace(b))
 			if !ok1 || !ok2 || start > end {
 				return "", fmt.Errorf("invalid day range %q", part)
 			}
 			for i := start; i <= end; i++ {
 				bits[i] = '1'
 			}
+			matched = true
 			continue
 		}
-		idx, ok := dayIndex[p]
+		idx, ok := parseDayName(p)
 		if !ok {
 			return "", fmt.Errorf("invalid day %q (want Mon-Sun, Mon-Fri, Mon,Wed,Fri, None, or 7-bit mask)", part)
 		}
 		bits[idx] = '1'
+		matched = true
+	}
+	if !matched {
+		return "", fmt.Errorf("invalid day mask %q", spec)
 	}
 	return string(bits), nil
 }
