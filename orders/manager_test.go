@@ -31,6 +31,7 @@ func (f *fakeSender) ControllerKey(addr string) string {
 	}
 	return addr
 }
+
 func (f *fakeSender) IsDSTExtended(addr string) bool {
 	if f.dstExtended != nil {
 		if v, ok := f.dstExtended[addr]; ok {
@@ -39,9 +40,11 @@ func (f *fakeSender) IsDSTExtended(addr string) bool {
 	}
 	return true
 }
+
 func (f *fakeSender) Health() []TermProto.TerminalHealth {
 	return nil
 }
+
 func (f *fakeSender) SendRecord(_ context.Context, _ string, record string) (uint16, string, error) {
 	f.mu.Lock()
 	f.sent = append(f.sent, record)
@@ -52,6 +55,7 @@ func (f *fakeSender) SendRecord(_ context.Context, _ string, record string) (uin
 	f.mu.Unlock()
 	return st, "", nil
 }
+
 func (f *fakeSender) SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error) {
 	addr, err := TermProto.FormatAddress(gid, did)
 	if err != nil {

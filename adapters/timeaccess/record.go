@@ -363,11 +363,11 @@ func employeeAllowedOnTerminal(emp Employee, termIdx int, groupMap map[int]map[i
 // record for employee emp on master controller term.
 //
 // Wire layouts verified against production SEND.REC captures:
-//   - Y1 (revoke, all controllers): "<addr> Y1<badge:7>" (12 chars)
-//   - Y0 (9290 access manager):     "<addr> Y0<badge:7>004<group:2>FFFFFFFF00    0:00     0.0    0:00    0:00000000000" (68 chars)
-//   - Y0 (9340BN HR1 time clock):   "<addr> Y0<badge:7>0<tariff:1>400FFFF00    0:00     0.0    0:00    0:00<71x'0'>    0:00 x6" (174 chars)
-//   - Y0 (9340 time clock):         "<addr> Y0<badge:7>00400FFFF00    0:00     0.0    0:00    0:00" (55 chars)
-//   - Y0 (WIDE-TERM time clock):        "<addr> Y0<badge:7>00400FFFF00    0:00     0.0    0:00    0:000000000000      <name:55>    0:00 x6 + '0'" (175 chars)
+//   - Y1 (all controllers, 12 chars): "<addr> Y1<badge:7>"
+//   - Y0 (9290, 68 chars):             "<addr> Y0<badge:7>004<group:2>FFFFFFFF00" + balances/zeros
+//   - Y0 (9340BN HR1, 174 chars):      "<addr> Y0<badge:7>0<tariff:1>400FFFF00" + balances + 71x'0' + 6x"    0:00"
+//   - Y0 (9340, 55 chars):             "<addr> Y0<badge:7>00400FFFF00    0:00     0.0    0:00    0:00"
+//   - Y0 (WIDE-TERM, 175 chars):           "<addr> Y0<badge:7>00400FFFF00" + balances + "<name:55>" + 6x"    0:00" + '0'
 func FormatMasterRecord(addr string, term Terminal, emp Employee, authorize bool) string {
 	badge := strings.TrimSpace(emp.BadgeID)
 	var line strings.Builder

@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.5.25)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all test vet fmt lint build build-linux build-windows clean
+.PHONY: all test vet fmt lint lint-diff build build-linux build-windows clean
 
 all: vet test build
 
@@ -16,6 +16,9 @@ fmt:
 
 lint:
 	golangci-lint-report run ./...
+
+lint-diff:
+	golangci-lint-report run --new-from-rev=HEAD~1 ./...
 
 build: build-linux build-windows
 

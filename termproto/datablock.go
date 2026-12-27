@@ -56,14 +56,20 @@ const (
 	AutonomousModeCommand = " T2"
 
 	// TermProto clock synchronization and commit commands.
-	TimeRequestSuffix    = "U8"  // T->S in DataEight ("<addr>0U8") requesting current host time
-	DateTimeWritePrefix  = " U1" // S->T in DataEleven ("<addr> U1YYMMDDHHMMSS")
-	DateTimeWriteLayout  = "060102150405"
-	ProgramNumberReadCmd = " T8" // S->T in DataEleven ("<addr> T8") -> terminal replies "<addr>0SV1..."
-	DSTReadCmd           = " >8E01"
-	ParameterCommitCmd   = " >9" // S->T in DataEleven ("<addr> >9")
-	MasterCommitCmd      = " Y9" // S->T in DataEleven ("<addr> Y9")
-	BufferResetCmd       = " -00"
+	TimeRequestSuffix   = "U8"  // T->S in DataEight ("<addr>0U8") requesting current host time
+	DateTimeWritePrefix = " U1" // S->T in DataEleven ("<addr> U1YYMMDDHHMMSS")
+	// DateTimeWriteLayout is the Go time layout ("YYMMDDHHMMSS") used by U1 clock writes.
+	DateTimeWriteLayout = "060102150405"
+	// ProgramNumberReadCmd requests the terminal firmware program number ("<addr>0SV1...").
+	ProgramNumberReadCmd = " T8"
+	// DSTReadCmd reads the current DST schedule from legacy [660] controllers ("<addr>0>3E01...").
+	DSTReadCmd = " >8E01"
+	// ParameterCommitCmd commits staged >3p / >3lk / >3L parameter downloads.
+	ParameterCommitCmd = " >9"
+	// MasterCommitCmd commits staged Y0 / Y1 badge master records.
+	MasterCommitCmd = " Y9"
+	// BufferResetCmd resets the terminal parameter buffer before TransparentDataDownload.
+	BufferResetCmd = " -00"
 
 	// ConfigData wire baud-rate encoding bounds: values 0..7 are wire enum codes
 	// (0=38400, 1=19200, 2=9600, 3=4800, 4=2400, 5=1200, 6=600, 7=300 bps).

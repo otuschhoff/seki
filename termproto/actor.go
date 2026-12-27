@@ -458,7 +458,7 @@ func (a *terminalActor) sendRecordWithRetry(runCtx, reqCtx context.Context, reco
 			if ackRes.ackStatus == AckStatusNACK {
 				lastAckRes = ackRes
 				sawNACK = true
-				a.logger.Warn("DataEleven NACK (0x0004), retrying", "seq", seq, "attempt", attempt+1)
+				a.logger.WarnContext(runCtx, "DataEleven NACK (0x0004), retrying", "seq", seq, "attempt", attempt+1)
 				continue
 			}
 			return ackRes

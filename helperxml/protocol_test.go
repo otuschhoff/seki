@@ -26,17 +26,21 @@ func (s *stubBackend) Streams(string) []string { return s.streams }
 func (s *stubBackend) StartStream(context.Context, string, string) error {
 	return s.err
 }
+
 func (s *stubBackend) SendDataRecord(_ context.Context, _, _ string, _, _ int, rec string) error {
 	s.lastRec = rec
 	return s.err
 }
+
 func (s *stubBackend) SubmitOrder(_ context.Context, req orders.OrderRequest) (orders.Order, error) {
 	s.lastReq = req
 	return s.order, s.err
 }
+
 func (s *stubBackend) ReadOrderStatus(string, string, string) (orders.Order, bool) {
 	return s.order, s.hasOrd
 }
+
 func (s *stubBackend) ListOrders(string, string) []orders.Order {
 	if !s.hasOrd {
 		return nil

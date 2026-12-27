@@ -23,6 +23,7 @@ linters:
     - govet
     - staticcheck
     - errcheck
+    - errchkjson
     - errorlint
     - wrapcheck
     - exhaustive
@@ -30,6 +31,7 @@ linters:
     - exhaustruct_v5
     - nilerr
     - nilnesserr
+    - nilnil
     - forcetypeassert
     - bodyclose
     - rowserrcheck
@@ -38,9 +40,20 @@ linters:
     - durationcheck
     - nilaway
 
-    # Readability, Simplicity & Local Reasoning
+    # Context Control & Concurrency
+    - contextcheck
+    - containedctx
+    - fatcontext
+    - noctx
+
+    # Readability, Simplicity, Deduplication & Local Reasoning
     - gocognit
     - nestif
+    - dupl
+    - goconst
+    - mnd
+    - godoclint
+    - godot
     - gochecknoglobals
     - gochecknoinits
     - nonamedreturns
@@ -49,8 +62,18 @@ linters:
     - ireturn
     - revive
     - gocritic
+    - modernize
+    - intrange
+    - exptostd
+    - usestdlibvars
 
-    # Architecture, Security & Hygiene
+    # Allocations, Performance, Security & Hygiene
+    - prealloc
+    - perfsprint
+    - mirror
+    - makezero
+    - sloglint
+    - unqueryvet
     - depguard
     - gomodguard_v2
     - gomoddirectives
@@ -69,10 +92,42 @@ linters:
         - fieldalignment # Avoid premature struct-layout micro-optimization
 
     gocognit:
-      min-complexity: 15 # Keeps functions easy to read in a single screen
+      min-complexity: 20 # Allows clear table/protocol handlers while capping deep complexity
 
     nestif:
-      min-complexity: 4  # Encourages early-return guard clauses
+      min-complexity: 4 # Encourages early-return guard clauses
+
+    dupl:
+      threshold: 100 # Flags non-trivial duplicated logic blocks
+
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+
+    mnd:
+      ignored-functions:
+        - 'strconv\..*'
+        - 'time\..*'
+        - 'strings\.Repeat'
+        - 'make'
+        - 'os\.OpenFile'
+        - 'os\.MkdirAll'
+        - 'os\.WriteFile'
+        - 'os\.Chmod'
+
+    sloglint:
+      no-mixed-args: true
+      kv-only: true
+      context: scope
+
+    godoclint:
+      default: all # Enforces package docs, exported symbol docs, start-with-name, deprecated, and doc link/length hygiene
+      options:
+        max-len:
+          length: 120
+
+    godot:
+      scope: declarations # Requires trailing periods on exported declaration doc comments
 
     interfacebloat:
       max: 5 # Enforces small, focused interfaces
@@ -129,10 +184,10 @@ linters:
         linters:
           - forbidigo
       # Static lookup tables in charset are read-only constants.
-      - path: '^internal/charset/charset\.go$'
+      - path: '^charset/charset\.go$'
         linters:
           - gochecknoglobals
-      # Relax complexity, global-table, style, and error-wrapping rules in test files;
+      # Relax complexity, global-table, magic-number, duplication, and style rules in test files;
       # keep nilaway, bodyclose, ineffassign, unused, gofumpt, and gci active.
       - path: _test\.go
         linters:
@@ -142,6 +197,7 @@ linters:
           - exhaustruct_v5
           - forbidigo
           - errcheck
+          - errchkjson
           - errorlint
           - forcetypeassert
           - gosec
@@ -152,3 +208,15 @@ linters:
           - staticcheck
           - unparam
           - gocritic
+          - dupl
+          - goconst
+          - mnd
+          - prealloc
+          - perfsprint
+          - noctx
+          - contextcheck
+          - containedctx
+          - fatcontext
+          - sloglint
+          - godoclint
+          - godot
