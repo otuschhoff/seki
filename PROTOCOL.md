@@ -80,7 +80,18 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 
 ## 3. `TCP :3001` — Helper XML Protocol (`package helperxml`)
 
-TimeAccess `LegacyBridge` (`legacy-xml-client`) connects to `TCP :3001` using **UTF-16 Big-Endian without BOM** (`.NET Encoding.BigEndianUnicode`; `helperxml.Server` auto-detects UTF-16BE vs UTF-8/ISO-8859-1 on the first 2 bytes of each connection and replies in the same encoding).
+TimeAccess `LegacyBridge` (`legacy-xml-client`) connects to `TCP :3001` using **UTF-16 Big-Endian without BOM** (`.NET Encoding.BigEndianUnicode`; `helperxml.Server` auto-detects UTF-16BE — with or without a `0xFE 0xFF` BOM, including leading UTF-16BE whitespace — vs single-byte UTF-8/ISO-8859-1 on the first 2 bytes of each connection and replies in the same encoding).
+
+### Wire Framing, Encoding & Validation Rules
+- **Frame termination:** Each request is framed by `</HelperCommand>` or a self-closing `<HelperCommand .../>` start tag. Nested self-closing child elements (such as `<Order .../>`) do not terminate the frame early, and literal `>` characters inside quoted XML 1.0 attribute values (e.g. `Record="@@ >9"`) are scanned quote-aware.
+- **Frame size & concurrency bounds:** Frames are capped at `64 KiB` (decoded; `128 KiB` wire bytes in UTF-16BE). Oversized frames receive an XML-declared `<HelperAnswer Status="NACK">frame too large</HelperAnswer>` before the connection closes. Concurrent TCP clients are bounded to `16`.
+- **XML declarations & entity safety:** Inbound XML declarations specifying `utf-8`, `iso-8859-1`/`latin1`, `windows-1252`, `us-ascii`, or `utf-16`/`utf-16be` are accepted (with raw non-UTF-8 Latin-1 bytes normalized to UTF-8 automatically); custom DTD entity expansion is disabled.
+- **Supported commands:**
+  - `ReadClients`, `ReadStreams`, `StartStream`, `SendDataRecord` (requires `GID`/`DID ∈ [0..63]` and non-empty `Record` attribute or element body).
+  - `WriteOrderDirect`, `WriteOrder`, `WriteOrderOverwriteDirect`, `WriteOrderOverwrite` — extract `OrderType`, `Subcommand`, `File`, `Data`, `GID`, and `DID` in strict precedence `<Order>` attributes > `<HelperCommand>` attributes > legacy INI `key=value` body lines. `GID`/`DID` accept `""` or `"*"` (wildcard all terminals) or integers in `[0..63]`; malformed or out-of-range values return `Status="NACK"` rather than silently broadcasting.
+  - `ReadOrderStatus`, `ReadRecentOrderStatus` (lookup by `Section`, falling back to `OrderID`, or most recent order when omitted).
+  - `ReadOrders`, `ReadOrdersComplete` (all retained orders) and `ReadOrdersExecuted` (terminal `FinishedOK`/`FinishedError` orders only).
+  - `DeleteOrderFile`.
 
 ### Request Examples (`LegacyBridge → seki`)
 ```xml

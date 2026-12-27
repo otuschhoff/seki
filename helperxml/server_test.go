@@ -2,7 +2,6 @@ package helperxml
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -13,23 +12,31 @@ import (
 	"github.com/otuschhoff/seki/orders"
 )
 
+func dialHelperServer(t *testing.T, srv *Server) net.Conn {
+	t.Helper()
+	addr := srv.Addr()
+	if addr == nil {
+		t.Fatal("server Addr() returned nil after Start")
+	}
+	conn, err := net.Dial("tcp", addr.String())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
 func TestServerRejectsOversizedSingleLineFrame(t *testing.T) {
 	t.Parallel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	b := &stubBackend{clients: []string{"EXAMPLE"}}
 	srv := NewServer("127.0.0.1:0", b, b, logger)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := srv.Start(ctx); err != nil {
+	if err := srv.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
-	conn, err := net.Dial("tcp", srv.Addr().String())
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer conn.Close()
+	conn := dialHelperServer(t, srv)
 
 	// Send > maxFrameBytes without any newline to verify LimitedReader bounds memory.
 	huge := strings.Repeat("A", maxFrameBytes+128)
@@ -38,7 +45,7 @@ func TestServerRejectsOversizedSingleLineFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected NACK reply before close, got err: %v", err)
 	}
-	if !strings.Contains(reply, `Status="NACK"`) || !strings.Contains(reply, "frame too large") {
+	if !strings.HasPrefix(reply, xmlHeader) || !strings.Contains(reply, `Status="NACK"`) || !strings.Contains(reply, "frame too large") {
 		t.Fatalf("unexpected reply for oversized frame: %q", reply)
 	}
 }
@@ -53,18 +60,12 @@ func TestServerHandlesMultiLineNestedOrderFrame(t *testing.T) {
 		hasOrd:  true,
 	}
 	srv := NewServer("127.0.0.1:0", b, b, logger)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := srv.Start(ctx); err != nil {
+	if err := srv.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
-	conn, err := net.Dial("tcp", srv.Addr().String())
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer conn.Close()
+	conn := dialHelperServer(t, srv)
 
 	// Exact multi-line wire format sent by TimeAccess LegacyBridge (legacy-xml-client):
 	// nested <Order .../> contains "/>" before </HelperCommand>.
@@ -97,18 +98,12 @@ func TestServerHandlesUTF16BELegacyBridgeFlow(t *testing.T) {
 		hasOrd:  true,
 	}
 	srv := NewServer("127.0.0.1:0", b, b, logger)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := srv.Start(ctx); err != nil {
+	if err := srv.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
-	conn, err := net.Dial("tcp", srv.Addr().String())
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer conn.Close()
+	conn := dialHelperServer(t, srv)
 
 	r := bufio.NewReader(conn)
 	sendUTF16 := func(xmlReq string) string {

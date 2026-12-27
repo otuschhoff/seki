@@ -18,16 +18,32 @@ import (
 )
 
 const (
-	maxFrameBytes      = 64 * 1024
-	maxConcurrentConns = 16
-	connReadTimeout    = 30 * time.Second
-	connReadBufSize    = 4096
-	rejectLogInterval  = 100
+	maxFrameBytes       = 64 * 1024
+	maxConcurrentConns  = 16
+	connReadTimeout     = 30 * time.Second
+	connWriteTimeout    = 10 * time.Second
+	connReadBufSize     = 4096
+	rejectLogInterval   = 100
+	utf16BytesPerUnit   = 2
+	utf16ASCIIHiByte    = 0x00
+	utf16BOMHi          = 0xFE
+	utf16BOMLo          = 0xFF
+	initialLineBufCap   = 256
+	initialRespBufCap   = 512
+	maxPooledRespBufCap = 64 << 10
+
+	helperCmdOpenTag  = "<HelperCommand"
+	helperCmdCloseTag = "</HelperCommand>"
+	frameTooLargeNACK = xmlHeader + `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`
 )
 
 var (
-	helperCmdOpenTag  = []byte("<HelperCommand")
-	helperCmdCloseTag = []byte("</HelperCommand>")
+	// ErrServerStarted is returned if [Server.Start] is called more than once.
+	ErrServerStarted = errors.New("helperxml: server already started")
+	// ErrServerStopped is returned if [Server.Start] is called after [Server.Stop].
+	ErrServerStopped = errors.New("helperxml: server already stopped")
+
+	errFrameTooLarge = errors.New("helperxml frame exceeded limit")
 )
 
 // Server listens on TCP :3001 and serves Helper XML commands.
@@ -36,15 +52,19 @@ type Server struct {
 	handler    *Handler
 	logger     *slog.Logger
 
+	mu            sync.RWMutex
 	ln            net.Listener
-	sem           chan struct{}
-	wg            sync.WaitGroup
 	cancel        context.CancelFunc
+	started       bool
+	sem           chan struct{}
+	respPool      sync.Pool
+	wg            sync.WaitGroup
 	stopped       atomic.Bool
 	rejectedConns atomic.Uint64
 }
 
 // NewServer creates a Helper XML TCP server wired to streams and ord.
+// If logger is nil, [slog.Default] is used.
 func NewServer(listenAddr string, streams StreamController, ord OrderController, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
@@ -54,34 +74,52 @@ func NewServer(listenAddr string, streams StreamController, ord OrderController,
 		handler:    NewHandler(streams, ord, logger),
 		logger:     logger.With("component", "helperxml"),
 		sem:        make(chan struct{}, maxConcurrentConns),
+		respPool: sync.Pool{
+			New: func() any {
+				b := make([]byte, 0, initialRespBufCap)
+				return &b
+			},
+		},
 	}
 }
 
 // Start binds the TCP listener and begins accepting LegacyBridge connections.
+// Calling Start more than once returns [ErrServerStarted]; calling Start after
+// [Server.Stop] returns [ErrServerStopped].
 func (s *Server) Start(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped.Load() {
+		return ErrServerStopped
+	}
+	if s.started {
+		return ErrServerStarted
+	}
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", s.listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen helperxml %q: %w", s.listenAddr, err)
 	}
-	s.ln = ln
 	runCtx, cancel := context.WithCancel(ctx)
+	s.ln = ln
 	s.cancel = cancel
+	s.started = true
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		s.acceptLoop(runCtx)
-	}()
+	})
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && !tcpAddr.IP.IsLoopback() {
-		s.logger.Warn("helper XML server bound to non-loopback address without authentication", "addr", ln.Addr().String())
+		s.logger.WarnContext(ctx, "helper XML server bound to non-loopback address without authentication", "addr", ln.Addr().String())
 	}
-	s.logger.Info("helper XML server listening", "addr", ln.Addr().String())
+	s.logger.InfoContext(ctx, "helper XML server listening", "addr", ln.Addr().String())
 	return nil
 }
 
-// Addr returns the bound TCP address.
+// Addr returns the bound TCP address, or nil if the server has not started.
 func (s *Server) Addr() net.Addr {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.ln == nil {
 		return nil
 	}
@@ -94,12 +132,17 @@ func (s *Server) Stop() error {
 	if !s.stopped.CompareAndSwap(false, true) {
 		return nil
 	}
-	if s.cancel != nil {
-		s.cancel()
+	s.mu.Lock()
+	cancel := s.cancel
+	ln := s.ln
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	var err error
-	if s.ln != nil {
-		err = s.ln.Close()
+	if ln != nil {
+		err = ln.Close()
 	}
 	s.wg.Wait()
 	return err
@@ -108,7 +151,7 @@ func (s *Server) Stop() error {
 func (s *Server) acceptLoop(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.logger.Error("panic recovered in helperxml acceptLoop", "panic", r, "stack", string(debug.Stack()))
+			s.logger.ErrorContext(ctx, "panic recovered in helperxml acceptLoop", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	for {
@@ -117,7 +160,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			s.logger.Error("accept failed", "err", err)
+			s.logger.ErrorContext(ctx, "accept failed", "err", err)
 			continue
 		}
 		select {
@@ -125,20 +168,16 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		default:
 			n := s.rejectedConns.Add(1)
 			if n == 1 || n%rejectLogInterval == 0 {
-				s.logger.Warn("max concurrent helperxml connections reached; rejecting", "remote", conn.RemoteAddr().String(), "rejected_total", n)
+				s.logger.WarnContext(ctx, "max concurrent helperxml connections reached; rejecting",
+					"remote", conn.RemoteAddr().String(), "rejected_total", n)
 			}
 			_ = conn.Close()
 			continue
 		}
-		c := conn
-		s.wg.Add(1)
-		go func() {
-			defer func() {
-				<-s.sem
-				s.wg.Done()
-			}()
-			s.handleConn(ctx, c)
-		}()
+		s.wg.Go(func() {
+			defer func() { <-s.sem }()
+			s.handleConn(ctx, conn)
+		})
 	}
 }
 
@@ -146,92 +185,125 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	defer func() {
 		if r := recover(); r != nil {
-			s.logger.Error("panic recovered in helperxml handleConn", "remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
+			s.logger.ErrorContext(ctx, "panic recovered in helperxml handleConn",
+				"remote", conn.RemoteAddr().String(), "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
+	// Cancel both blocked reads and stalled writes immediately on Stop().
 	stopCancel := context.AfterFunc(ctx, func() {
-		_ = conn.SetReadDeadline(time.Now())
+		_ = conn.SetDeadline(time.Now())
 	})
 	defer stopCancel()
+
 	// Wrap conn in a LimitedReader reset per frame so even a single line without '\n'
-	// can never allocate more than maxFrameBytes+1 bytes in memory (2× for UTF-16BE).
-	lr := &io.LimitedReader{R: conn, N: maxFrameBytes*2 + 2}
+	// can never allocate more than maxFrameBytes+1 bytes (2× for UTF-16BE + optional BOM).
+	lr := &io.LimitedReader{R: conn, N: maxFrameBytes*utf16BytesPerUnit + utf16BytesPerUnit}
 	reader := bufio.NewReaderSize(lr, connReadBufSize)
 
-	// Auto-detect UTF-16BE per connection: LegacyBridge sends XML using .NET
-	// Encoding.BigEndianUnicode (starts with 0x00 '<' or UTF-16BE BOM 0xFE 0xFF).
 	_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-	utf16be := false
-	if peek, err := reader.Peek(2); err == nil {
-		if (peek[0] == 0x00 && peek[1] == '<') || (peek[0] == 0xFE && peek[1] == 0xFF) {
-			utf16be = true
-			if peek[0] == 0xFE && peek[1] == 0xFF {
-				_, _ = reader.Discard(2)
-			}
-		}
-	}
+	utf16be := detectUTF16BE(reader)
 	frameLimit := int64(maxFrameBytes)
 	if utf16be {
-		frameLimit = maxFrameBytes * 2
+		frameLimit = maxFrameBytes * utf16BytesPerUnit
 	}
 	lr.N = max(frameLimit+1-int64(reader.Buffered()), 0)
 
 	var buf bytes.Buffer
 	var lineRaw []byte
 	if utf16be {
-		lineRaw = make([]byte, 0, 256)
+		lineRaw = make([]byte, 0, initialLineBufCap)
 	}
 
-	for {
-		if ctx.Err() != nil {
-			return
-		}
+	for ctx.Err() == nil {
 		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
 		line, err := readHelperLine(reader, utf16be, maxFrameBytes, &lineRaw)
-		if len(line) > 0 {
-			if buf.Len()+len(line) > maxFrameBytes {
-				s.logger.Warn("helperxml frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-				_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`, utf16be)
-				return
-			}
-			buf.WriteString(line)
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if lr.N == 0 && buf.Len() >= maxFrameBytes {
-					s.logger.Warn("helperxml single-line frame exceeded limit; closing connection", "remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
-					_ = s.writeResponse(conn, `<HelperAnswer Status="NACK">frame too large</HelperAnswer>`, utf16be)
-					return
-				}
-				if raw := bytes.TrimSpace(buf.Bytes()); len(raw) > 0 {
-					_ = s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be)
-				}
-			}
+		if errors.Is(err, errFrameTooLarge) || buf.Len()+len(line) > maxFrameBytes {
+			s.logger.WarnContext(ctx, "helperxml frame exceeded limit; closing connection",
+				"remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
+			_ = s.writeResponse(conn, frameTooLargeNACK, utf16be)
 			return
 		}
-		// Helper frames end with </HelperCommand> or a self-closing <HelperCommand .../>.
-		// Nested child elements such as <Order .../> must NOT terminate the frame early.
-		if isCompleteHelperFrame(buf.Bytes()) {
-			raw := bytes.TrimSpace(buf.Bytes())
-			buf.Reset()
-			if len(raw) > 0 {
-				if err := s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be); err != nil {
-					return
-				}
-			}
-			// Account for any bytes already prefetched by bufio.Reader for the next frame.
-			lr.N = max(frameLimit+1-int64(reader.Buffered()), 1)
+		buf.WriteString(line)
+
+		if err != nil {
+			s.handleConnReadErr(ctx, conn, lr, &buf, utf16be, err)
+			return
 		}
+		if !isCompleteHelperFrame(buf.Bytes()) {
+			continue
+		}
+		if err := s.flushFrame(ctx, conn, &buf, utf16be); err != nil {
+			return
+		}
+		// Account for any bytes already prefetched by bufio.Reader for the next frame.
+		lr.N = max(frameLimit+1-int64(reader.Buffered()), 1)
 	}
+}
+
+// detectUTF16BE auto-detects UTF-16 Big-Endian framing on the first 2 bytes of a
+// connection: LegacyBridge sends XML using .NET Encoding.BigEndianUnicode (starts
+// with 0x00 followed by '<' or XML whitespace, or a UTF-16BE BOM 0xFE 0xFF).
+func detectUTF16BE(reader *bufio.Reader) bool {
+	peek, err := reader.Peek(utf16BytesPerUnit)
+	if err != nil {
+		return false
+	}
+	if peek[0] == utf16BOMHi && peek[1] == utf16BOMLo {
+		_, _ = reader.Discard(utf16BytesPerUnit)
+		return true
+	}
+	if peek[0] != utf16ASCIIHiByte {
+		return false
+	}
+	switch peek[1] {
+	case '<', ' ', '\t', '\r', '\n':
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleConnReadErr(
+	ctx context.Context,
+	conn net.Conn,
+	lr *io.LimitedReader,
+	buf *bytes.Buffer,
+	utf16be bool,
+	err error,
+) {
+	if !errors.Is(err, io.EOF) {
+		return
+	}
+	if lr.N == 0 && buf.Len() >= maxFrameBytes {
+		s.logger.WarnContext(ctx, "helperxml single-line frame exceeded limit; closing connection",
+			"remote", conn.RemoteAddr().String(), "limit", maxFrameBytes)
+		_ = s.writeResponse(conn, frameTooLargeNACK, utf16be)
+		return
+	}
+	_ = s.flushFrame(ctx, conn, buf, utf16be)
+}
+
+func (s *Server) flushFrame(ctx context.Context, conn net.Conn, buf *bytes.Buffer, utf16be bool) error {
+	raw := bytes.TrimSpace(buf.Bytes())
+	buf.Reset()
+	if len(raw) == 0 {
+		return nil
+	}
+	return s.writeResponse(conn, s.handler.HandleXML(ctx, string(raw)), utf16be)
 }
 
 func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) (string, error) {
 	if !utf16be {
-		return reader.ReadString('\n')
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return line, fmt.Errorf("read helper line: %w", err)
+		}
+		return line, nil
 	}
 	raw := (*rawBuf)[:0]
-	var pair [2]byte
-	for len(raw) < maxBytes*2 {
+	var pair [utf16BytesPerUnit]byte
+	maxWireBytes := maxBytes * utf16BytesPerUnit
+	for len(raw) < maxWireBytes {
 		n, err := io.ReadFull(reader, pair[:])
 		if n > 0 {
 			raw = append(raw, pair[:n]...)
@@ -241,53 +313,71 @@ func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]
 				err = io.EOF
 			}
 			*rawBuf = raw
-			return charset.DecodeUTF16BE(raw), err
+			return charset.DecodeUTF16BE(raw), fmt.Errorf("read utf-16be helper line: %w", err)
 		}
-		if pair[0] == 0x00 && pair[1] == '\n' {
+		if pair[0] == utf16ASCIIHiByte && pair[1] == '\n' {
 			*rawBuf = raw
 			return charset.DecodeUTF16BE(raw), nil
 		}
 	}
 	*rawBuf = raw
-	return charset.DecodeUTF16BE(raw), nil
+	return "", errFrameTooLarge
 }
 
+// isCompleteHelperFrame reports whether cur contains a complete <HelperCommand>
+// XML document — either terminated by </HelperCommand> or a self-closing
+// <HelperCommand .../> start tag. Nested child elements such as <Order .../> do
+// not prematurely terminate the frame, and literal '>' characters inside quoted
+// XML 1.0 attribute values are skipped accurately.
 func isCompleteHelperFrame(cur []byte) bool {
-	if bytes.Contains(cur, helperCmdCloseTag) {
+	if bytes.Contains(cur, []byte(helperCmdCloseTag)) {
 		return true
 	}
-	idx := bytes.Index(cur, helperCmdOpenTag)
+	idx := bytes.Index(cur, []byte(helperCmdOpenTag))
 	if idx < 0 {
 		return false
 	}
-	end := bytes.IndexByte(cur[idx:], '>')
-	if end < 0 {
+	afterTag := idx + len(helperCmdOpenTag)
+	if afterTag >= len(cur) {
 		return false
 	}
-	return end > 0 && cur[idx+end-1] == '/'
+	switch cur[afterTag] {
+	case ' ', '\t', '\r', '\n', '/', '>':
+	default:
+		return false
+	}
+	var inQuote byte
+	for i := afterTag; i < len(cur); i++ {
+		ch := cur[i]
+		if inQuote != 0 {
+			if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			continue
+		}
+		if ch == '>' {
+			return cur[i-1] == '/'
+		}
+	}
+	return false
 }
-
-var respBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 0, 512)
-		return &b
-	},
-}
-
-const maxPooledRespBufCap = 64 << 10
 
 func (s *Server) writeResponse(conn net.Conn, resp string, utf16be bool) error {
-	_ = conn.SetWriteDeadline(time.Now().Add(connReadTimeout))
-	bp, ok := respBufPool.Get().(*[]byte)
+	_ = conn.SetWriteDeadline(time.Now().Add(connWriteTimeout))
+	bp, ok := s.respPool.Get().(*[]byte)
 	if !ok {
-		b := make([]byte, 0, 512)
+		b := make([]byte, 0, initialRespBufCap)
 		bp = &b
 	}
 	buf := (*bp)[:0]
 	defer func() {
 		if cap(buf) <= maxPooledRespBufCap {
 			*bp = buf[:0]
-			respBufPool.Put(bp)
+			s.respPool.Put(bp)
 		}
 	}()
 	if utf16be {

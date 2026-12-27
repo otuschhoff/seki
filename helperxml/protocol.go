@@ -1,24 +1,33 @@
 // Package helperxml implements the Helper TCP (:3001) XML protocol used
-// by TimeAccess LegacyBridge, delegating directly to small in-process interfaces
-// via an in-process Go interface.
+// by TimeAccess LegacyBridge, dispatching parsed commands to small in-process
+// [StreamController] and [OrderController] interfaces.
 package helperxml
 
 import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
 )
 
 const (
-	xmlHeader  = `<?xml version="1.0" encoding="iso-8859-1"?>`
-	statusACK  = "ACK"
-	statusNACK = "NACK"
+	xmlHeader             = `<?xml version="1.0" encoding="iso-8859-1"?>`
+	fallbackMarshalErrXML = xmlHeader + `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
+	statusACK             = "ACK"
+	statusNACK            = "NACK"
+	unknownCommand        = "Unknown"
+	wildcardAddr          = "*"
+	wildcardID            = -1
+	defaultAnswerBufCap   = 256
 
 	cmdReadClients               = "ReadClients"
 	cmdReadStreams               = "ReadStreams"
@@ -79,7 +88,7 @@ type Command struct {
 	DID     string        `xml:"DID,attr"`
 	Record  string        `xml:"Record,attr"`
 	Order   *OrderElement `xml:"Order"`
-	Body    string        `xml:",innerxml"`
+	Body    string        `xml:",chardata"`
 }
 
 // ClientAnswer models <Client ClientName="..."/> inside ReadClients responses.
@@ -93,7 +102,7 @@ type StreamAnswer struct {
 }
 
 // OrderAnswer models <Order SectionName="..." Status="..." Error="..."/> inside
-// WriteOrderDirect, ReadOrderStatus, and ReadOrders responses (matching Helper).
+// WriteOrderDirect, ReadOrderStatus, and ReadOrders responses.
 type OrderAnswer struct {
 	SectionName string `xml:"SectionName,attr,omitempty"`
 	Status      string `xml:"Status,attr,omitempty"`
@@ -121,6 +130,7 @@ type Handler struct {
 }
 
 // NewHandler creates an XML command Handler backed by streams and ord.
+// If logger is nil, [slog.Default] is used.
 func NewHandler(streams StreamController, ord OrderController, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -133,26 +143,88 @@ func NewHandler(streams StreamController, ord OrderController, logger *slog.Logg
 }
 
 // HandleXML parses one <HelperCommand> XML document and returns the <HelperAnswer> XML string.
+//
+// Input may carry an XML declaration for UTF-8, ISO-8859-1/Windows-1252, or UTF-16
+// (already decoded to UTF-8 by [Server], or raw Latin-1 bytes normalized here).
+// Custom XML entity expansion is explicitly disabled, and any panic raised by a
+// controller implementation is recovered into a well-formed NACK response.
 func (h *Handler) HandleXML(ctx context.Context, raw string) string {
-	var cmd Command
-	var ans Answer
-	dec := xml.NewDecoder(strings.NewReader(raw))
-	dec.Entity = map[string]string{} // explicitly disable internal entity expansion
-	if err := dec.Decode(&cmd); err != nil {
-		h.logger.Warn("malformed HelperCommand XML", "err", err)
-		ans = Answer{
-			Command: "Unknown",
+	cmd, err := decodeXMLCommand(raw)
+	if err != nil {
+		h.logger.WarnContext(ctx, "malformed HelperCommand XML", "err", err)
+		return marshalAnswer(Answer{
+			Command: unknownCommand,
 			Status:  statusNACK,
 			Message: fmt.Sprintf("XML parse error: %v", err),
-		}
-	} else {
+		})
+	}
+	return marshalAnswer(h.safeDispatch(ctx, cmd))
+}
+
+func decodeXMLCommand(raw string) (Command, error) {
+	// Single-byte ISO-8859-1 TCP peers may send non-UTF-8 Latin-1 bytes (e.g. umlauts
+	// in Windows file paths or terminal payloads); normalize to UTF-8 once before decoding.
+	if !utf8.ValidString(raw) {
+		raw = charset.Decode([]byte(raw), charset.ISO88591)
+	}
+	var cmd Command
+	dec := xml.NewDecoder(strings.NewReader(raw))
+	dec.Entity = map[string]string{} // disable custom entity expansion
+	dec.CharsetReader = passthroughCharsetReader
+	if err := dec.Decode(&cmd); err != nil {
+		return Command{}, fmt.Errorf("decode HelperCommand: %w", err)
+	}
+	cmd.Command = strings.TrimSpace(cmd.Command)
+	return cmd, nil
+}
+
+// passthroughCharsetReader accepts XML encoding declarations used by LegacyBridge
+// and legacy ISO-8859-1/UTF-16 Helper XML peers after decodeXMLCommand / [Server]
+// have already normalized the character stream to UTF-8.
+func passthroughCharsetReader(enc string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "utf-8", "utf8",
+		"iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "latin-1",
+		"windows-1252", "cp1252", "us-ascii", "ascii",
+		"utf-16", "utf-16be", "utf16", "utf16be":
+		return input, nil
+	default:
+		return nil, fmt.Errorf("unsupported XML encoding %q", enc)
+	}
+}
+
+func marshalAnswer(ans Answer) string {
+	var sb strings.Builder
+	sb.Grow(defaultAnswerBufCap)
+	sb.WriteString(xmlHeader)
+	enc := xml.NewEncoder(&sb)
+	if err := enc.Encode(ans); err != nil {
+		return fallbackMarshalErrXML
+	}
+	if err := enc.Close(); err != nil {
+		return fallbackMarshalErrXML
+	}
+	return sb.String()
+}
+
+func (h *Handler) safeDispatch(ctx context.Context, cmd Command) Answer {
+	ans := Answer{
+		Command: cmd.Command,
+		Client:  cmd.Client,
+		Stream:  cmd.Stream,
+		Status:  statusNACK,
+		Message: "internal error",
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				h.logger.ErrorContext(ctx, "panic recovered in helperxml dispatch",
+					"command", cmd.Command, "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
 		ans = h.dispatch(ctx, cmd)
-	}
-	b, err := xml.Marshal(ans)
-	if err != nil {
-		return xmlHeader + `<HelperAnswer Status="NACK">marshal error</HelperAnswer>`
-	}
-	return xmlHeader + string(b)
+	}()
+	return ans
 }
 
 func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
@@ -163,9 +235,35 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 	}
 
 	switch cmd.Command {
+	case cmdReadClients, cmdReadStreams, cmdStartStream, cmdSendDataRecord:
+		return h.dispatchStreamCommand(ctx, cmd, base)
+
+	case cmdWriteOrderDirect, cmdWriteOrder, cmdWriteOrderOverwriteDirect, cmdWriteOrderOverwrite,
+		cmdReadOrderStatus, cmdReadRecentOrderStatus,
+		cmdReadOrders, cmdReadOrdersComplete, cmdReadOrdersExecuted,
+		cmdDeleteOrderFile:
+		return h.dispatchOrderCommand(ctx, cmd, base)
+
+	default:
+		base.Status = statusNACK
+		base.Message = fmt.Sprintf("Unsupported command %q", cmd.Command)
+		return base
+	}
+}
+
+func (h *Handler) dispatchStreamCommand(ctx context.Context, cmd Command, base Answer) Answer {
+	if h.streams == nil {
+		base.Status = statusNACK
+		base.Message = "stream controller not configured"
+		return base
+	}
+
+	switch cmd.Command {
 	case cmdReadClients:
+		clients := h.streams.Clients()
 		base.Status = statusACK
-		for _, c := range h.streams.Clients() {
+		base.Clients = make([]ClientAnswer, 0, len(clients))
+		for _, c := range clients {
 			base.Clients = append(base.Clients, ClientAnswer{ClientName: c})
 		}
 		return base
@@ -178,6 +276,7 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 			return base
 		}
 		base.Status = statusACK
+		base.Streams = make([]StreamAnswer, 0, len(streams))
 		for _, s := range streams {
 			base.Streams = append(base.Streams, StreamAnswer{StreamName: s})
 		}
@@ -192,8 +291,58 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 		base.Status = statusACK
 		return base
 
+	case cmdSendDataRecord:
+		gid, err := parseRequiredTermProtoID("GID", cmd.GID)
+		if err != nil {
+			base.Status = statusNACK
+			base.Message = err.Error()
+			return base
+		}
+		did, err := parseRequiredTermProtoID("DID", cmd.DID)
+		if err != nil {
+			base.Status = statusNACK
+			base.Message = err.Error()
+			return base
+		}
+		rec := cmd.Record
+		if rec == "" {
+			rec = strings.TrimSpace(cmd.Body)
+		}
+		if rec == "" {
+			base.Status = statusNACK
+			base.Message = "empty data record"
+			return base
+		}
+		if err := h.streams.SendDataRecord(ctx, cmd.Client, cmd.Stream, gid, did, rec); err != nil {
+			base.Status = statusNACK
+			base.Message = err.Error()
+			return base
+		}
+		base.Status = statusACK
+		return base
+
+	default:
+		base.Status = statusNACK
+		base.Message = fmt.Sprintf("Unsupported command %q", cmd.Command)
+		return base
+	}
+}
+
+func (h *Handler) dispatchOrderCommand(ctx context.Context, cmd Command, base Answer) Answer {
+	if h.orders == nil {
+		base.Status = statusNACK
+		base.Message = "order controller not configured"
+		return base
+	}
+
+	switch cmd.Command {
 	case cmdWriteOrderDirect, cmdWriteOrder, cmdWriteOrderOverwriteDirect, cmdWriteOrderOverwrite:
-		req := parseOrderRequest(cmd)
+		req, err := parseOrderRequest(cmd)
+		if err != nil {
+			base.Status = statusNACK
+			base.Message = err.Error()
+			return base
+		}
 		ord, err := h.orders.SubmitOrder(ctx, req)
 		if err != nil {
 			base.Status = statusNACK
@@ -205,9 +354,9 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 		return base
 
 	case cmdReadOrderStatus, cmdReadRecentOrderStatus:
-		section := cmd.Section
+		section := strings.TrimSpace(cmd.Section)
 		if section == "" {
-			section = cmd.OrderID
+			section = strings.TrimSpace(cmd.OrderID)
 		}
 		ord, ok := h.orders.ReadOrderStatus(cmd.Client, cmd.Stream, section)
 		if !ok {
@@ -221,40 +370,19 @@ func (h *Handler) dispatch(ctx context.Context, cmd Command) Answer {
 
 	case cmdReadOrders, cmdReadOrdersComplete, cmdReadOrdersExecuted:
 		list := h.orders.ListOrders(cmd.Client, cmd.Stream)
+		executedOnly := cmd.Command == cmdReadOrdersExecuted
 		base.Status = statusACK
 		base.Orders = make([]OrderAnswer, 0, len(list))
 		for _, o := range list {
+			if executedOnly && o.State != orders.StateFinishedOK && o.State != orders.StateFinishedError {
+				continue
+			}
 			base.Orders = append(base.Orders, orderToAnswer(o))
 		}
 		return base
 
 	case cmdDeleteOrderFile:
 		if err := h.orders.DeleteOrderFile(cmd.Client, cmd.Stream); err != nil {
-			base.Status = statusNACK
-			base.Message = err.Error()
-			return base
-		}
-		base.Status = statusACK
-		return base
-
-	case cmdSendDataRecord:
-		gid, err := strconv.Atoi(cmd.GID)
-		if err != nil || gid < 0 || gid > config.MaxTermProtoID {
-			base.Status = statusNACK
-			base.Message = fmt.Sprintf("invalid GID %q", cmd.GID)
-			return base
-		}
-		did, err := strconv.Atoi(cmd.DID)
-		if err != nil || did < 0 || did > config.MaxTermProtoID {
-			base.Status = statusNACK
-			base.Message = fmt.Sprintf("invalid DID %q", cmd.DID)
-			return base
-		}
-		rec := cmd.Record
-		if rec == "" {
-			rec = strings.TrimSpace(cmd.Body)
-		}
-		if err := h.streams.SendDataRecord(ctx, cmd.Client, cmd.Stream, gid, did, rec); err != nil {
 			base.Status = statusNACK
 			base.Message = err.Error()
 			return base
@@ -280,76 +408,106 @@ func orderToAnswer(o orders.Order) OrderAnswer {
 	return oa
 }
 
-// parseOrderRequest extracts File, OrderType, GID, DID from a nested <Order .../>
-// element (the native TimeAccess LegacyBridge format), XML attributes on <HelperCommand>,
-// or legacy INI-style key=value lines inside <HelperCommand>...</HelperCommand>.
-func parseOrderRequest(cmd Command) orders.OrderRequest {
+func parseRequiredTermProtoID(name, raw string) (int, error) {
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 0 || v > config.MaxTermProtoID {
+		return 0, fmt.Errorf("invalid %s %q", name, raw)
+	}
+	return v, nil
+}
+
+// parseOptionalTermProtoID parses a TermProto GID/DID attribute that may be empty or "*"
+// (wildcardID = -1, targeting all terminals). Any other value must be an integer in
+// [0, config.MaxTermProtoID]; invalid values return an error rather than silently
+// degrading into a broadcast wildcard.
+func parseOptionalTermProtoID(name, raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == wildcardAddr {
+		return wildcardID, nil
+	}
+	return parseRequiredTermProtoID(name, raw)
+}
+
+// parseOrderRequest extracts File, OrderType, Subcommand, Data, GID, and DID using
+// strict precedence: nested <Order .../> element (native TimeAccess LegacyBridge format)
+// > attributes on <HelperCommand> > legacy INI-style key=value lines in the body.
+// Malformed or out-of-range GID/DID values return an error rather than silently
+// degrading to a wildcard broadcast.
+func parseOrderRequest(cmd Command) (orders.OrderRequest, error) {
 	req := orders.OrderRequest{
-		Client:    cmd.Client,
-		Stream:    cmd.Stream,
-		OrderType: cmd.Type,
-		File:      cmd.File,
-		GID:       -1,
-		DID:       -1,
+		Client: cmd.Client,
+		Stream: cmd.Stream,
+		GID:    wildcardID,
+		DID:    wildcardID,
 	}
+	var gidRaw, didRaw, dataRaw string
+
 	if cmd.Order != nil {
-		if cmd.Order.Command != "" {
-			req.OrderType = cmd.Order.Command
-		}
-		if cmd.Order.Subcommand != "" {
-			req.Subcommand = cmd.Order.Subcommand
-		}
-		if cmd.Order.File != "" {
-			req.File = cmd.Order.File
-		}
-		if v, err := strconv.Atoi(strings.TrimSpace(cmd.Order.GID)); err == nil {
-			req.GID = v
-		}
-		if v, err := strconv.Atoi(strings.TrimSpace(cmd.Order.DID)); err == nil {
-			req.DID = v
-		}
+		req.OrderType = strings.TrimSpace(cmd.Order.Command)
+		req.Subcommand = strings.TrimSpace(cmd.Order.Subcommand)
+		req.File = strings.TrimSpace(cmd.Order.File)
+		gidRaw = strings.TrimSpace(cmd.Order.GID)
+		didRaw = strings.TrimSpace(cmd.Order.DID)
+		dataRaw = cmd.Order.Data
 	}
-	if cmd.GID != "" {
-		if v, err := strconv.Atoi(strings.TrimSpace(cmd.GID)); err == nil {
-			req.GID = v
-		}
+	if req.OrderType == "" {
+		req.OrderType = strings.TrimSpace(cmd.Type)
 	}
-	if cmd.DID != "" {
-		if v, err := strconv.Atoi(strings.TrimSpace(cmd.DID)); err == nil {
-			req.DID = v
-		}
+	if req.File == "" {
+		req.File = strings.TrimSpace(cmd.File)
 	}
-	for line := range strings.SplitSeq(cmd.Body, "\n") {
+	if gidRaw == "" {
+		gidRaw = strings.TrimSpace(cmd.GID)
+	}
+	if didRaw == "" {
+		didRaw = strings.TrimSpace(cmd.DID)
+	}
+
+	applyOrderBodyFallback(&req, &gidRaw, &didRaw, &dataRaw, cmd.Body)
+
+	gid, err := parseOptionalTermProtoID("GID", gidRaw)
+	if err != nil {
+		return orders.OrderRequest{}, err
+	}
+	did, err := parseOptionalTermProtoID("DID", didRaw)
+	if err != nil {
+		return orders.OrderRequest{}, err
+	}
+	req.GID = gid
+	req.DID = did
+	if dataRaw != "" {
+		req.Data = []byte(dataRaw)
+	}
+	return req, nil
+}
+
+func applyOrderBodyFallback(req *orders.OrderRequest, gidRaw, didRaw, dataRaw *string, body string) {
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "<") {
+		if line == "" || strings.HasPrefix(line, "<") {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}
+		var dst *string
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "file":
-			if req.File == "" {
-				req.File = strings.TrimSpace(v)
-			}
+			dst = &req.File
 		case "type", "ordertype", "order", "command":
-			if req.OrderType == "" {
-				req.OrderType = strings.TrimSpace(v)
-			}
+			dst = &req.OrderType
 		case "subcommand":
-			if req.Subcommand == "" {
-				req.Subcommand = strings.TrimSpace(v)
-			}
+			dst = &req.Subcommand
 		case "gid":
-			if iv, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				req.GID = iv
-			}
+			dst = gidRaw
 		case "did":
-			if iv, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				req.DID = iv
-			}
+			dst = didRaw
+		case "data":
+			dst = dataRaw
+		}
+		if dst != nil && *dst == "" {
+			*dst = strings.TrimSpace(v)
 		}
 	}
-	return req
 }
