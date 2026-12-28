@@ -51,6 +51,12 @@ func saveTerminalSeqState(dataDir string, seqByTID map[string]uint16, logger *sl
 	if path == "" || len(seqByTID) == 0 {
 		return
 	}
+	if err := os.MkdirAll(dataDir, fsutil.DirPerm); err != nil {
+		if logger != nil {
+			logger.Warn("failed creating data dir for terminal sequence state", "dir", dataDir, "err", err)
+		}
+		return
+	}
 	raw, err := json.Marshal(terminalSeqSnapshot{LastRecvSeq: seqByTID})
 	if err != nil {
 		if logger != nil {

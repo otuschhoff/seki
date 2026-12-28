@@ -29,20 +29,20 @@ const (
 	// so Seki retains the booking in its spool and retries.
 	bridgeNAK16 = "\x00<\x00N\x00A\x00K\x00>\x00\r\x00\n\x00\x00"
 
-	netDialTimeout             = 5 * time.Second
-	netIOTimeout               = 15 * time.Second
-	bookingReadTimeout         = 5 * time.Minute
-	netOrderPollInterval       = 250 * time.Millisecond
-	defaultNetOrderPollTimeout = 30 * time.Second
-	maxBookingConns            = 16
-	maxUTF16LineBytes          = 64 * 1024
-	maxLeadingNULs             = 4
-	initBookingLineBufCap      = 256
-	rejectLogInterval          = 100
-	handshakeMarker            = "<-c"
-	disconnectMarker           = "<-e"
-	statusKeepaliveMarker      = "0S7"
-	statusKeepaliveOffset      = 2
+	netDialTimeout        = 5 * time.Second
+	netIOTimeout          = 15 * time.Second
+	bookingReadTimeout    = 5 * time.Minute
+	netOrderPollInterval  = 250 * time.Millisecond
+	defaultOrderPollTO    = 30 * time.Second
+	maxBookingConns       = 16
+	maxUTF16LineBytes     = 64 * 1024
+	maxLeadingNULs        = 4
+	initBookingLineBufCap = 256
+	rejectLogInterval     = 100
+	handshakeMarker       = "<-c"
+	disconnectMarker      = "<-e"
+	statusKeepaliveMarker = "0S7"
+	statusKeepaliveOffset = 2
 )
 
 // NetworkTransport talks to a standalone seki (or compatible external) instance
@@ -448,7 +448,7 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 func (t *NetworkTransport) pollOrderStatus(ctx context.Context, conn net.Conn, r *bufio.Reader, client, stream, orderID string) (string, error) {
 	pollTO := t.cfg.OrderPollTimeout.Std()
 	if pollTO <= 0 {
-		pollTO = defaultNetOrderPollTimeout
+		pollTO = defaultOrderPollTO
 	}
 	deadline := time.NewTimer(pollTO)
 	defer deadline.Stop()

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,5 +154,20 @@ func TestTerminalLifecycleBlocksAndBoundedHistory(t *testing.T) {
 	}
 	if len(s) != 3 || s[0] != 2 || s[2] != 4 {
 		t.Fatalf("appendBounded got %v, want [2 3 4]", s)
+	}
+}
+
+func TestTerminalConcurrentStartStop(t *testing.T) {
+	t.Parallel()
+	for range 8 {
+		term, err := NewTerminal("127.0.0.1:0", "127.0.0.1:30464", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("NewTerminal: %v", err)
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() { term.Start(t.Context()) })
+		wg.Go(func() { _ = term.Stop() })
+		wg.Wait()
+		_ = term.Stop()
 	}
 }

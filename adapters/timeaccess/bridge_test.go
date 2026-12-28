@@ -377,6 +377,32 @@ func TestNetworkTransportPositionalControlMatching(t *testing.T) {
 	}
 }
 
+func TestInMemoryTransportDefaultsTimeoutAndClearsDaemonOnStop(t *testing.T) {
+	t.Parallel()
+
+	sekiCfg := testSekiConfig(t.TempDir(), "", "")
+	cfg := Config{Mode: ModeInMemory, Seki: &sekiCfg} // intentionally zero OrderPollTimeout
+	tr := NewInMemoryTransport(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if tr.pollTimeout != defaultOrderPollTO {
+		t.Fatalf("pollTimeout = %v, want default %v", tr.pollTimeout, defaultOrderPollTO)
+	}
+	if err := tr.Start(t.Context(), nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if tr.Daemon() == nil {
+		t.Fatal("expected non-nil Daemon after Start")
+	}
+	if err := tr.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if tr.Daemon() != nil {
+		t.Fatal("expected Daemon() == nil after Stop")
+	}
+	if err := tr.BroadcastCommit(t.Context()); err == nil || !strings.Contains(err.Error(), "not started") {
+		t.Fatalf("expected 'not started' error after Stop, got %v", err)
+	}
+}
+
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

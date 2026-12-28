@@ -33,11 +33,15 @@ func NewInMemoryTransport(cfg Config, logger *slog.Logger, opts ...seki.Option) 
 	if logger == nil {
 		logger = slog.Default()
 	}
+	pollTO := cfg.OrderPollTimeout.Std()
+	if pollTO <= 0 {
+		pollTO = defaultOrderPollTO
+	}
 	return &InMemoryTransport{
 		cfg:         cfg,
 		logger:      logger.With("transport", "inmem"),
 		daemonOpts:  opts,
-		pollTimeout: cfg.OrderPollTimeout.Std(),
+		pollTimeout: pollTO,
 	}
 }
 
@@ -87,6 +91,7 @@ func (t *InMemoryTransport) Start(ctx context.Context, onBooking BookingHandler)
 func (t *InMemoryTransport) Stop(ctx context.Context) error {
 	t.mu.Lock()
 	d := t.daemon
+	t.daemon = nil
 	t.started = false
 	t.mu.Unlock()
 	if d == nil {

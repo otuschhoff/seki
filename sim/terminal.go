@@ -81,10 +81,12 @@ func (t *Terminal) Start(ctx context.Context) {
 	t.started = true
 	runCtx, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
-	t.mu.Unlock()
+	// Call wg.Go while holding t.mu so concurrent Stop() cannot race wg.Wait()
+	// against wg.Add(1) before the goroutine is registered.
 	t.wg.Go(func() {
 		t.loop(runCtx)
 	})
+	t.mu.Unlock()
 }
 
 // Stop closes the simulated terminal socket and waits for its receive loop to

@@ -3,6 +3,7 @@ package termproto
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 func TestEngineReloadTerminals(t *testing.T) {
 	cfg := config.DefaultConfig()
+	cfg.DataDir = t.TempDir()
 	cfg.UDPListen = "127.0.0.1:0"
 	cfg.HostIP = "127.0.0.1"
 	cfg.Terminals = []config.TerminalConfig{
@@ -83,5 +85,17 @@ func TestEngineReloadTerminals(t *testing.T) {
 	}
 	if _, _, _, err := eng.ReloadTerminals(next2); !errors.Is(err, ErrEngineStopped) {
 		t.Fatalf("ReloadTerminals after Stop = %v, want ErrEngineStopped", err)
+	}
+}
+
+func TestSaveTerminalSeqStateCreatesMissingDataDir(t *testing.T) {
+	t.Parallel()
+	missingDir := filepath.Join(t.TempDir(), "nested", "data")
+	want := map[string]uint16{"0000": 42, "0100": 99}
+	saveTerminalSeqState(missingDir, want, nil)
+
+	got := loadTerminalSeqState(missingDir, nil)
+	if len(got) != 2 || got["0000"] != 42 || got["0100"] != 99 {
+		t.Fatalf("loadTerminalSeqState = %v, want %v", got, want)
 	}
 }
