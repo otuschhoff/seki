@@ -70,6 +70,20 @@ const (
 	DataAckHdr = 6
 	// MaxPacketLen is the maximum TermProto UDP datagram size in bytes.
 	MaxPacketLen = 512
+	// MaxDataEightPayload is the maximum DataEight payload length (443 B) leaving
+	// room for the 68 B status header and 1 B mandatory trailing NUL within 512 B.
+	MaxDataEightPayload = MaxPacketLen - StatusLen - 1
+	// MaxDataElevenPayload is the maximum DataEleven payload length (501 B) leaving
+	// room for the 10 B header and 1 B mandatory trailing NUL within 512 B.
+	// Payloads of 502 B or more are rejected with ErrPayloadTooLarge rather than
+	// emitting an unterminated 512 B frame.
+	MaxDataElevenPayload = MaxPacketLen - DataElevenHdr - 1
+	// MaxDataTwelvePayload is the maximum DataTwelve payload length (505 B) leaving
+	// room for the 6 B header and 1 B mandatory trailing NUL within 512 B.
+	MaxDataTwelvePayload = MaxPacketLen - DataTwelveHdr - 1
+	// MaxDataAckDialogLen is the maximum DataAck DialogAnswer length (506 B)
+	// within the 512 B UDP datagram limit.
+	MaxDataAckDialogLen = MaxPacketLen - DataAckHdr
 
 	// OnlineModeCommand switches a terminal into Online operating mode (" T0").
 	OnlineModeCommand = " T0"
@@ -457,10 +471,10 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 	case BlockDataEight:
 		n := StatusLen
 		if pkt.HasPayload {
+			if len(pkt.RawPayload) > MaxDataEightPayload {
+				return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, StatusLen+len(pkt.RawPayload)+1)
+			}
 			n += len(pkt.RawPayload) + 1
-		}
-		if n > MaxPacketLen {
-			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
 		}
 		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
@@ -477,10 +491,10 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 		// the 512-byte UDP block limit (10B header + max 501B payload + 1B NUL).
 		// Payloads of 502 bytes are intentionally rejected with ErrPayloadTooLarge
 		// rather than emitting an unterminated 512-byte frame.
-		n := DataElevenHdr + len(pkt.RawPayload) + 1
-		if n > MaxPacketLen {
-			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		if len(pkt.RawPayload) > MaxDataElevenPayload {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, DataElevenHdr+len(pkt.RawPayload)+1)
 		}
+		n := DataElevenHdr + len(pkt.RawPayload) + 1
 		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataEleven))
@@ -492,10 +506,12 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 		return buf, nil
 
 	case BlockDataTwelve:
-		n := DataTwelveHdr + len(pkt.RawPayload) + 1
-		if n > MaxPacketLen {
-			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		// Reserve 1 byte for the mandatory trailing 0x00 NUL terminator within
+		// the 512-byte UDP block limit (6B header + max 505B payload + 1B NUL).
+		if len(pkt.RawPayload) > MaxDataTwelvePayload {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, DataTwelveHdr+len(pkt.RawPayload)+1)
 		}
+		n := DataTwelveHdr + len(pkt.RawPayload) + 1
 		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataTwelve))
@@ -505,10 +521,10 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 		return buf, nil
 
 	case BlockDataAck:
-		n := DataAckHdr + len(pkt.DialogAnswer)
-		if n > MaxPacketLen {
-			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)
+		if len(pkt.DialogAnswer) > MaxDataAckDialogLen {
+			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, DataAckHdr+len(pkt.DialogAnswer))
 		}
+		n := DataAckHdr + len(pkt.DialogAnswer)
 		buf := alloc(n)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)
 		binary.BigEndian.PutUint16(buf[2:4], uint16(BlockDataAck))

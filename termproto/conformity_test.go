@@ -534,28 +534,35 @@ func TestDifferentialEdgeCaseConformity(t *testing.T) {
 
 	t.Run("MaxPayloadBoundaries", func(t *testing.T) {
 		t.Parallel()
+		// DataEight: 68B status header + max 443B payload + 1B mandatory NUL = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEight, HasPayload: true, RawPayload: bytes.Repeat([]byte("D"), MaxDataEightPayload)}); err != nil || len(wire) != MaxPacketLen {
+			t.Fatalf("443B DataEight = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
+		}
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataEight, HasPayload: true, RawPayload: bytes.Repeat([]byte("D"), MaxDataEightPayload+1)}); !errors.Is(err, ErrPayloadTooLarge) {
+			t.Fatalf("444B DataEight err = %v, want ErrPayloadTooLarge", err)
+		}
 		// DataEleven: 10B header + max 501B payload + 1B mandatory NUL = 512B.
 		// A 502B payload would fill all 512B with no room for the trailing NUL
 		// terminator (unhardened implementations omit the NUL at 502B and crash at
 		// 503B), so seki intentionally rejects >= 502B with ErrPayloadTooLarge.
-		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr-1)}); err != nil || len(wire) != MaxPacketLen {
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxDataElevenPayload)}); err != nil || len(wire) != MaxPacketLen {
 			t.Fatalf("501B DataEleven = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
 		}
-		if _, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr)}); !errors.Is(err, ErrPayloadTooLarge) {
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxDataElevenPayload+1)}); !errors.Is(err, ErrPayloadTooLarge) {
 			t.Fatalf("502B DataEleven err = %v, want ErrPayloadTooLarge", err)
 		}
-		// DataTwelve: 6B header + 505B payload + 1B NUL = 512B.
-		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxPacketLen-DataTwelveHdr-1)}); err != nil || len(wire) != MaxPacketLen {
+		// DataTwelve: 6B header + max 505B payload + 1B mandatory NUL = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxDataTwelvePayload)}); err != nil || len(wire) != MaxPacketLen {
 			t.Fatalf("505B DataTwelve = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
 		}
-		if _, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxPacketLen-DataTwelveHdr)}); !errors.Is(err, ErrPayloadTooLarge) {
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxDataTwelvePayload+1)}); !errors.Is(err, ErrPayloadTooLarge) {
 			t.Fatalf("506B DataTwelve err = %v, want ErrPayloadTooLarge", err)
 		}
-		// DataAck: 6B header + 506B DialogAnswer = 512B.
-		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxPacketLen-DataAckHdr)}); err != nil || len(wire) != MaxPacketLen {
+		// DataAck: 6B header + max 506B DialogAnswer = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxDataAckDialogLen)}); err != nil || len(wire) != MaxPacketLen {
 			t.Fatalf("506B DataAck = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
 		}
-		if _, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxPacketLen-DataAckHdr+1)}); !errors.Is(err, ErrPayloadTooLarge) {
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxDataAckDialogLen+1)}); !errors.Is(err, ErrPayloadTooLarge) {
 			t.Fatalf("507B DataAck err = %v, want ErrPayloadTooLarge", err)
 		}
 	})
