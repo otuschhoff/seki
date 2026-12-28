@@ -1,8 +1,11 @@
 module github.com/otuschhoff/seki
+
 go 1.27.5
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e
+	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/microsoft/go-mssqldb v1.8.2
 	github.com/otuschhoff/gokrb5/v9 v9.7.12
 	github.com/otuschhoff/tblx v0.7.0
@@ -14,7 +17,6 @@ require (
 require (
 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
-	github.com/go-ldap/ldap/v3 v3.4.15 // indirect
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
 	github.com/golang-sql/sqlexp v0.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,21 +185,46 @@ type adDirectoryCache struct {
 	inFlight  chan struct{}
 }
 
+func inferADDomain(cfg msdsn.Config) string {
+	if rlm := strings.TrimSpace(cfg.Parameters[krb5ParamRealm]); rlm != "" {
+		return strings.ToLower(rlm)
+	}
+	if _, domain, ok := strings.Cut(strings.TrimSpace(cfg.Host), "."); ok && strings.Contains(domain, ".") {
+		return strings.ToLower(strings.TrimSuffix(domain, "."))
+	}
+	if dom := strings.TrimSpace(os.Getenv("USERDNSDOMAIN")); dom != "" {
+		return strings.ToLower(strings.TrimSuffix(dom, "."))
+	}
+	return ""
+}
+
 func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
 	cfg, err := msdsn.Parse(dsn)
 	if err != nil {
 		return nil
 	}
-	if !strings.EqualFold(strings.TrimSpace(cfg.Parameters["authenticator"]), "krb5") {
+	auth := strings.ToLower(strings.TrimSpace(cfg.Parameters["authenticator"]))
+	switch {
+	case auth == "krb5":
+		login, err := parseKrb5V9Login(cfg)
+		if err != nil {
+			return nil
+		}
+		return &adDirectoryCache{
+			login:   login,
+			fetchFn: fetchADUsersKrb5,
+		}
+	case adLookupSupportsSSPI() && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
+		domain := inferADDomain(cfg)
+		if domain == "" {
+			return nil
+		}
+		return &adDirectoryCache{
+			login:   &krb5V9Login{realm: strings.ToUpper(domain)},
+			fetchFn: fetchADUsersSSPI,
+		}
+	default:
 		return nil
-	}
-	login, err := parseKrb5V9Login(cfg)
-	if err != nil {
-		return nil
-	}
-	return &adDirectoryCache{
-		login:   login,
-		fetchFn: fetchADUsersKrb5,
 	}
 }
 
@@ -398,7 +424,17 @@ func fetchADUsersKrb5(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 		return nil, fmt.Errorf("ad ldap krb5 login: %w", err)
 	}
 
-	dcs, err := discoverADControllers(ctx, strings.ToLower(realm))
+	return queryADControllers(ctx, strings.ToLower(realm), func(conn *ldap.Conn, host string) error {
+		gssClient := &krb5LDAPClient{cl: cl}
+		if err := conn.GSSAPIBind(gssClient, "ldap/"+host, ""); err != nil {
+			return fmt.Errorf("ad ldap GSSAPI bind %s: %w", host, err)
+		}
+		return nil
+	})
+}
+
+func queryADControllers(ctx context.Context, domain string, bindFn func(*ldap.Conn, string) error) ([]adUser, error) {
+	dcs, err := discoverADControllers(ctx, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +444,7 @@ func fetchADUsersKrb5(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		users, derr := queryADController(ctx, dc, cl)
+		users, derr := queryADController(ctx, dc, bindFn)
 		if derr == nil {
 			return users, nil
 		}
@@ -447,7 +483,7 @@ func discoverADControllers(ctx context.Context, domain string) ([]string, error)
 	return hosts, nil
 }
 
-func queryADController(ctx context.Context, host string, cl *krbclient.Client) ([]adUser, error) {
+func queryADController(ctx context.Context, host string, bindFn func(*ldap.Conn, string) error) ([]adUser, error) {
 	conn, err := dialADLDAP(ctx, host)
 	if err != nil {
 		return nil, err
@@ -458,9 +494,8 @@ func queryADController(ctx context.Context, host string, cl *krbclient.Client) (
 		conn.SetTimeout(max(time.Until(deadline), time.Second))
 	}
 
-	gssClient := &krb5LDAPClient{cl: cl}
-	if err = conn.GSSAPIBind(gssClient, "ldap/"+host, ""); err != nil {
-		return nil, fmt.Errorf("ad ldap GSSAPI bind %s: %w", host, err)
+	if err = bindFn(conn, host); err != nil {
+		return nil, err
 	}
 
 	// Read defaultNamingContext from RootDSE.

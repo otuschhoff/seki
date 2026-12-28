@@ -77,12 +77,20 @@ pktmon filter remove
 pktmon pcapng "C:\Temp\TermProto.etl" -o "C:\Temp\TermProto.pcapng"
 ```
 
-> **Kerberos on Windows:** `sekid.exe` and `sekictl.exe` use built-in in-memory
-> DNS SRV auto-discovery (`dns_lookup_kdc = true`, `dns_lookup_realm = true`,
-> TCP-first `udp_preference_limit = 1`, `rdns = false`) by default, so **no
-> external `krb5.ini` or `krb5.conf` file is required**. If you need custom KDC
-> or realm overrides, pass `krb5-configfile=C:/ProgramData/seki/krb5.ini` in
-> `sql_dsn` (use forward slashes inside double-quoted YAML strings).
+> **Kerberos & Windows SSPI:**
+> - **Recommended on Windows (keytab-free SSPI):** Run the `sekid` Windows
+>   Service as `CORP\svc_seki` (or a gMSA) and omit `user`, `password`, and
+>   `authenticator=krb5` from `sql_dsn` (e.g.
+>   `sqlserver://sql01.corp.example.com:1433?database=TimeAccess&encrypt=true&TrustServerCertificate=true`).
+>   Both MSSQL (`winsspi`) and Active Directory LDAPS `:636` `sAMAccountName`
+>   enrichment automatically authenticate using the service account's Windows
+>   LSA Kerberos ticket store with **zero keytab files on disk**.
+> - **Keytab / Linux mode (`authenticator=krb5`):** Uses built-in in-memory DNS
+>   SRV auto-discovery (`dns_lookup_kdc = true`, `dns_lookup_realm = true`,
+>   TCP-first `udp_preference_limit = 1`, `rdns = false`) by default, so **no
+>   external `krb5.ini` or `krb5.conf` file is required**. Pass
+>   `krb5-configfile=C:/ProgramData/seki/krb5.ini` in `sql_dsn` only if you need
+>   custom KDC/realm overrides.
 >
 > **Standalone `mode: "inmem"`:** You can set `mode: "inmem"` directly in
 > `C:\ProgramData\seki\bridge.yaml` without duplicating `seki:` — both

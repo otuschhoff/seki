@@ -5,7 +5,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
+
+func TestInferADDomain(t *testing.T) {
+	t.Setenv("USERDNSDOMAIN", "ENV.EXAMPLE.COM")
+	if got := inferADDomain(msdsn.Config{Host: "sql01.corp.example.com", Parameters: map[string]string{krb5ParamRealm: "REALM.EXAMPLE.COM"}}); got != "realm.example.com" {
+		t.Fatalf("explicit realm = %q, want realm.example.com", got)
+	}
+	if got := inferADDomain(msdsn.Config{Host: "sql01.corp.example.com"}); got != "corp.example.com" {
+		t.Fatalf("FQDN host = %q, want corp.example.com", got)
+	}
+	if got := inferADDomain(msdsn.Config{Host: "localhost"}); got != "env.example.com" {
+		t.Fatalf("USERDNSDOMAIN fallback = %q, want env.example.com", got)
+	}
+}
 
 func TestADUserIndexMatch(t *testing.T) {
 	t.Parallel()
