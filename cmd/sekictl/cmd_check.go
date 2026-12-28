@@ -160,11 +160,12 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 		Short: "Verify TimeAccess SQL Server connectivity, required tables, and SQL permissions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, resolveConfigPath(opts.configPath))
+			sekiPath := resolveConfigPath(opts.configPath)
+			accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, sekiPath)
 			if accPath == "" {
 				return errors.New("check db requires --bridge-config <path> (or SEKI_BRIDGE_CONFIG / bridge.yaml)")
 			}
-			accCfg, err := TimeAccess.LoadConfig(accPath)
+			accCfg, err := loadTimeAccessConfigWithFallback(accPath, sekiPath)
 			if err != nil {
 				return fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
 			}
@@ -286,7 +287,7 @@ func preflightDB(ctx context.Context, opts *rootOpts, cfgPath string) (string, s
 	if accPath == "" {
 		return checkStatusSkip, "no --bridge-config specified"
 	}
-	accCfg, err := TimeAccess.LoadConfig(accPath)
+	accCfg, err := loadTimeAccessConfigWithFallback(accPath, cfgPath)
 	if err != nil {
 		return checkStatusFail, err.Error()
 	}

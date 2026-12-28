@@ -68,13 +68,25 @@ Windows Server 2019/2022/2025 includes `pktmon` (no third-party driver needed):
 # Filter strictly to TermProto UDP :30464
 pktmon filter remove
 pktmon filter add TermProtoUDP -t UDP -p 30464
-pktmon start --capture --pkt-size 0 --comp nics --file-name "C:\Temp\TermProto.etl"
+pktmon start --etw -f "C:\Temp\TermProto.etl"
 
 # ... wait across a scheduled sync window (e.g. 04:00 or 10:00) + live swipes ...
 
 pktmon stop
-pktmon etl2pcap "C:\Temp\TermProto.etl" --out "C:\Temp\TermProto.pcapng"
+pktmon filter remove
+pktmon pcapng "C:\Temp\TermProto.etl" -o "C:\Temp\TermProto.pcapng"
 ```
+
+> **Kerberos on Windows:** `sekid.exe` and `sekictl.exe` use built-in in-memory
+> DNS SRV auto-discovery (`dns_lookup_kdc = true`, `dns_lookup_realm = true`,
+> TCP-first `udp_preference_limit = 1`, `rdns = false`) by default, so **no
+> external `krb5.ini` or `krb5.conf` file is required**. If you need custom KDC
+> or realm overrides, pass `krb5-configfile=C:/ProgramData/seki/krb5.ini` in
+> `sql_dsn` (use forward slashes inside double-quoted YAML strings).
+>
+> **Standalone `mode: "inmem"`:** You can set `mode: "inmem"` directly in
+> `C:\ProgramData\seki\bridge.yaml` without duplicating `seki:` — both
+> `sekid.exe` and `sekictl.exe` automatically inject `-c seki.yaml`.
 
 ### 2.2 Run Read-Only Parity Verification (`debug pcap re-encode` & `debug diff-sync`)
 Verify 100% byte-for-byte UDP decode/re-encode parity and line-for-line staging

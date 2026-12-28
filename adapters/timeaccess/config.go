@@ -122,6 +122,14 @@ const EnvSQLDSN = "TIMEACCESS_SQL_DSN"
 // LoadConfig reads, applies defaults to, and validates a JSON or YAML Config file.
 // If TIMEACCESS_SQL_DSN is set in the environment, it overrides sql_dsn from the file.
 func LoadConfig(path string) (Config, error) {
+	return LoadConfigWithSeki(path, nil)
+}
+
+// LoadConfigWithSeki reads, applies defaults to, and validates an TimeAccess config
+// file. When mode is "inmem" and the file omits an inline `seki:` block, a copy
+// of fallbackSeki (when non-nil) is injected before validation so standalone
+// `bridge.yaml` files work seamlessly alongside `-c seki.yaml`.
+func LoadConfigWithSeki(path string, fallbackSeki *config.Config) (Config, error) {
 	//nolint:gosec // G304: path is an operator-supplied TimeAccess configuration file path
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -135,6 +143,10 @@ func LoadConfig(path string) (Config, error) {
 		cfg.SQLDSN = envDSN
 	}
 	cfg.ApplyDefaults()
+	if cfg.Mode == ModeInMemory && cfg.Seki == nil && fallbackSeki != nil {
+		sekiCopy := *fallbackSeki
+		cfg.Seki = &sekiCopy
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate TimeAccess config %q: %w", path, err)
 	}

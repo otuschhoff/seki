@@ -101,7 +101,7 @@ func loadDiffSQLSnapshot(ctx context.Context, opts *rootOpts, f diffSyncFlags) (
 	switch {
 	case accPath != "":
 		var err error
-		snap.accCfg, err = TimeAccess.LoadConfig(accPath)
+		snap.accCfg, err = loadTimeAccessConfigWithFallback(accPath, cfgPath)
 		if err != nil {
 			if needSQL {
 				return snap, fmt.Errorf("load TimeAccess config %q: %w", accPath, err)

@@ -161,6 +161,27 @@ func (r *offlineReader) Close() {
 	}
 }
 
+// loadTimeAccessConfigWithFallback loads accPath while injecting the companion
+// seki config (when sekiPath exists and loads cleanly) so standalone
+// bridge.yaml files with mode: "inmem" validate without duplicating `seki:`.
+func loadTimeAccessConfigWithFallback(accPath, sekiPath string) (TimeAccess.Config, error) {
+	var fallback *config.Config
+	if sekiPath != "" {
+		if sc, err := config.Load(sekiPath); err == nil {
+			fallback = &sc
+		}
+	}
+	accCfg, err := TimeAccess.LoadConfigWithSeki(accPath, fallback)
+	if err != nil {
+		return TimeAccess.Config{}, fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
+	}
+	return accCfg, nil
+}
+
+func (r *offlineReader) loadTimeAccessConfig() (TimeAccess.Config, error) {
+	return loadTimeAccessConfigWithFallback(r.TimeAccessCfgPath, r.cfgPath)
+}
+
 func (r *offlineReader) openSQLStore(ctx context.Context) (*TimeAccess.MSSQLStore, error) {
 	r.sqlMu.Lock()
 	defer r.sqlMu.Unlock()
@@ -172,7 +193,7 @@ func (r *offlineReader) openSQLStore(ctx context.Context) (*TimeAccess.MSSQLStor
 		r.sqlStoreErr = errors.New("offline SQL inspection requires --bridge-config <path>")
 		return nil, r.sqlStoreErr
 	}
-	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
 		r.sqlStoreErr = fmt.Errorf("load TimeAccess config %q: %w", r.TimeAccessCfgPath, err)
 		return nil, r.sqlStoreErr
@@ -455,7 +476,7 @@ func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, e
 	if r.TimeAccessCfgPath == "" {
 		return control.DBConfigResponse{}, errors.New("offline db config requires --bridge-config <path>")
 	}
-	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
 		return control.DBConfigResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}
@@ -485,7 +506,7 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 	if r.TimeAccessCfgPath == "" {
 		return control.DBHealthResponse{}, errors.New("offline db health requires --bridge-config <path>")
 	}
-	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
+	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
 		return control.DBHealthResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}

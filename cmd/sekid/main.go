@@ -119,7 +119,7 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 	if strings.TrimSpace(f.TimeAccessCfgPath) == "" {
 		return TimeAccessRuntime{}, nil
 	}
-	accCfg, err := TimeAccess.LoadConfig(f.TimeAccessCfgPath)
+	accCfg, err := TimeAccess.LoadConfigWithSeki(f.TimeAccessCfgPath, &cfg)
 	if err != nil {
 		return TimeAccessRuntime{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}

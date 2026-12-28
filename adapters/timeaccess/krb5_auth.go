@@ -39,15 +39,17 @@ func init() {
 }
 
 type krb5V9Login struct {
-	configFile         string
-	keytabFile         string
-	credCache          string
-	realm              string
-	username           string
-	password           string
-	serverSPN          string
-	dnsLookupKDC       bool
-	udpPreferenceLimit int
+	configFile            string
+	keytabFile            string
+	credCache             string
+	realm                 string
+	username              string
+	password              string
+	serverSPN             string
+	dnsLookupKDC          bool
+	dnsLookupKDCSet       bool
+	udpPreferenceLimit    int
+	udpPreferenceLimitSet bool
 }
 
 type krb5V9Auth struct {
@@ -84,6 +86,7 @@ func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 			return nil, fmt.Errorf("invalid %q parameter %q: %w", krb5ParamDNSLookupKDC, v, err)
 		}
 		login.dnsLookupKDC = parsed
+		login.dnsLookupKDCSet = true
 	}
 	if v, ok := cfg.Parameters[krb5ParamUDPPreferenceLimit]; ok {
 		parsed, err := strconv.Atoi(v)
@@ -91,6 +94,7 @@ func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 			return nil, fmt.Errorf("invalid %q parameter %q: %w", krb5ParamUDPPreferenceLimit, v, err)
 		}
 		login.udpPreferenceLimit = parsed
+		login.udpPreferenceLimitSet = true
 	}
 	return login, nil
 }
@@ -265,24 +269,35 @@ func (k *krb5V9Auth) Free() {
 	}
 }
 
+// loadKrb5V9Config builds an in-memory Kerberos configuration using DNS SRV
+// auto-discovery and modern Active Directory defaults by default (reading no
+// external krb5.conf/krb5.ini file). When krb5-configfile is explicitly set in
+// the SQL DSN, that file is loaded instead and its settings are preserved
+// unless overridden by explicit DSN parameters.
 func loadKrb5V9Config(login *krb5V9Login) (*krbconfig.Config, error) {
-	var (
-		cfg *krbconfig.Config
-		err error
-	)
 	if login.configFile != "" {
-		cfg, err = krbconfig.Load(login.configFile)
+		cfg, err := krbconfig.Load(login.configFile)
 		if err != nil {
 			return nil, fmt.Errorf("krb5: load config %q: %w", login.configFile, err)
 		}
-	} else {
-		cfg, err = krbconfig.LoadDefault()
-		if err != nil {
-			return nil, fmt.Errorf("krb5: load default config: %w", err)
+		if login.dnsLookupKDCSet {
+			cfg.LibDefaults.DNSLookupKDC = login.dnsLookupKDC
 		}
+		if login.udpPreferenceLimitSet {
+			cfg.LibDefaults.UDPPreferenceLimit = login.udpPreferenceLimit
+		}
+		return cfg, nil
+	}
+
+	cfg := krbconfig.New()
+	if rlm := strings.ToUpper(strings.TrimSpace(login.realm)); rlm != "" {
+		cfg.LibDefaults.DefaultRealm = rlm
 	}
 	cfg.LibDefaults.DNSLookupKDC = login.dnsLookupKDC
+	cfg.LibDefaults.DNSLookupRealm = true
 	cfg.LibDefaults.UDPPreferenceLimit = login.udpPreferenceLimit
+	cfg.LibDefaults.RDNS = false
+	cfg.LibDefaults.Forwardable = true
 	return cfg, nil
 }
 
