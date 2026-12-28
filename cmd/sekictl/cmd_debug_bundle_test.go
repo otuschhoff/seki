@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestDebugBundleLiveAndPIIRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat bundle: %v", err)
 	}
-	if info.Mode().Perm() != bundleFilePerm {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != bundleFilePerm {
 		t.Fatalf("bundle mode = %o, want %o", info.Mode().Perm(), bundleFilePerm)
 	}
 
