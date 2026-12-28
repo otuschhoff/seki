@@ -1,14 +1,11 @@
 package timeaccess
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"net"
-	"os"
+	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/microsoft/go-mssqldb/integratedauth"
@@ -33,12 +30,31 @@ const (
 	krb5ParamUDPPreferenceLimit = "krb5-udppreferencelimit"
 
 	mssqlDefaultPort uint64 = 1433
-	mssqlSPNPrefix          = "MSSQLSvc/"
+	mssqlSPNService         = "MSSQLSvc"
 
 	krb5MinAuthTimeout     = 1 * time.Second
 	krb5DefaultAuthTimeout = 10 * time.Second
 	krb5MaxAuthTimeout     = 60 * time.Second
-	krb5CloseTimeout       = 2 * time.Second
+)
+
+// krb5Error is a constant sentinel error type compatible with gochecknoglobals.
+type krb5Error string
+
+func (e krb5Error) Error() string { return string(e) }
+
+const (
+	errKrb5NilAuth   krb5Error = "krb5: authenticator is nil"
+	errKrb5MissingSP krb5Error = "krb5: SQL server SPN or host is required"
+)
+
+// kdcLookupMode encodes the three valid states of the optional
+// krb5-dnslookupkdc DSN parameter without a dead default boolean.
+type kdcLookupMode uint8
+
+const (
+	kdcLookupDefault kdcLookupMode = iota // static [realms] KDCs when configured, else AD DNS
+	kdcLookupDNS                          // krb5-dnslookupkdc=true: force AD DNS KDC discovery
+	kdcLookupStatic                       // krb5-dnslookupkdc=false: static KDCs only, fail closed
 )
 
 //nolint:gochecknoinits // registers the adkit Kerberos provider with go-mssqldb integratedauth at import time
@@ -50,17 +66,16 @@ func init() {
 }
 
 type krb5Login struct {
-	configFile      string
-	keytabFile      string
-	credCache       string
-	realm           string
-	domain          string
-	username        string
-	password        string
-	serverSPN       string
-	dnsLookupKDC    bool
-	dnsLookupKDCSet bool
-	authTimeout     time.Duration
+	configFile  string
+	keytabFile  string
+	credCache   string
+	realm       string
+	domain      string
+	username    string
+	password    string
+	serverSPN   string
+	kdcLookup   kdcLookupMode
+	authTimeout time.Duration
 }
 
 // krb5AuthProvider implements [integratedauth.Provider] backed by a bounded,
@@ -80,34 +95,68 @@ func (p *krb5AuthProvider) GetIntegratedAuthenticator(cfg msdsn.Config) (integra
 	if err != nil {
 		return nil, err
 	}
-	return &krb5Auth{pool: p.pool, login: login}, nil
+	if login.serverSPN == "" {
+		return nil, errKrb5MissingSP
+	}
+	return &krb5Auth{exchange: p.pool.NewExchange(login.gssapiOptions(), login.serverSPN)}, nil
 }
 
+// krb5Auth adapts [*adcli.GSSAPIExchange] to go-mssqldb's
+// [integratedauth.IntegratedAuthenticator] interface (whose InitialBytes,
+// NextBytes, and Free method names are mandated by go-mssqldb). Lock-free KDC
+// I/O, instant Free() cancellation, overlapping-start generation guards,
+// password cleanup, and single-line panic recovery are handled by adkit.
 type krb5Auth struct {
-	pool  *adcli.GSSAPIPool
-	login krb5Login
-
-	mu             sync.Mutex
-	freed          bool
-	handshakeGen   uint64
-	cancelInFlight context.CancelFunc
-	initiator      *adcli.GSSAPIInitiator
+	exchange *adcli.GSSAPIExchange
 }
 
 var _ integratedauth.IntegratedAuthenticator = (*krb5Auth)(nil)
+
+func (k *krb5Auth) InitialBytes() ([]byte, error) {
+	if k == nil || k.exchange == nil {
+		return nil, errKrb5NilAuth
+	}
+	tok, err := k.exchange.Start()
+	if err != nil {
+		return nil, fmt.Errorf("krb5: %w", err)
+	}
+	return tok, nil
+}
+
+func (k *krb5Auth) NextBytes(in []byte) ([]byte, error) {
+	if k == nil || k.exchange == nil {
+		return nil, errKrb5NilAuth
+	}
+	out, err := k.exchange.Step(in)
+	if err != nil {
+		return nil, fmt.Errorf("krb5: %w", err)
+	}
+	return out, nil
+}
+
+func (k *krb5Auth) Free() {
+	if k == nil || k.exchange == nil {
+		return
+	}
+	k.exchange.Close()
+}
 
 func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 	authTimeout := krb5DefaultAuthTimeout
 	if cfg.DialTimeout > 0 {
 		authTimeout = min(max(cfg.DialTimeout, krb5MinAuthTimeout), krb5MaxAuthTimeout)
 	}
+	serverSPN, err := buildSQLServerSPN(cfg)
+	if err != nil {
+		return krb5Login{}, err
+	}
 	login := krb5Login{
-		configFile:   strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
-		keytabFile:   strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
-		credCache:    strings.TrimSpace(cfg.Parameters[krb5ParamCredCacheFile]),
-		serverSPN:    deriveServerSPN(cfg),
-		dnsLookupKDC: true,
-		authTimeout:  authTimeout,
+		configFile:  strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
+		keytabFile:  strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
+		credCache:   strings.TrimSpace(cfg.Parameters[krb5ParamCredCacheFile]),
+		serverSPN:   serverSPN,
+		kdcLookup:   kdcLookupDefault,
+		authTimeout: authTimeout,
 	}
 
 	for _, pf := range []struct{ name, val string }{
@@ -119,11 +168,6 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 			return krb5Login{}, fmt.Errorf("invalid %q parameter: contains NUL byte", pf.name)
 		}
 	}
-	if login.serverSPN != "" {
-		if _, err := adkrb.ValidateSPN(login.serverSPN); err != nil {
-			return krb5Login{}, fmt.Errorf("invalid SQL server SPN %q: %w", login.serverSPN, err)
-		}
-	}
 
 	user, normRealm, err := adkrb.NormalizePrincipalAndRealm(cfg.User, cfg.Parameters[krb5ParamRealm])
 	if err != nil {
@@ -132,8 +176,16 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 	login.username = user
 	login.realm = normRealm
 	login.password = cfg.Password
-	if dom, domErr := hostinfo.ResolveDomain(login.realm, cfg.Host); domErr == nil {
+
+	dom, domErr := hostinfo.ResolveDomain(login.realm, cfg.Host)
+	switch {
+	case domErr == nil:
 		login.domain = dom
+	case login.realm != "" && login.configFile == "" && !errors.Is(domErr, hostinfo.ErrHostDomainUnavailable):
+		// Fail fast on syntactically invalid explicit AD realms (e.g. IP literals
+		// or "localhost") while still permitting non-DNS realms backed by an
+		// explicit static krb5-configfile.
+		return krb5Login{}, fmt.Errorf("invalid kerberos realm %q: %w", login.realm, domErr)
 	}
 
 	if err := parseKrb5TransportParams(cfg.Parameters, &login); err != nil {
@@ -142,16 +194,41 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 	return login, nil
 }
 
+// buildSQLServerSPN delegates host normalization, loopback substitution, IPv6
+// bracketing, and validation to [adkrb.BuildServiceSPN], applying only the
+// MS-TDS endpoint precedence rule (named instance > TCP port, default 1433).
+func buildSQLServerSPN(cfg msdsn.Config) (string, error) {
+	if cfg.Port > math.MaxUint16 {
+		return "", fmt.Errorf("invalid SQL server port %d (must be 0..%d)", cfg.Port, math.MaxUint16)
+	}
+	endpoint := strings.TrimSpace(cfg.Instance)
+	if endpoint == "" {
+		port := cfg.Port
+		if port == 0 {
+			port = mssqlDefaultPort
+		}
+		endpoint = strconv.FormatUint(port, 10)
+	}
+	spn, err := adkrb.BuildServiceSPN(cfg.ServerSPN, mssqlSPNService, cfg.Host, endpoint)
+	if err != nil {
+		return "", fmt.Errorf("invalid SQL server SPN: %w", err)
+	}
+	return spn, nil
+}
+
 func parseKrb5TransportParams(params map[string]string, login *krb5Login) error {
 	if v, ok := params[krb5ParamDNSLookupKDC]; ok {
 		parsed, err := strconv.ParseBool(strings.TrimSpace(v))
 		if err != nil {
 			return fmt.Errorf("invalid %q parameter %q: %w", krb5ParamDNSLookupKDC, v, err)
 		}
-		login.dnsLookupKDC = parsed
-		login.dnsLookupKDCSet = true
+		if parsed {
+			login.kdcLookup = kdcLookupDNS
+		} else {
+			login.kdcLookup = kdcLookupStatic
+		}
 	}
-	if login.dnsLookupKDCSet && !login.dnsLookupKDC && login.configFile == "" {
+	if login.kdcLookup == kdcLookupStatic && login.configFile == "" {
 		return fmt.Errorf("%s=false requires %s to specify static KDCs", krb5ParamDNSLookupKDC, krb5ParamConfigFile)
 	}
 	// Validate legacy krb5-udppreferencelimit for DSN backwards compatibility;
@@ -163,34 +240,6 @@ func parseKrb5TransportParams(params map[string]string, login *krb5Login) error 
 		}
 	}
 	return nil
-}
-
-// deriveServerSPN returns cfg.ServerSPN when explicitly supplied, or derives
-// the standard MS-TDS SQL Server SPN matching go-mssqldb's generateSpn:
-//   - Loopback IPs (127.0.0.1 / ::1) resolve to [os.Hostname]
-//   - Named instance: "MSSQLSvc/<host>:<instance>"
-//   - TCP port (default 1433): "MSSQLSvc/<host>:<port>"
-func deriveServerSPN(cfg msdsn.Config) string {
-	if explicit := strings.TrimSpace(cfg.ServerSPN); explicit != "" {
-		return explicit
-	}
-	host := strings.TrimSuffix(strings.TrimSpace(cfg.Host), ".")
-	if host == "" {
-		return ""
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
-			host = strings.TrimSpace(hn)
-		}
-	}
-	if inst := strings.TrimSpace(cfg.Instance); inst != "" {
-		return mssqlSPNPrefix + net.JoinHostPort(host, inst)
-	}
-	port := cfg.Port
-	if port == 0 {
-		port = mssqlDefaultPort
-	}
-	return mssqlSPNPrefix + net.JoinHostPort(host, strconv.FormatUint(port, 10))
 }
 
 // credentialConfig builds an adcli.CredentialConfig shared by both SQL Server
@@ -221,187 +270,9 @@ func (l krb5Login) gssapiOptions() adcli.GSSAPIOptions {
 		Client:             adcli.ClientConfig{Domain: l.domain},
 		Credentials:        l.credentialConfig(),
 		ConfigFile:         l.configFile,
-		ForceDNSLookupKDC:  l.dnsLookupKDCSet && l.dnsLookupKDC,
-		DisableDNSFallback: l.dnsLookupKDCSet && !l.dnsLookupKDC,
+		ForceDNSLookupKDC:  l.kdcLookup == kdcLookupDNS,
+		DisableDNSFallback: l.kdcLookup == kdcLookupStatic,
 		CanonicalizeSPN:    true,
 		Timeout:            timeout,
 	}
-}
-
-type krb5HandshakeStart struct {
-	gen       uint64
-	cancel    context.CancelFunc
-	opts      adcli.GSSAPIOptions
-	serverSPN string
-	pool      *adcli.GSSAPIPool
-}
-
-func (k *krb5Auth) beginHandshake() (context.Context, krb5HandshakeStart, error) {
-	k.mu.Lock()
-	if k.freed {
-		k.mu.Unlock()
-		return nil, krb5HandshakeStart{}, errors.New("krb5: authenticator already freed")
-	}
-	k.handshakeGen++
-	gen := k.handshakeGen
-	prevInitr := k.initiator
-	k.initiator = nil
-	prevCancel := k.cancelInFlight
-	// go-mssqldb's IntegratedAuthenticator.InitialBytes takes no context;
-	// adcli.GSSAPIInitiator enforces opts.Timeout internally while this
-	// cancellable context lets Free() or a newer InitialBytes() abort an
-	// in-flight exchange immediately.
-	authCtx, cancel := context.WithCancel(context.Background())
-	k.cancelInFlight = cancel
-	start := krb5HandshakeStart{
-		gen:       gen,
-		cancel:    cancel,
-		opts:      k.login.gssapiOptions(),
-		serverSPN: k.login.serverSPN,
-		pool:      k.pool,
-	}
-	// Drop password string reference for GC as soon as options are snapshotted
-	// (Go strings are immutable and cannot be zeroed in-place).
-	k.login.password = ""
-	k.mu.Unlock()
-
-	if prevCancel != nil {
-		prevCancel()
-	}
-	closeGSSAPIInitiator(prevInitr)
-	return authCtx, start, nil
-}
-
-// InitialBytes acquires a Kerberos GSSAPI initial token without holding k.mu
-// across blocking DNS/KDC network I/O, so concurrent [krb5Auth.Free] calls
-// cancel an in-flight handshake immediately instead of blocking for the timeout.
-// A monotonic handshakeGen counter prevents overlapping InitialBytes calls from
-// clobbering each other's cancelInFlight handle or leaking an unclosed initiator.
-func (k *krb5Auth) InitialBytes() ([]byte, error) {
-	if k == nil {
-		return nil, errors.New("krb5: authenticator is nil")
-	}
-	return recoverKrb5Error(func() ([]byte, error) {
-		authCtx, start, err := k.beginHandshake()
-		if err != nil {
-			return nil, err
-		}
-
-		var (
-			initr       *adcli.GSSAPIInitiator
-			transferred bool
-		)
-		defer func() {
-			start.cancel()
-			k.mu.Lock()
-			if k.handshakeGen == start.gen {
-				k.cancelInFlight = nil
-			}
-			k.mu.Unlock()
-			if !transferred {
-				closeGSSAPIInitiator(initr)
-			}
-		}()
-
-		initr, err = start.pool.NewInitiator(start.opts)
-		var tok []byte
-		if err == nil {
-			tok, err = initr.InitialToken(authCtx, start.serverSPN)
-		}
-
-		k.mu.Lock()
-		freed := k.freed
-		superseded := k.handshakeGen != start.gen
-		if err == nil && !freed && !superseded {
-			k.initiator = initr
-			transferred = true
-		}
-		k.mu.Unlock()
-
-		if err != nil {
-			return nil, fmt.Errorf("krb5: %w", err)
-		}
-		if freed {
-			return nil, errors.New("krb5: authenticator freed during handshake")
-		}
-		if superseded {
-			return nil, errors.New("krb5: handshake superseded by concurrent InitialBytes")
-		}
-		return tok, nil
-	})
-}
-
-func (k *krb5Auth) NextBytes(in []byte) ([]byte, error) {
-	if k == nil {
-		return nil, errors.New("krb5: authenticator is nil")
-	}
-	return recoverKrb5Error(func() ([]byte, error) {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		if k.freed {
-			if len(in) == 0 {
-				return nil, nil
-			}
-			return nil, errors.New("krb5: authenticator already freed")
-		}
-		if k.initiator == nil {
-			if len(in) == 0 {
-				return nil, nil
-			}
-			return nil, errors.New("krb5: NextBytes called without an active GSSAPI context")
-		}
-		out, err := k.initiator.Step(in)
-		if err != nil {
-			return nil, fmt.Errorf("krb5: %w", err)
-		}
-		return out, nil
-	})
-}
-
-func (k *krb5Auth) Free() {
-	if k == nil {
-		return
-	}
-	k.mu.Lock()
-	k.freed = true
-	k.handshakeGen++
-	cancel := k.cancelInFlight
-	k.cancelInFlight = nil
-	initr := k.initiator
-	k.initiator = nil
-	k.login.password = ""
-	k.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	closeGSSAPIInitiator(initr)
-}
-
-func closeGSSAPIInitiator(initr *adcli.GSSAPIInitiator) {
-	if initr == nil {
-		return
-	}
-	defer func() { _ = recover() }()
-	closeCtx, cancel := context.WithTimeout(context.Background(), krb5CloseTimeout)
-	_ = initr.Close(closeCtx)
-	cancel()
-}
-
-func recoverKrb5Error(fn func() ([]byte, error)) ([]byte, error) {
-	var (
-		out []byte
-		err error
-	)
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				out = nil
-				// Keep the returned error single-line so stack paths are not leaked into CLI/API error tables.
-				err = fmt.Errorf("krb5: recovered panic: %v", r)
-			}
-		}()
-		out, err = fn()
-	}()
-	return out, err
 }
