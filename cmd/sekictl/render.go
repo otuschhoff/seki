@@ -103,8 +103,7 @@ func companyLabel(id int, name string) string {
 }
 
 func hasAssignedBadge(badgeID string) bool {
-	s := strings.TrimSpace(badgeID)
-	return s != "" && strings.TrimLeft(s, "0") != ""
+	return canonicalNumericID(badgeID) != ""
 }
 
 func displayBadgeID(badgeID string) string {

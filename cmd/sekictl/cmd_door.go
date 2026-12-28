@@ -284,37 +284,14 @@ func renderDoorAuthorizedUsers(cmd *cobra.Command, matchedGroups []matchedDoorGr
 				continue
 			}
 			seenUsers[k] = struct{}{}
-			row := tblx.Row{
-				displayBadgeID(m.BadgeID), companyLabel(m.CompanyID, m.CompanyName), m.EmployeeNo,
-				m.DisplayName, m.FirstName, m.ADUsername, m.LoginName, m.Email, groupLabel, m.Active,
-			}
-			if !m.Active || !g.Active {
-				muteRow(row)
-			} else if strings.TrimSpace(m.ADUsername) == "" {
-				toneRow(row, tblx.ToneWarning)
-			}
-			userRows = append(userRows, row)
+			company := companyLabel(m.CompanyID, m.CompanyName)
+			userRows = append(userRows, buildBadgeDirectoryRow(m, company, groupLabel, true, !g.Active))
 		}
 	}
-	loginCol := tblx.LeftColumn("Login")
-	loginCol.Hidden = !wide
-	emailCol := tblx.LeftColumn("Email")
-	emailCol.Hidden = !wide
 	usersTable := tblx.Table{
-		Title: fmt.Sprintf("Users in Assigned Groups (%d)", len(userRows)),
-		Columns: []tblx.Column{
-			tblx.LeftColumn("Badge"),
-			tblx.LeftColumn("Company"),
-			tblx.RightColumn("EmpNo"),
-			tblx.LeftColumn("Name"),
-			tblx.LeftColumn("First Name"),
-			tblx.LeftColumn("sAMAccountName"),
-			loginCol,
-			emailCol,
-			tblx.LeftColumn("Access Group"),
-			tblx.LeftColumn("Active"),
-		},
-		Rows: userRows,
+		Title:   fmt.Sprintf("Users in Assigned Groups (%d)", len(userRows)),
+		Columns: badgeDirectoryColumns(wide, true),
+		Rows:    userRows,
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	return renderAndExport(cmd, usersTable, tableFlags{})

@@ -56,11 +56,11 @@ func TestFilterBadgeRowsAndReplayEncodings(t *testing.T) {
 		{BadgeID: "00402", CompanyID: 1, EmployeeNo: 43, DisplayName: "Bob", ADUsername: "", AccessGroup: "2", AccessGroupName: "Ops", Active: true},
 		{BadgeID: "0", CompanyID: 1, EmployeeNo: 44, DisplayName: "NoBadge", Active: false},
 	}
-	rows := filterBadgeRows(entries, "", "", "", false, false)
+	rows := filterBadgeRows(entries, badgeFilterOpts{})
 	if len(rows) != 2 {
 		t.Fatalf("default filter returned %d rows, want 2", len(rows))
 	}
-	rows = filterBadgeRows(entries, "113", "eng", "1", true, false)
+	rows = filterBadgeRows(entries, badgeFilterOpts{badge: "113", search: "eng", group: "1", activeOnly: true})
 	if len(rows) != 1 {
 		t.Fatalf("narrowed filter returned %d rows, want 1", len(rows))
 	}

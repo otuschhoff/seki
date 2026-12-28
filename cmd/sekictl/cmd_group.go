@@ -206,42 +206,13 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 				if activeOnly && !m.Active {
 					continue
 				}
-				row := tblx.Row{
-					displayBadgeID(m.BadgeID),
-					companyLabel(m.CompanyID, m.CompanyName),
-					m.EmployeeNo,
-					m.DisplayName,
-					m.FirstName,
-					m.ADUsername,
-					m.LoginName,
-					m.Email,
-					m.Active,
-				}
-				if !m.Active {
-					muteRow(row)
-				} else if strings.TrimSpace(m.ADUsername) == "" {
-					toneRow(row, tblx.ToneWarning)
-				}
-				memberRows = append(memberRows, row)
+				company := companyLabel(m.CompanyID, m.CompanyName)
+				memberRows = append(memberRows, buildBadgeDirectoryRow(m, company, "", false, false))
 			}
-			loginCol := tblx.LeftColumn("Login")
-			loginCol.Hidden = !wide
-			emailCol := tblx.LeftColumn("Email")
-			emailCol.Hidden = !wide
 			membersTable := tblx.Table{
-				Title: fmt.Sprintf("Assigned Users & Badges (%d)", len(memberRows)),
-				Columns: []tblx.Column{
-					tblx.LeftColumn("Badge"),
-					tblx.LeftColumn("Company"),
-					tblx.RightColumn("EmpNo"),
-					tblx.LeftColumn("Name"),
-					tblx.LeftColumn("First Name"),
-					tblx.LeftColumn("sAMAccountName"),
-					loginCol,
-					emailCol,
-					tblx.LeftColumn("Active"),
-				},
-				Rows: memberRows,
+				Title:   fmt.Sprintf("Assigned Users & Badges (%d)", len(memberRows)),
+				Columns: badgeDirectoryColumns(wide, false),
+				Rows:    memberRows,
 			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout())
 			return renderAndExport(cmd, membersTable, tableFlags{})
