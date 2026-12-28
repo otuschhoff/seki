@@ -2,38 +2,33 @@ package TimeAccess
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"math"
-	"net"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/go-ldap/ldap/v3"
 	"github.com/microsoft/go-mssqldb/msdsn"
-	krbclient "github.com/otuschhoff/gokrb5/v9/client"
-	"github.com/otuschhoff/gokrb5/v9/crypto"
-	"github.com/otuschhoff/gokrb5/v9/gssapi"
-	"github.com/otuschhoff/gokrb5/v9/iana/keyusage"
-	"github.com/otuschhoff/gokrb5/v9/messages"
-	"github.com/otuschhoff/gokrb5/v9/spnego"
-	krbtypes "github.com/otuschhoff/gokrb5/v9/types"
+	"github.com/otuschhoff/adkit/adcli"
+	"github.com/otuschhoff/adkit/adclient"
+	"github.com/otuschhoff/adkit/directory"
+	"github.com/otuschhoff/adkit/hostinfo"
+	adkrb "github.com/otuschhoff/adkit/kerberos"
+	adkeytab "github.com/otuschhoff/adkit/kerberos/keytab"
+	"github.com/otuschhoff/adkit/schema"
 )
 
 const (
-	adLookupTimeout        = 8 * time.Second
-	adDialTimeout          = 3 * time.Second
+	adLookupTimeout        = 10 * time.Second
 	adCacheTTL             = 5 * time.Minute
 	adNegativeCacheBackoff = 30 * time.Second
 	adSearchPageSize       = 500
-	adPortLDAPS            = "636"
-	adPortLDAP             = "389"
-	gssFlagAcceptorSubkey  = 0b100
-	saslSecurityLayerLen   = 4
+	adMaxUsers             = 20000
+	adMaxReadBytes         = 32 << 20
 	smtpProxyPrefix        = "smtp:"
 )
 
@@ -177,6 +172,8 @@ func (idx *adUserIndex) Match(e BadgeDirectoryEntry) string {
 
 type adDirectoryCache struct {
 	login   *krb5V9Login
+	domain  string
+	useSSPI bool
 	fetchFn func(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 
 	mu        sync.Mutex
@@ -189,11 +186,14 @@ func inferADDomain(cfg msdsn.Config) string {
 	if rlm := strings.TrimSpace(cfg.Parameters[krb5ParamRealm]); rlm != "" {
 		return strings.ToLower(rlm)
 	}
-	if _, domain, ok := strings.Cut(strings.TrimSpace(cfg.Host), "."); ok && strings.Contains(domain, ".") {
-		return strings.ToLower(strings.TrimSuffix(domain, "."))
+	if dom := hostinfo.HostDomain(strings.TrimSpace(cfg.Host)); dom != "" {
+		return strings.ToLower(dom)
 	}
 	if dom := strings.TrimSpace(os.Getenv("USERDNSDOMAIN")); dom != "" {
 		return strings.ToLower(strings.TrimSuffix(dom, "."))
+	}
+	if dom, err := hostinfo.PlatformDomain(); err == nil && dom != "" {
+		return strings.ToLower(dom)
 	}
 	return ""
 }
@@ -210,19 +210,24 @@ func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
 		if err != nil {
 			return nil
 		}
-		return &adDirectoryCache{
-			login:   login,
-			fetchFn: fetchADUsersKrb5,
+		cache := &adDirectoryCache{
+			login:  login,
+			domain: inferADDomain(cfg),
 		}
-	case adLookupSupportsSSPI() && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
+		cache.fetchFn = cache.fetchADUsersWithAdkit
+		return cache
+	case runtime.GOOS == "windows" && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
 		domain := inferADDomain(cfg)
 		if domain == "" {
 			return nil
 		}
-		return &adDirectoryCache{
+		cache := &adDirectoryCache{
 			login:   &krb5V9Login{realm: strings.ToUpper(domain)},
-			fetchFn: fetchADUsersSSPI,
+			domain:  domain,
+			useSSPI: true,
 		}
+		cache.fetchFn = cache.fetchADUsersWithAdkit
+		return cache
 	default:
 		return nil
 	}
@@ -256,7 +261,7 @@ func (c *adDirectoryCache) getIndex(ctx context.Context) *adUserIndex {
 		c.inFlight = done
 		fetchFn := c.fetchFn
 		if fetchFn == nil {
-			fetchFn = fetchADUsersKrb5
+			fetchFn = c.fetchADUsersWithAdkit
 		}
 		c.mu.Unlock()
 
@@ -289,7 +294,7 @@ func (c *adDirectoryCache) safeFetch(ctx context.Context, fn func(context.Contex
 		defer func() {
 			if r := recover(); r != nil {
 				users = nil
-				err = fmt.Errorf("ad ldap lookup panic: %v", r)
+				err = fmt.Errorf("ad ldap lookup panic: %v\n%s", r, string(debug.Stack()))
 			}
 		}()
 		users, err = fn(ctx, c.login)
@@ -297,237 +302,123 @@ func (c *adDirectoryCache) safeFetch(ctx context.Context, fn func(context.Contex
 	return users, err
 }
 
-// krb5LDAPClient implements ldap.GSSAPIClient using github.com/otuschhoff/gokrb5/v9.
-type krb5LDAPClient struct {
-	cl     *krbclient.Client
-	ekey   krbtypes.EncryptionKey
-	subkey krbtypes.EncryptionKey
-}
+func (c *adDirectoryCache) buildADOptions(login *krb5V9Login) (adclient.ADOptions, error) {
+	domain := strings.ToLower(strings.TrimSpace(c.domain))
+	if domain == "" && login != nil {
+		domain = strings.ToLower(strings.TrimSpace(login.realm))
+	}
+	if domain == "" {
+		return adclient.ADOptions{}, errors.New("ad ldap: domain could not be determined")
+	}
+	realm := strings.ToUpper(domain)
+	if login != nil && strings.TrimSpace(login.realm) != "" {
+		realm = strings.ToUpper(strings.TrimSpace(login.realm))
+	}
 
-var _ ldap.GSSAPIClient = (*krb5LDAPClient)(nil)
+	var (
+		username   string
+		keytabPath string
+		ccachePath string
+		password   string
+	)
+	if login != nil {
+		username = strings.TrimSpace(login.username)
+		keytabPath = stripFilePrefix(login.keytabFile)
+		ccachePath = strings.TrimSpace(login.credCache)
+		password = login.password
+	}
 
-func (c *krb5LDAPClient) DeleteSecContext() error {
-	c.ekey = krbtypes.EncryptionKey{}
-	c.subkey = krbtypes.EncryptionKey{}
-	return nil
-}
-
-func (c *krb5LDAPClient) InitSecContext(target string, input []byte) ([]byte, bool, error) {
-	return c.InitSecContextWithOptions(target, input, nil)
-}
-
-func (c *krb5LDAPClient) InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error) {
-	gssFlags := []int{gssapi.ContextFlagInteg, gssapi.ContextFlagConf, gssapi.ContextFlagMutual}
-	if input == nil {
-		tkt, ekey, err := c.cl.GetServiceTicket(target)
-		if err != nil {
-			return nil, false, fmt.Errorf("get krb5 service ticket %q: %w", target, err)
+	var (
+		credOpts adkrb.Options
+		err      error
+	)
+	switch {
+	case c.useSSPI:
+		credOpts, err = adcli.CredentialConfig{
+			Source: "sspi",
+			Realm:  realm,
+		}.Build()
+	case keytabPath != "":
+		credOpts, err = adcli.CredentialConfig{
+			Source:    "keytab",
+			Keytab:    keytabPath,
+			Principal: username,
+			Realm:     realm,
+		}.Build()
+	case ccachePath != "":
+		credOpts, err = adcli.CredentialConfig{
+			Source:    "ccache",
+			CCache:    ccachePath,
+			Principal: username,
+			Realm:     realm,
+		}.Build()
+	case username != "" && password != "":
+		principal := username
+		if !strings.Contains(principal, "@") {
+			if norm, nerr := adkeytab.NormalizePrincipal(principal, realm); nerr == nil {
+				principal = norm
+			}
 		}
-		c.ekey = ekey
-		token, err := spnego.NewKRB5TokenAPREQ(c.cl, tkt, ekey, gssFlags, apOptions)
-		if err != nil {
-			return nil, false, fmt.Errorf("build krb5 AP-REQ: %w", err)
+		credOpts = adkrb.Options{
+			Source:    adkrb.SourcePassword,
+			Principal: principal,
+			Password:  password,
+			Realm:     realm,
 		}
-		out, err := token.Marshal()
-		if err != nil {
-			return nil, false, fmt.Errorf("marshal krb5 AP-REQ: %w", err)
-		}
-		return out, true, nil
+	default:
+		credOpts, err = adcli.CredentialConfig{
+			Source:    "auto",
+			Principal: username,
+			Realm:     realm,
+		}.Build()
 	}
-
-	var token spnego.KRB5Token
-	if err := token.Unmarshal(input); err != nil {
-		return nil, false, fmt.Errorf("unmarshal krb5 server token: %w", err)
-	}
-	if token.IsKRBError() {
-		return nil, true, token.KRBError
-	}
-	completed := false
-	if token.IsAPRep() {
-		completed = true
-		encpart, err := crypto.DecryptEncPart(token.APRep.EncPart, c.ekey, keyusage.AP_REP_ENCPART)
-		if err != nil {
-			return nil, false, fmt.Errorf("decrypt krb5 AP-REP: %w", err)
-		}
-		var part messages.EncAPRepPart
-		if err := part.Unmarshal(encpart); err != nil {
-			return nil, false, fmt.Errorf("unmarshal krb5 AP-REP part: %w", err)
-		}
-		c.subkey = part.Subkey
-	}
-	return []byte{}, !completed, nil
-}
-
-func (c *krb5LDAPClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte, error) {
-	var wt gssapi.WrapToken
-	if err := wt.Unmarshal(input, true); err != nil {
-		return nil, fmt.Errorf("unmarshal SASL GSSAPI wrap token: %w", err)
-	}
-	key := c.ekey
-	if wt.Flags&gssFlagAcceptorSubkey != 0 {
-		key = c.subkey
-	}
-	if _, err := wt.Verify(key, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
-		return nil, fmt.Errorf("verify SASL GSSAPI wrap token: %w", err)
-	}
-	if len(wt.Payload) != saslSecurityLayerLen {
-		return nil, errors.New("ad ldap: unexpected SASL GSSAPI server wrap payload length")
-	}
-	// Request no SASL security layer (transport confidentiality is provided by LDAPS/StartTLS).
-	payload := make([]byte, saslSecurityLayerLen+len(authzid))
-	copy(payload[saslSecurityLayerLen:], authzid)
-
-	etype, err := crypto.GetEtype(key.KeyType)
 	if err != nil {
-		return nil, fmt.Errorf("resolve krb5 etype %d: %w", key.KeyType, err)
+		return adclient.ADOptions{}, fmt.Errorf("ad ldap build credentials: %w", err)
 	}
-	const bitsPerByte = 8
-	ecBytes := etype.GetHMACBitLength() / bitsPerByte
-	if ecBytes < 0 || ecBytes > math.MaxUint16 {
-		return nil, fmt.Errorf("ad ldap: unexpected HMAC byte length %d", ecBytes)
-	}
-	resp := &gssapi.WrapToken{
-		Flags:     gssFlagAcceptorSubkey,
-		EC:        uint16(ecBytes),
-		SndSeqNum: 1,
-		Payload:   payload,
-	}
-	if err = resp.SetCheckSum(key, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
-		return nil, fmt.Errorf("sign SASL GSSAPI wrap token: %w", err)
-	}
-	out, err := resp.Marshal()
+
+	adOpts, err := adcli.ClientConfig{Domain: domain}.Build(credOpts)
 	if err != nil {
-		return nil, fmt.Errorf("marshal SASL GSSAPI wrap token: %w", err)
+		return adclient.ADOptions{}, fmt.Errorf("ad ldap build client options: %w", err)
 	}
-	return out, nil
+	profile := adclient.DefaultReadProfile()
+	profile.PageSize = adSearchPageSize
+	profile.MaxEntries = adMaxUsers
+	profile.MaxBytes = adMaxReadBytes
+	profile.OperationTimeout = adLookupTimeout
+	profile.IgnoreSearchReferences = true
+	adOpts.ReadProfile = profile
+	return adOpts, nil
 }
 
-func fetchADUsersKrb5(ctx context.Context, login *krb5V9Login) ([]adUser, error) {
-	krbCfg, err := loadKrb5V9Config(login)
-	if err != nil {
-		return nil, err
-	}
-	realm := login.realm
-	if realm == "" {
-		realm = krbCfg.LibDefaults.DefaultRealm
-	}
-	if realm == "" {
-		return nil, errors.New("ad ldap: kerberos realm is empty")
-	}
-
-	cl, err := buildKrb5V9Client(login, krbCfg)
-	if err != nil {
-		return nil, err
-	}
-	defer cl.Destroy()
-	if err = cl.Login(); err != nil {
-		return nil, fmt.Errorf("ad ldap krb5 login: %w", err)
-	}
-
-	return queryADControllers(ctx, strings.ToLower(realm), func(conn *ldap.Conn, host string) error {
-		gssClient := &krb5LDAPClient{cl: cl}
-		if err := conn.GSSAPIBind(gssClient, "ldap/"+host, ""); err != nil {
-			return fmt.Errorf("ad ldap GSSAPI bind %s: %w", host, err)
-		}
-		return nil
-	})
-}
-
-func queryADControllers(ctx context.Context, domain string, bindFn func(*ldap.Conn, string) error) ([]adUser, error) {
-	dcs, err := discoverADControllers(ctx, domain)
+func (c *adDirectoryCache) fetchADUsersWithAdkit(ctx context.Context, login *krb5V9Login) ([]adUser, error) {
+	adOpts, err := c.buildADOptions(login)
 	if err != nil {
 		return nil, err
 	}
 
-	var lastErr error
-	for _, dc := range dcs {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		users, derr := queryADController(ctx, dc, bindFn)
-		if derr == nil {
-			return users, nil
-		}
-		lastErr = derr
-	}
-	if lastErr == nil {
-		lastErr = errors.New("ad ldap: no domain controllers available")
-	}
-	return nil, lastErr
-}
-
-func discoverADControllers(ctx context.Context, domain string) ([]string, error) {
-	dnsCtx, cancel := context.WithTimeout(ctx, krb5DNSTimeout)
-	defer cancel()
-	_, srvs, err := net.DefaultResolver.LookupSRV(dnsCtx, "ldap", "tcp", domain)
+	client, err := adclient.NewAD(adOpts)
 	if err != nil {
-		return nil, fmt.Errorf("lookup AD SRV _ldap._tcp.%s: %w", domain, err)
+		return nil, fmt.Errorf("ad ldap create client: %w", err)
 	}
-	hosts := make([]string, 0, len(srvs))
-	seen := make(map[string]struct{}, len(srvs))
-	for _, srv := range srvs {
-		h := strings.TrimSuffix(strings.TrimSpace(srv.Target), ".")
-		if h == "" {
-			continue
-		}
-		low := strings.ToLower(h)
-		if _, dup := seen[low]; dup {
-			continue
-		}
-		seen[low] = struct{}{}
-		hosts = append(hosts, h)
-	}
-	if len(hosts) == 0 {
-		return nil, fmt.Errorf("no AD domain controllers found for %s", domain)
-	}
-	return hosts, nil
-}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		_ = client.Close(closeCtx)
+		cancel()
+	}()
 
-func queryADController(ctx context.Context, host string, bindFn func(*ldap.Conn, string) error) ([]adUser, error) {
-	conn, err := dialADLDAP(ctx, host)
+	rootDSE, err := directory.RootDSEQuery(ctx, client)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ad ldap RootDSE: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
-
-	if deadline, ok := ctx.Deadline(); ok {
-		conn.SetTimeout(max(time.Until(deadline), time.Second))
-	}
-
-	if err = bindFn(conn, host); err != nil {
-		return nil, err
-	}
-
-	// Read defaultNamingContext from RootDSE.
-	rootRes, err := conn.Search(ldap.NewSearchRequest(
-		"",
-		ldap.ScopeBaseObject,
-		ldap.NeverDerefAliases,
-		1,
-		int(adLookupTimeout/time.Second),
-		false,
-		"(objectClass=*)",
-		[]string{"defaultNamingContext"},
-		nil,
-	))
-	if err != nil || len(rootRes.Entries) == 0 {
-		return nil, fmt.Errorf("ad ldap RootDSE %s: %w", host, err)
-	}
-	baseDN := strings.TrimSpace(rootRes.Entries[0].GetAttributeValue("defaultNamingContext"))
+	baseDN := strings.TrimSpace(rootDSE.Text("defaultNamingContext"))
 	if baseDN == "" {
-		return nil, fmt.Errorf("ad ldap %s: empty defaultNamingContext", host)
+		return nil, errors.New("ad ldap: empty defaultNamingContext")
 	}
 
-	res, err := conn.SearchWithPaging(ldap.NewSearchRequest(
-		baseDN,
-		ldap.ScopeWholeSubtree,
-		ldap.NeverDerefAliases,
-		0,
-		int(adLookupTimeout/time.Second),
-		false,
-		"(&(objectCategory=person)(objectClass=user)(sAMAccountName=*))",
-		[]string{
-			"sAMAccountName",
+	entries, err := directory.SearchUsers(ctx, client, baseDN, directory.UserSearchOptions{
+		MaxEntries: adMaxUsers,
+		Attributes: []string{
+			schema.AttrSAMAccountName,
 			"mail",
 			"userPrincipalName",
 			"proxyAddresses",
@@ -536,55 +427,23 @@ func queryADController(ctx context.Context, host string, bindFn func(*ldap.Conn,
 			"employeeNumber",
 			"employeeID",
 		},
-		nil,
-	), adSearchPageSize)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("ad ldap user search %s: %w", host, err)
+		return nil, fmt.Errorf("ad ldap user search: %w", err)
 	}
 
-	users := make([]adUser, 0, len(res.Entries))
-	for _, entry := range res.Entries {
+	users := make([]adUser, 0, len(entries))
+	for _, entry := range entries {
 		users = append(users, adUser{
-			SAMAccountName: entry.GetAttributeValue("sAMAccountName"),
-			Mail:           entry.GetAttributeValue("mail"),
-			UPN:            entry.GetAttributeValue("userPrincipalName"),
-			ProxyEmails:    entry.GetAttributeValues("proxyAddresses"),
-			GivenName:      entry.GetAttributeValue("givenName"),
-			Surname:        entry.GetAttributeValue("sn"),
-			EmployeeNumber: entry.GetAttributeValue("employeeNumber"),
-			EmployeeID:     entry.GetAttributeValue("employeeID"),
+			SAMAccountName: entry.Text(schema.AttrSAMAccountName),
+			Mail:           entry.Text("mail"),
+			UPN:            entry.Text("userPrincipalName"),
+			ProxyEmails:    entry.Texts("proxyAddresses"),
+			GivenName:      entry.Text("givenName"),
+			Surname:        entry.Text("sn"),
+			EmployeeNumber: entry.Text("employeeNumber"),
+			EmployeeID:     entry.Text("employeeID"),
 		})
 	}
 	return users, nil
-}
-
-func dialADLDAP(ctx context.Context, host string) (*ldap.Conn, error) {
-	dialer := &net.Dialer{Timeout: adDialTimeout}
-	tlsCfg := &tls.Config{
-		ServerName: host,
-		MinVersion: tls.VersionTLS12,
-	}
-
-	// Prefer LDAPS (:636) with system CA verification; fall back to LDAP (:389) + StartTLS.
-	if rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adPortLDAPS)); err == nil {
-		tlsConn := tls.Client(rawConn, tlsCfg)
-		if herr := tlsConn.HandshakeContext(ctx); herr == nil {
-			lconn := ldap.NewConn(tlsConn, true)
-			lconn.Start()
-			return lconn, nil
-		}
-		_ = rawConn.Close()
-	}
-
-	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, adPortLDAP))
-	if err != nil {
-		return nil, fmt.Errorf("dial AD %s: %w", host, err)
-	}
-	lconn := ldap.NewConn(rawConn, false)
-	lconn.Start()
-	if err := lconn.StartTLS(tlsCfg); err != nil {
-		_ = lconn.Close()
-		return nil, fmt.Errorf("StartTLS AD %s: %w", host, err)
-	}
-	return lconn, nil
 }

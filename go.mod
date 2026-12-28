@@ -4,9 +4,8 @@ go 1.27.5
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e
-	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/microsoft/go-mssqldb v1.8.2
+	github.com/otuschhoff/adkit v0.1.1
 	github.com/otuschhoff/gokrb5/v9 v9.7.12
 	github.com/otuschhoff/tblx v0.7.0
 	github.com/spf13/cobra v1.10.2
@@ -15,7 +14,6 @@ require (
 )
 
 require (
-	github.com/Azure/go-ntlmssp v0.1.1 // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
 	github.com/golang-sql/sqlexp v0.1.0 // indirect
@@ -23,6 +21,7 @@ require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jedib0t/go-pretty/v6 v6.6.6 // indirect
 	github.com/mattn/go-runewidth v0.0.16 // indirect
+	github.com/otuschhoff/ldap/v3 v3.5.1 // indirect
 	github.com/richardlehane/mscfb v1.0.9 // indirect
 	github.com/richardlehane/msoleps v1.0.6 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
@@ -31,7 +30,7 @@ require (
 	github.com/xuri/efp v0.0.3-0.20260924042702-217b81952dec // indirect
 	github.com/xuri/excelize/v2 v2.11.1 // indirect
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )

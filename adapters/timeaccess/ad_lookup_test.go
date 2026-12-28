@@ -2,11 +2,15 @@ package TimeAccess
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
+	adkrb "github.com/otuschhoff/adkit/kerberos"
+	"github.com/otuschhoff/gokrb5/v9/keytab"
 )
 
 func TestInferADDomain(t *testing.T) {
@@ -160,5 +164,51 @@ func TestADDirectoryCache_SingleflightAndPanicRecovery(t *testing.T) {
 	}
 	if idx := panicCache.getIndex(context.Background()); idx != nil {
 		t.Fatalf("expected nil index on recovered panic, got %v", idx)
+	}
+}
+
+func TestADDirectoryCache_BuildADOptions(t *testing.T) {
+	t.Parallel()
+
+	ktPath := filepath.Join(t.TempDir(), "svc_seki.keytab")
+	kt := keytab.New()
+	if err := kt.AddEntry("svc_seki", "CORP.EXAMPLE.COM", []byte("TestPass123!"), time.Now(), 1, 18); err != nil {
+		t.Fatalf("AddEntry: %v", err)
+	}
+	if err := kt.WriteFile(ktPath); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// 1. Keytab mode configures adkit keytab + referral-safe ReadProfile.
+	ktCache := &adDirectoryCache{domain: "corp.example.com"}
+	ktOpts, err := ktCache.buildADOptions(&krb5V9Login{
+		username:   "svc_seki",
+		realm:      "CORP.EXAMPLE.COM",
+		keytabFile: "FILE:" + ktPath,
+	})
+	if err != nil {
+		t.Fatalf("buildADOptions(keytab): %v", err)
+	}
+	if ktOpts.DNS.Domain != "corp.example.com" ||
+		ktOpts.Credentials.Source != adkrb.SourceKeytab ||
+		ktOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
+		!ktOpts.ReadProfile.IgnoreSearchReferences {
+		t.Fatalf("unexpected keytab ADOptions: domain=%q krb=%+v profile=%+v", ktOpts.DNS.Domain, ktOpts.Credentials, ktOpts.ReadProfile)
+	}
+
+	// 2. SSPI mode configures adkit SourceSSPI safely even with nil login.
+	sspiCache := &adDirectoryCache{domain: "corp.example.com", useSSPI: true}
+	sspiOpts, err := sspiCache.buildADOptions(nil)
+	if err != nil {
+		t.Fatalf("buildADOptions(sspi): %v", err)
+	}
+	if sspiOpts.Credentials.Source != adkrb.SourceSSPI || sspiOpts.Credentials.Realm != "CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected SSPI ADOptions: %+v", sspiOpts.Credentials)
+	}
+
+	// 3. Missing domain returns clear error.
+	emptyCache := &adDirectoryCache{}
+	if _, err := emptyCache.buildADOptions(nil); err == nil {
+		t.Fatal("expected error when AD domain cannot be determined")
 	}
 }

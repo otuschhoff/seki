@@ -115,7 +115,7 @@ sudo -u seki sekictl terminal list
 
 ## Least-Privilege SQL Server Grants (`TimeAccess`)
 
-`sekid` and `sekictl` support passwordless Kerberos authentication (`authenticator=krb5` via `github.com/otuschhoff/gokrb5/v9`) and do **not** require `sysadmin` or `db_owner`. Grant only the exact table permissions needed:
+`sekid` and `sekictl` support passwordless Kerberos authentication (`authenticator=krb5` via `github.com/otuschhoff/adkit`, plus native Windows SSPI) and do **not** require `sysadmin` or `db_owner`. Grant only the exact table permissions needed:
 
 ```sql
 USE [TimeAccess];

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
+	adkrb "github.com/otuschhoff/adkit/kerberos"
 	krbconfig "github.com/otuschhoff/gokrb5/v9/config"
 	"github.com/otuschhoff/gokrb5/v9/keytab"
 
@@ -160,5 +161,65 @@ func TestLoadConfigWithSekiInMemoryFallback(t *testing.T) {
 	}
 	if loaded.Mode != ModeInMemory || loaded.Seki == nil || loaded.Seki.ClientName != sekiCfg.ClientName {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+}
+
+func TestBuildAdkitSQLOptions(t *testing.T) {
+	ktPath := filepath.Join(t.TempDir(), "svc_seki.keytab")
+	kt := keytab.New()
+	if err := kt.AddEntry("svc_seki", "CORP.EXAMPLE.COM", []byte("TestPass123!"), time.Now(), 1, 18); err != nil {
+		t.Fatalf("AddEntry: %v", err)
+	}
+	if err := kt.WriteFile(ktPath); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// 1. Keytab with FILE: prefix infers principal & realm when omitted.
+	adOpts, err := buildAdkitSQLOptions(&krb5V9Login{
+		keytabFile: "FILE:" + ktPath,
+	})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLOptions keytab: %v", err)
+	}
+	if adOpts.DNS.Domain != "corp.example.com" ||
+		adOpts.Credentials.Source != adkrb.SourceKeytab ||
+		adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
+		adOpts.Credentials.Realm != "CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected keytab ADOptions: domain=%q krb=%+v", adOpts.DNS.Domain, adOpts.Credentials)
+	}
+
+	// 2. Short username + explicit realm normalizes to user@REALM.
+	adOpts2, err := buildAdkitSQLOptions(&krb5V9Login{
+		keytabFile: ktPath,
+		username:   "svc_seki",
+		realm:      "CORP.EXAMPLE.COM",
+	})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLOptions short user: %v", err)
+	}
+	if adOpts2.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", adOpts2.Credentials.Principal)
+	}
+
+	// 3. Username + password builds SourcePassword with normalized principal.
+	t.Setenv("KRB5_CLIENT_KTNAME", "")
+	t.Setenv("KRB5_KTNAME", "")
+	adOpts3, err := buildAdkitSQLOptions(&krb5V9Login{
+		username: "svc_seki",
+		password: "secret",
+		realm:    "CORP.EXAMPLE.COM",
+	})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLOptions password: %v", err)
+	}
+	if adOpts3.Credentials.Source != adkrb.SourcePassword || adOpts3.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected password options: %+v", adOpts3.Credentials)
+	}
+
+	// 4. Invalid realm is rejected by adkit ValidateRealm in parseKrb5V9Login.
+	if _, err := parseKrb5V9Login(msdsn.Config{
+		Parameters: map[string]string{krb5ParamRealm: "bad realm!"},
+	}); err == nil {
+		t.Fatal("expected parseKrb5V9Login to reject invalid realm")
 	}
 }
