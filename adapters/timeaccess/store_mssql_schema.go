@@ -265,9 +265,9 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if adIdx := s.adCache.getIndex(ctx); adIdx != nil {
+	if adIdx := s.adCache.Get(ctx); adIdx != nil {
 		for i := range out {
-			out[i].ADUsername = adIdx.Match(out[i])
+			out[i].ADUsername = matchADBadgeUser(adIdx, out[i])
 		}
 	}
 	return out, nil

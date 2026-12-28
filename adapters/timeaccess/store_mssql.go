@@ -13,6 +13,7 @@ import (
 
 	// Register the pure-Go SQL Server driver ("sqlserver") with database/sql.
 	_ "github.com/microsoft/go-mssqldb"
+	"github.com/otuschhoff/adkit/adclient"
 )
 
 const (
@@ -45,7 +46,7 @@ type MSSQLStore struct {
 	hasFirmen       bool
 	hasAccessGroups bool
 
-	adCache *adDirectoryCache
+	adCache *adclient.UserIndexCache
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -105,8 +106,12 @@ func (s *MSSQLStore) Ping(ctx context.Context) error {
 	return nil
 }
 
-// Close closes the underlying SQL Server connection pool.
+// Close invalidates any cached AD directory snapshot and closes the underlying
+// SQL Server connection pool.
 func (s *MSSQLStore) Close() error {
+	if s.adCache != nil {
+		s.adCache.Invalidate()
+	}
 	if s.db == nil {
 		return nil
 	}
