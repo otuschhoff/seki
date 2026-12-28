@@ -49,8 +49,8 @@ github.com/mattn/go-runewidth v0.0.16 h1:E5ScNMtiwvlvB5paMFdw9p4kSQzbXFikJ5SQO6T
 github.com/mattn/go-runewidth v0.0.16/go.mod h1:Jdepj2loyihRzMpdS35Xk/zdY8IAYHsh153qUoGf23w=
 github.com/microsoft/go-mssqldb v1.8.2 h1:236sewazvC8FvG6Dr3bszrVhMkAl4KYImryLkRMCd0I=
 github.com/microsoft/go-mssqldb v1.8.2/go.mod h1:vp38dT33FGfVotRiTmDo3bFyaHq+p3LektQrjTULowo=
-github.com/otuschhoff/adkit v0.7.0 h1:Nx9LtwuKLCTcQOhxuk5Raii7a8EiJ0YEJwQIyZbXBoc=
-github.com/otuschhoff/adkit v0.7.0/go.mod h1:VIem+iOhVK4W0PL25vAGesYReQajhybmVC44umqSDJg=
+github.com/otuschhoff/adkit v0.7.1 h1:YMnNgdJJco+WE/1oEtZGgyUhBkbPeS5SF96J4cpQsvY=
+github.com/otuschhoff/adkit v0.7.1/go.mod h1:VIem+iOhVK4W0PL25vAGesYReQajhybmVC44umqSDJg=
 github.com/otuschhoff/gokrb5/v8 v8.5.5-0.20260918125053-4ad777f79e2a h1:gge/tCgyJJ7Jq/di2OymK7n2TK0Z+bWkRNDOQrSmhnc=
 github.com/otuschhoff/gokrb5/v8 v8.5.5-0.20260918125053-4ad777f79e2a/go.mod h1:A4JXdxHouADmlVRW/WQoz68Woq/7Z6DI3TUzWZG+QPU=
 github.com/otuschhoff/gokrb5/v9 v9.7.12 h1:mhijlwDQcaojetVDIV3XrznAivGPybMtU4wW9eJ5A4Q=
