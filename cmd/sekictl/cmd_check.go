@@ -161,17 +161,17 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sekiPath := resolveConfigPath(opts.configPath)
-			accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, sekiPath)
+			accPath := resolveTimeAccessConfigPath(opts.timeaccessConfigPath, sekiPath)
 			if accPath == "" {
 				return errors.New("check db requires --bridge-config <path> (or SEKI_BRIDGE_CONFIG / bridge.yaml)")
 			}
 			accCfg, err := loadTimeAccessConfigWithFallback(accPath, sekiPath)
 			if err != nil {
-				return fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
+				return fmt.Errorf("load timeaccess config %q: %w", accPath, err)
 			}
-			store, err := TimeAccess.OpenMSSQLStore(cmd.Context(), accCfg.SQLDSN)
+			store, err := timeaccess.OpenMSSQLStore(cmd.Context(), accCfg.SQLDSN)
 			if err != nil {
-				return fmt.Errorf("open TimeAccess SQL store: %w", err)
+				return fmt.Errorf("open timeaccess SQL store: %w", err)
 			}
 			defer func() { _ = store.Close() }()
 
@@ -283,7 +283,7 @@ func preflightInflux(ctx context.Context, cfg config.Config, cfgOK bool) (string
 }
 
 func preflightDB(ctx context.Context, opts *rootOpts, cfgPath string) (string, string) {
-	accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath)
+	accPath := resolveTimeAccessConfigPath(opts.timeaccessConfigPath, cfgPath)
 	if accPath == "" {
 		return checkStatusSkip, "no --bridge-config specified"
 	}
@@ -291,7 +291,7 @@ func preflightDB(ctx context.Context, opts *rootOpts, cfgPath string) (string, s
 	if err != nil {
 		return checkStatusFail, err.Error()
 	}
-	store, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+	store, err := timeaccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
 	if err != nil {
 		return checkStatusFail, err.Error()
 	}

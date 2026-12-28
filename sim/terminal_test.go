@@ -38,15 +38,15 @@ func TestTerminalRoundTripAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFromUDP: %v", err)
 	}
-	pkt, err := TermProto.Decode(buf[:n])
-	if err != nil || pkt.Type != TermProto.BlockConfigRequest || pkt.ConfigVersion != 1 {
+	pkt, err := termproto.Decode(buf[:n])
+	if err != nil || pkt.Type != termproto.BlockConfigRequest || pkt.ConfigVersion != 1 {
 		t.Fatalf("unexpected ConfigRequest: pkt=%+v err=%v", pkt, err)
 	}
 
 	// Send DataEleven to simulated terminal and verify DataAck with AckStatusOK (0x0003).
-	rawCmd, err := TermProto.Encode(TermProto.Packet{
+	rawCmd, err := termproto.Encode(termproto.Packet{
 		Seq:        7,
-		Type:       TermProto.BlockDataEleven,
+		Type:       termproto.BlockDataEleven,
 		HasPayload: true,
 		RawPayload: []byte("@@ T8"),
 	})
@@ -60,8 +60,8 @@ func TestTerminalRoundTripAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFromUDP DataAck: %v", err)
 	}
-	ack, err := TermProto.Decode(buf[:n])
-	if err != nil || ack.Type != TermProto.BlockDataAck || ack.Seq != 7 || ack.AckStatus != TermProto.AckStatusOK {
+	ack, err := termproto.Decode(buf[:n])
+	if err != nil || ack.Type != termproto.BlockDataAck || ack.Seq != 7 || ack.AckStatus != termproto.AckStatusOK {
 		t.Fatalf("unexpected DataAck: pkt=%+v err=%v", ack, err)
 	}
 
@@ -109,9 +109,9 @@ func TestTerminalLifecycleBlocksAndBoundedHistory(t *testing.T) {
 
 	// Deliver ConfigData, LivePulse, DataEightAck, DataTwelve, and corrupt packet directly.
 	peer := term.LocalAddr().(*net.UDPAddr)
-	sendPkt := func(pkt TermProto.Packet) {
+	sendPkt := func(pkt termproto.Packet) {
 		t.Helper()
-		raw, err := TermProto.Encode(pkt)
+		raw, err := termproto.Encode(pkt)
 		if err != nil {
 			t.Fatalf("Encode: %v", err)
 		}
@@ -119,10 +119,10 @@ func TestTerminalLifecycleBlocksAndBoundedHistory(t *testing.T) {
 			t.Fatalf("WriteToUDP: %v", err)
 		}
 	}
-	sendPkt(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigData, Config: &TermProto.ConfigData{BPS: 2, Mode: 123}})
-	sendPkt(TermProto.Packet{Seq: 1, Type: TermProto.BlockLivePulse})
-	sendPkt(TermProto.Packet{Seq: 2, Type: TermProto.BlockDataEightAck})
-	sendPkt(TermProto.Packet{Seq: 3, Type: TermProto.BlockDataTwelve, HasPayload: true, RawPayload: []byte("@@ >9")})
+	sendPkt(termproto.Packet{Seq: 0, Type: termproto.BlockConfigData, Config: &termproto.ConfigData{BPS: 2, Mode: 123}})
+	sendPkt(termproto.Packet{Seq: 1, Type: termproto.BlockLivePulse})
+	sendPkt(termproto.Packet{Seq: 2, Type: termproto.BlockDataEightAck})
+	sendPkt(termproto.Packet{Seq: 3, Type: termproto.BlockDataTwelve, HasPayload: true, RawPayload: []byte("@@ >9")})
 	_, _ = srvConn.WriteToUDP([]byte{0x01}, peer) // malformed packet must not crash loop
 
 	deadline := time.Now().Add(2 * time.Second)

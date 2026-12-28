@@ -15,26 +15,26 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type stubDaemon struct {
 	cfg    config.Config
-	health []TermProto.TerminalHealth
+	health []termproto.TerminalHealth
 	rec    *recorder.Recorder
 	aud    *audit.Trail
 }
 
-func (s *stubDaemon) Config() config.Config            { return s.cfg }
-func (s *stubDaemon) Health() []TermProto.TerminalHealth { return s.health }
-func (s *stubDaemon) ListOrders() []orders.Order       { return nil }
-func (s *stubDaemon) DroppedPackets() uint64           { return 0 }
-func (s *stubDaemon) Recorder() *recorder.Recorder     { return s.rec }
-func (s *stubDaemon) AuditTrail() *audit.Trail         { return s.aud }
+func (s *stubDaemon) Config() config.Config              { return s.cfg }
+func (s *stubDaemon) Health() []termproto.TerminalHealth { return s.health }
+func (s *stubDaemon) ListOrders() []orders.Order         { return nil }
+func (s *stubDaemon) DroppedPackets() uint64             { return 0 }
+func (s *stubDaemon) Recorder() *recorder.Recorder       { return s.rec }
+func (s *stubDaemon) AuditTrail() *audit.Trail           { return s.aud }
 
 type stubDB struct{}
 
@@ -46,9 +46,9 @@ func (s *stubDB) DBConfig() control.DBConfigResponse {
 		Server:      "sql01.corp.example.com",
 		Port:        "1433",
 		Database:    "TimeAccess",
-		Username:    "TimeAccess",
+		Username:    "timeaccess",
 		Encrypt:     "true",
-		RedactedDSN: "sqlserver://TimeAccess:***@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
+		RedactedDSN: "sqlserver://timeaccess:***@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
 	}
 }
 
@@ -65,8 +65,8 @@ func (s *stubDB) DBHealth(_ context.Context) control.DBHealthResponse {
 
 func (s *stubDB) TriggerSync(_ context.Context) error { return nil }
 
-func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
-	return []TimeAccess.BadgeDirectoryEntry{
+func (s *stubDB) ListBadges(_ context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
+	return []timeaccess.BadgeDirectoryEntry{
 		{
 			BadgeID:         "00113",
 			CompanyID:       1,
@@ -105,23 +105,23 @@ func (s *stubDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry
 	}, nil
 }
 
-func (s *stubDB) ListSQLTerminals(_ context.Context) ([]TimeAccess.Terminal, error) {
-	return []TimeAccess.Terminal{
+func (s *stubDB) ListSQLTerminals(_ context.Context) ([]timeaccess.Terminal, error) {
+	return []timeaccess.Terminal{
 		{Index: 1, Name: "SiteA Haupteingang", Line: "@", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 257, Name: "SiteA Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 9999, Name: "All Doors", Line: "Z", Number: "A", Type: "Gruppe", Active: true, AccessEnabled: true},
 	}, nil
 }
 
-func (s *stubDB) ListAccessGroups(_ context.Context) ([]TimeAccess.AccessGroup, error) {
-	return []TimeAccess.AccessGroup{
+func (s *stubDB) ListAccessGroups(_ context.Context) ([]timeaccess.AccessGroup, error) {
+	return []timeaccess.AccessGroup{
 		{ID: 12, Code: "12", Name: "CORP IT with server room"},
 		{ID: 66, Code: "89", Name: "Legacy Group", Deleted: true},
 	}, nil
 }
 
-func (s *stubDB) ListAccessRules(_ context.Context) ([]TimeAccess.AccessRule, error) {
-	return []TimeAccess.AccessRule{
+func (s *stubDB) ListAccessRules(_ context.Context) ([]timeaccess.AccessRule, error) {
+	return []timeaccess.AccessRule{
 		{GroupID: 12, GroupCode: "12", TerminalIdx: 1, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2025-03-13"},
 		{GroupID: 12, GroupCode: "12", TerminalIdx: 257, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2025-03-13"},
 	}, nil
@@ -149,7 +149,7 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	cfg := config.DefaultConfig()
 	sd := &stubDaemon{
 		cfg: cfg,
-		health: []TermProto.TerminalHealth{
+		health: []termproto.TerminalHealth{
 			{
 				Name:          cfg.Terminals[0].Name,
 				TerminalID:    cfg.Terminals[0].TerminalID(),
@@ -243,7 +243,7 @@ func TestSekictlDaemonCommandsAndExports(t *testing.T) {
 	// 6. monitor (replay history event, cancel context cleanly)
 	srv.EventHub().Publish(control.Event{
 		Level:     "INFO",
-		Component: "TermProto",
+		Component: "termproto",
 		Message:   "booking persisted",
 		Attrs:     map[string]any{"tid": "0100"},
 	})
@@ -372,10 +372,10 @@ func TestSekictlOfflineInspection(t *testing.T) {
 		t.Fatalf("write cfg: %v", err)
 	}
 
-	accCfg := TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+	accCfg := timeaccess.DefaultConfig(timeaccess.ModeInMemory)
 	accCfg.Seki = &cfg
-	accCfg.SQLDSN = "sqlserver://TimeAccess:secret@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true"
-	accCfgPath := filepath.Join(tmp, "TimeAccess.json")
+	accCfg.SQLDSN = "sqlserver://timeaccess:secret@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true"
+	accCfgPath := filepath.Join(tmp, "timeaccess.json")
 	rawAcc, err := json.Marshal(accCfg)
 	if err != nil {
 		t.Fatalf("marshal accCfg: %v", err)
@@ -451,7 +451,7 @@ func TestSekictlOfflineInspection(t *testing.T) {
 		t.Fatalf("offline db config: err=%v out=%s", err, out)
 	}
 
-	// 6. YAML config init + config validate + config convert round-trip (isolated dir without sibling TimeAccess.json).
+	// 6. YAML config init + config validate + config convert round-trip (isolated dir without sibling timeaccess.json).
 	yamlDir := filepath.Join(tmp, "yamlonly")
 	if err := os.MkdirAll(yamlDir, 0o750); err != nil {
 		t.Fatalf("mkdir yamlonly: %v", err)

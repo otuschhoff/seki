@@ -18,10 +18,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/pcapverify"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 	diffStatusPass     = "PASS"
 	diffStatusFail     = "FAIL"
 
-	TermProtoHeaderLine      = "000-00"
+	termprotoHeaderLine    = "000-00"
 	zutrittFilePrefix      = "ZUTRITT."
 	spoolPrefixLen         = 20
 	maxStagingDiffBytes    = 64 << 20 // 64 MiB safety cap for staging files
@@ -81,10 +81,10 @@ type diffSyncFlags struct {
 }
 
 type diffSQLSnapshot struct {
-	accCfg    TimeAccess.Config
-	terminals []TimeAccess.Terminal
-	employees []TimeAccess.Employee
-	rules     []TimeAccess.AccessRule
+	accCfg    timeaccess.Config
+	terminals []timeaccess.Terminal
+	employees []timeaccess.Employee
+	rules     []timeaccess.AccessRule
 }
 
 type diffSyncResults struct {
@@ -96,7 +96,7 @@ type diffSyncResults struct {
 func loadDiffSQLSnapshot(ctx context.Context, opts *rootOpts, f diffSyncFlags) (diffSQLSnapshot, error) {
 	needSQL := f.sendRecPath != "" || f.zutrittDir != "" || f.pcapPath != ""
 	cfgPath := resolveConfigPath(opts.configPath)
-	accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath)
+	accPath := resolveTimeAccessConfigPath(opts.timeaccessConfigPath, cfgPath)
 	var snap diffSQLSnapshot
 	switch {
 	case accPath != "":
@@ -104,19 +104,19 @@ func loadDiffSQLSnapshot(ctx context.Context, opts *rootOpts, f diffSyncFlags) (
 		snap.accCfg, err = loadTimeAccessConfigWithFallback(accPath, cfgPath)
 		if err != nil {
 			if needSQL {
-				return snap, fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
+				return snap, fmt.Errorf("load timeaccess config %q: %w", accPath, err)
 			}
-			snap.accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+			snap.accCfg = timeaccess.DefaultConfig(timeaccess.ModeInMemory)
 		}
 	case needSQL:
-		return snap, errors.New("TimeAccess config required for SQL parity checks (pass --bridge-config or set SEKI_BRIDGE_CONFIG)")
+		return snap, errors.New("bridge config required for SQL parity checks (pass --bridge-config or set SEKI_BRIDGE_CONFIG)")
 	default:
-		snap.accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+		snap.accCfg = timeaccess.DefaultConfig(timeaccess.ModeInMemory)
 	}
 	if !needSQL {
 		return snap, nil
 	}
-	store, err := TimeAccess.OpenMSSQLStore(ctx, snap.accCfg.SQLDSN)
+	store, err := timeaccess.OpenMSSQLStore(ctx, snap.accCfg.SQLDSN)
 	if err != nil {
 		return snap, fmt.Errorf("connect TimeAccess SQL: %w", err)
 	}
@@ -125,6 +125,7 @@ func loadDiffSQLSnapshot(ctx context.Context, opts *rootOpts, f diffSyncFlags) (
 	if snap.terminals, err = store.LoadActiveTerminals(ctx); err != nil {
 		return snap, fmt.Errorf("load active terminals from SQL: %w", err)
 	}
+	timeaccess.ApplyWideNameTypes(snap.terminals, snap.accCfg.WideNameTerminalTypes)
 	if f.sendRecPath != "" || f.pcapPath != "" {
 		if snap.employees, err = store.LoadActiveEmployees(ctx, nil); err != nil {
 			return snap, fmt.Errorf("load active employees from SQL: %w", err)
@@ -366,7 +367,7 @@ func normalizeRecordLines(text string) []string {
 	out := make([]string, 0, len(rawLines))
 	for _, l := range rawLines {
 		s := strings.TrimRight(l, "\r\x00")
-		if strings.TrimSpace(s) == "" || strings.TrimSpace(s) == TermProtoHeaderLine {
+		if strings.TrimSpace(s) == "" || strings.TrimSpace(s) == termprotoHeaderLine {
 			continue
 		}
 		out = append(out, s)
@@ -406,12 +407,12 @@ func diffRecordMultisets(legacyLines, sekiLines []string) lineDiffReport {
 	return rep
 }
 
-func compareSendRec(path string, employees []TimeAccess.Employee, terminals []TimeAccess.Terminal) (lineDiffReport, error) {
+func compareSendRec(path string, employees []timeaccess.Employee, terminals []timeaccess.Terminal) (lineDiffReport, error) {
 	legacyRaw, err := readBoundedFile(path, maxStagingDiffBytes)
 	if err != nil {
 		return lineDiffReport{}, fmt.Errorf("read legacy SEND.REC %q: %w", path, err)
 	}
-	sekiRaw, err := TimeAccess.BuildSendRec(employees, terminals)
+	sekiRaw, err := timeaccess.BuildSendRec(employees, terminals)
 	if err != nil {
 		return lineDiffReport{}, fmt.Errorf("build seki SEND.REC: %w", err)
 	}
@@ -421,7 +422,7 @@ func compareSendRec(path string, employees []TimeAccess.Employee, terminals []Ti
 	), nil
 }
 
-func compareZutrittDir(dir string, rules []TimeAccess.AccessRule, terminals []TimeAccess.Terminal) (map[string]lineDiffReport, error) {
+func compareZutrittDir(dir string, rules []timeaccess.AccessRule, terminals []timeaccess.Terminal) (map[string]lineDiffReport, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read zutritt dir %q: %w", dir, err)
@@ -447,7 +448,7 @@ func compareZutrittDir(dir string, rules []TimeAccess.AccessRule, terminals []Ti
 		legacyByIdx[idx] = normalizeRecordLines(decodeTextAuto(raw))
 	}
 
-	sekiByIdxRaw := TimeAccess.BuildZutrittFiles(rules, terminals)
+	sekiByIdxRaw := timeaccess.BuildZutrittFiles(rules, terminals)
 	allIdx := make(map[int]struct{}, len(legacyByIdx)+len(sekiByIdxRaw))
 	for idx := range legacyByIdx {
 		allIdx[idx] = struct{}{}
@@ -478,7 +479,7 @@ func extractBookingRecord(line string) string {
 	if len(s) >= spoolPrefixLen && s[4] == '-' && s[7] == '-' && s[10] == ' ' && s[13] == ':' && s[16] == ':' && s[19] == ' ' {
 		s = s[spoolPrefixLen:]
 	}
-	return TimeAccess.NormalizeArchivedBooking(s)
+	return timeaccess.NormalizeArchivedBooking(s)
 }
 
 const (
@@ -526,7 +527,7 @@ func replayOneBookingFile(p string, processLine func(baseName string, lineNo int
 	return nil
 }
 
-func replayBookingFiles(paths []string, layout TimeAccess.BookingLayout, loc *time.Location) (bookingReplayReport, error) {
+func replayBookingFiles(paths []string, layout timeaccess.BookingLayout, loc *time.Location) (bookingReplayReport, error) {
 	var rep bookingReplayReport
 	processLine := func(baseName string, lineNo int, rawLine string) {
 		rec := extractBookingRecord(rawLine)
@@ -534,17 +535,17 @@ func replayBookingFiles(paths []string, layout TimeAccess.BookingLayout, loc *ti
 			return
 		}
 		rep.TotalLines++
-		parsed, perr := TimeAccess.ParseBooking(rec, layout, loc)
+		parsed, perr := timeaccess.ParseBooking(rec, layout, loc)
 		if perr != nil {
 			rep.ErrorLines = append(rep.ErrorLines, fmt.Sprintf("%s:%d: %v", baseName, lineNo, perr))
 			return
 		}
 		switch parsed.Kind {
-		case TimeAccess.BookingKindTime:
+		case timeaccess.BookingKindTime:
 			rep.TimeCount++
-		case TimeAccess.BookingKindAccess:
+		case timeaccess.BookingKindAccess:
 			rep.AccessCount++
-		case TimeAccess.BookingKindStatus:
+		case timeaccess.BookingKindStatus:
 			rep.StatusCount++
 		}
 	}
@@ -562,7 +563,7 @@ func isControlDataElevenRecord(rec string) bool {
 	if len(rec) < minControlLen {
 		return false
 	}
-	body := strings.TrimSpace(rec[TermProto.AddrLen:])
+	body := strings.TrimSpace(rec[termproto.AddrLen:])
 	for _, pfx := range []string{"-00", "Y9", ">9", ">8E", "U1", "U7", "T0", "T1", "T2", "T8", ">3"} {
 		if strings.HasPrefix(body, pfx) && !strings.HasPrefix(body, ">3p") {
 			return true
@@ -571,9 +572,9 @@ func isControlDataElevenRecord(rec string) bool {
 	return false
 }
 
-func buildExpectedWireSets(employees []TimeAccess.Employee, rules []TimeAccess.AccessRule, terminals []TimeAccess.Terminal) (map[string]struct{}, map[string]struct{}) {
+func buildExpectedWireSets(employees []timeaccess.Employee, rules []timeaccess.AccessRule, terminals []timeaccess.Terminal) (map[string]struct{}, map[string]struct{}) {
 	masterSet := make(map[string]struct{})
-	if byAddr, err := TimeAccess.BuildMasterRecordBatches(employees, terminals); err == nil {
+	if byAddr, err := timeaccess.BuildMasterRecordBatches(employees, terminals); err == nil {
 		for _, recs := range byAddr {
 			for _, rec := range recs {
 				masterSet[rec] = struct{}{}
@@ -581,7 +582,7 @@ func buildExpectedWireSets(employees []TimeAccess.Employee, rules []TimeAccess.A
 		}
 	}
 	ruleSet := make(map[string]struct{})
-	for _, recs := range TimeAccess.BuildAccessRuleBatches(rules, terminals) {
+	for _, recs := range timeaccess.BuildAccessRuleBatches(rules, terminals) {
 		for _, rec := range recs {
 			ruleSet[rec] = struct{}{}
 		}
@@ -593,9 +594,9 @@ func comparePCAPSync(
 	ctx context.Context,
 	pcapPath string,
 	port uint16,
-	employees []TimeAccess.Employee,
-	rules []TimeAccess.AccessRule,
-	terminals []TimeAccess.Terminal,
+	employees []timeaccess.Employee,
+	rules []timeaccess.AccessRule,
+	terminals []timeaccess.Terminal,
 ) (pcapParityReport, error) {
 	vrep, frames, err := pcapverify.VerifyAndDecodeFile(pcapPath, port)
 	if err != nil {
@@ -608,7 +609,7 @@ func comparePCAPSync(
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
 		}
-		if f.BlockType != TermProto.BlockDataEleven || f.Error != "" {
+		if f.BlockType != termproto.BlockDataEleven || f.Error != "" {
 			continue
 		}
 		rec := strings.TrimRight(f.Payload, "\r\n\x00")

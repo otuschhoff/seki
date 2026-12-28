@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"context"
@@ -24,7 +24,7 @@ func (e *Engine) newActorForConfig(tc config.TerminalConfig, loc *time.Location,
 		return nil, netip.Addr{}, fmt.Errorf("terminal %s invalid IP %q: %w", tc.Name, tc.IP, err)
 	}
 	ip = ip.Unmap()
-	addrSet := map[string]struct{}{tc.TermProtoAddress(): {}}
+	addrSet := map[string]struct{}{tc.TerminalAddress(): {}}
 	if tc.DeviceRangeEnd > tc.DeviceRangeStart || tc.DeviceRangeStart > 0 {
 		for did := tc.DeviceRangeStart; did <= tc.DeviceRangeEnd; did++ {
 			if subAddr, err := FormatAddress(tc.GID, did); err == nil {
@@ -208,7 +208,7 @@ func (e *Engine) ReloadTerminals(terminals []config.TerminalConfig) (int, int, i
 	for _, ch := range stoppedDone {
 		<-ch
 	}
-	e.logger.Info("reloaded TermProto terminals",
+	e.logger.Info("reloaded termproto terminals",
 		"added", plan.added, "updated", plan.updated, "removed", removed, "active", len(plan.actors))
 	return plan.added, plan.updated, removed, nil
 }

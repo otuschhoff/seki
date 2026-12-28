@@ -248,8 +248,8 @@ func clampLimit(limit int) int {
 // and compact 5-digit Y0 records ("Y0<badge:5><seq:2><group:2>").
 func ParseOutboundCommand(record string) (string, string, string) {
 	body := strings.TrimSpace(record)
-	if len(record) >= TermProto.AddrLen+1 {
-		body = strings.TrimSpace(record[TermProto.AddrLen:])
+	if len(record) >= termproto.AddrLen+1 {
+		body = strings.TrimSpace(record[termproto.AddrLen:])
 	}
 	switch {
 	case strings.HasPrefix(body, "Y0"):
@@ -312,8 +312,8 @@ func parseY0Payload(rest string) (string, string) {
 // (addr, eventType, code, badge).
 func ParseInboundRecord(record string) (string, string, string, string) {
 	var addr string
-	if len(record) >= TermProto.AddrLen {
-		addr = record[:TermProto.AddrLen]
+	if len(record) >= termproto.AddrLen {
+		addr = record[:termproto.AddrLen]
 	}
 	if len(record) < minInboundRecordLen {
 		return addr, "other", "", ""

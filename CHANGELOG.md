@@ -8,58 +8,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Windows runtime hardening, LegacyBridge conflict guard & `terminal reset` (`cmd/sekid`, `cmd/sekictl`, `TermProto`, `control`):**
+- **Windows runtime hardening, LegacyBridge conflict guard & `terminal reset` (`cmd/sekid`, `cmd/sekictl`, `termproto`, `control`):**
   - Migrated all Active Directory LDAP, Kerberos, DC/KDC discovery, domain inference, SPN canonicalization, user correlation, TTL/singleflight caching, and Windows SSPI authentication in `adapters/timeaccess` to `github.com/otuschhoff/adkit` (`v0.6.0`: `adcli` `GSSAPIInitiator` + `ClientConfig.Open` + auto credential/SSPI discovery, `adclient` `BulkReadProfile` + `UserIndexCache` + cached/coalesced `BaseDN`/`SearchUsers`, `addns.CanonicalizeSPN`, `directory.UserIndex`, `hostinfo.ResolveDomain`, `kerberos` + `SSPISupported`, `kerberos/keytab`, `schema`), removing direct `go-ldap/v3`, `alexbrainman/sspi`, and `gokrb5/v9` dependencies, platform-specific AD lookup files, and ~550 lines of AD/Kerberos boilerplate (while preserving explicit `krb5-configfile=` overrides via `kerberos.LoadConfigFile`).
-  - Added `TimeAccess.LoadConfigWithSeki` so standalone `bridge.yaml` files work with `mode: "inmem"` alongside `-c seki.yaml`, and updated Windows Server 2019 `pktmon` syntax in `docs/windows-cutover.md`.
-  - Embedded `time/tzdata` in `sekid` and `sekictl` so IANA timezones (e.g. `Europe/Berlin`) work out of the box on Windows Server without `ZONEINFO`, and disabled Windows UDP `SIO_UDP_CONNRESET` (`WSAECONNRESET` 10054) in `TermProto/socket_windows.go` to prevent read-error log floods when a terminal is offline.
+  - Added `timeaccess.LoadConfigWithSeki` so standalone `bridge.yaml` files work with `mode: "inmem"` alongside `-c seki.yaml`, and updated Windows Server 2019 `pktmon` syntax in `docs/windows-cutover.md`.
+  - Embedded `time/tzdata` in `sekid` and `sekictl` so IANA timezones (e.g. `Europe/Berlin`) work out of the box on Windows Server without `ZONEINFO`, and disabled Windows UDP `SIO_UDP_CONNRESET` (`WSAECONNRESET` 10054) in `termproto/socket_windows.go` to prevent read-error log floods when a terminal is offline.
   - Added local LegacyBridge startup conflict detection (`cmd/sekid/conflict_check*.go`) refusing startup with `--bridge-config` when a running local LegacyBridge Windows service, interactive Windows process (`CreateToolhelp32Snapshot`), Unix `/proc` process, or active TCP `:3005` booking listener is detected (with explicit `--allow-legacy-conflict` override).
-  - Persisted per-terminal `lastRecvSeq` atomically in `<data_dir>/terminal_seq.json` across `TermProto.Engine` restarts (`TermProto/seq_state.go`) so retried `DataEight` swipes across a restart window are ACKed without duplicating SQL bookings (requiring zero extra SQL `SELECT` grants), and added a defensive `DefaultUDPPort` fallback in `terminalActor.peerAddr()`.
+  - Persisted per-terminal `lastRecvSeq` atomically in `<data_dir>/terminal_seq.json` across `termproto.Engine` restarts (`termproto/seq_state.go`) so retried `DataEight` swipes across a restart window are ACKed without duplicating SQL bookings (requiring zero extra SQL `SELECT` grants), and added a defensive `DefaultUDPPort` fallback in `terminalActor.peerAddr()`.
   - Exposed `POST /v1/terminals/{id}/reset` (`control.Client.ResetTerminal`) and `sekictl terminal reset <id>`, serialized `terminalActor.SendReset` through the actor goroutine, cleared `lastSentSeq = 0` alongside `lastRecvSeq = 0` on reboot/reset, and refreshed `peerAddr()` on every `DataEleven` retry attempt.
-- **Controller reset command & Windows cutover runbook (`TermProto`, `seki`, `docs/windows-cutover.md`):**
-  - Added `TermProto.Engine.ResetTerminal` and `seki.Daemon.ResetTerminal` transmitting the 4-byte `BlockReset` (`0x0003`, `Seq=0`) frame to trigger an immediate controller `ConfigRequest` → `ConfigData` re-handshake (suppressed safely in read-only mode), plus `TermProto` conformity tests for `BlockReset`, `FlagSubtermSupport` `ConfigData` ranges, and interleaved full-duplex `DataEight` handling during in-flight `DataEleven` commands.
+- **Controller reset command & Windows cutover runbook (`termproto`, `seki`, `docs/windows-cutover.md`):**
+  - Added `termproto.Engine.ResetTerminal` and `seki.Daemon.ResetTerminal` transmitting the 4-byte `BlockReset` (`0x0003`, `Seq=0`) frame to trigger an immediate controller `ConfigRequest` → `ConfigData` re-handshake (suppressed safely in read-only mode), plus `termproto` conformity tests for `BlockReset`, `FlagSubtermSupport` `ConfigData` ranges, and interleaved full-duplex `DataEight` handling during in-flight `DataEleven` commands.
   - Added [docs/windows-cutover.md](docs/windows-cutover.md) covering Windows Service SCM deployment, least-privilege ACLs, `pktmon` passive shadow validation, single-terminal canary checklist, and rollback steps.
-- **Differential verification guide (`docs/differential-fuzzing.md`):** Documented the persistent `stdin`/`stdout` sidecar oracle protocol for differential fuzzing against external TermProto reference implementations and cataloged all intentional wire/security divergences enforced by `TermProto.TestDifferentialEdgeCaseConformity`.
-- **Operational visibility, health-gated watchdog & redacted incident bundles (`TermProto`, `orders`, `influx`, `control`, `adapters/timeaccess`, `internal/sdnotify`, `cmd/sekid`, `cmd/sekictl`):**
-  - Added `Nacks` (`0x0004`), `ConfigRequests` (reboot counter), `ConsecutiveTimeouts`, and `LastAckRTTMs` to `TermProto.TerminalHealth` and `control.TerminalInfo` (`sekictl terminal show`).
+- **Differential verification guide (`docs/differential-fuzzing.md`):** Documented the persistent `stdin`/`stdout` sidecar oracle protocol for differential fuzzing against external TermProto reference implementations and cataloged all intentional wire/security divergences enforced by `termproto.TestDifferentialEdgeCaseConformity`.
+- **Operational visibility, health-gated watchdog & redacted incident bundles (`termproto`, `orders`, `influx`, `control`, `adapters/timeaccess`, `internal/sdnotify`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `Nacks` (`0x0004`), `ConfigRequests` (reboot counter), `ConsecutiveTimeouts`, and `LastAckRTTMs` to `termproto.TerminalHealth` and `control.TerminalInfo` (`sekictl terminal show`).
   - Exported `nacks`, `config_requests`, `consecutive_timeouts`, `last_ack_rtt_ms`, `last_seen_age_s`, `udp_dropped_packets` (via `orders.Manager.DroppedPackets()`), and TimeAccess catch-up `buffer_pending_bookings`/`buffer_replayed_total` (`influx.Sender.SetBufferMetrics`, `Daemon.SetBufferMetrics`, `BufferedStore.BufferMetrics`) in InfluxDB v2 Line Protocol.
   - Added `sdnotify.StartWatchdogWithCheck` and wired `sekid` to gate `systemd` `WATCHDOG=1` pings on live daemon responsiveness.
   - Added `sekictl debug bundle` (`--out`, `--limit`, `--redact-pii=true` by default) to atomically write a `0600` `.tar.gz` diagnostic archive across live IPC or `--offline` mode (`cmd/sekictl/cmd_debug_bundle_test.go`).
 - **Native Go fuzzing, CI matrix & fault-injection/mock-SQL suites (`.github/workflows/ci.yml`, `Makefile`):**
-  - Added 6 native Go `testing.F` fuzz suites (`TermProto/fuzz_test.go`, `helperxml/fuzz_test.go`, `pcapverify/fuzz_test.go`, `adapters/timeaccess/fuzz_test.go`, `charset/fuzz_test.go`, `config/fuzz_test.go`) and `make fuzz`.
+  - Added 6 native Go `testing.F` fuzz suites (`termproto/fuzz_test.go`, `helperxml/fuzz_test.go`, `pcapverify/fuzz_test.go`, `adapters/timeaccess/fuzz_test.go`, `charset/fuzz_test.go`, `config/fuzz_test.go`) and `make fuzz`.
   - Upgraded `.github/workflows/ci.yml` to run full-repository `golangci-lint-report run ./...`, `govulncheck ./...`, Windows CI tests (`windows-latest`), and fuzz smoke tests.
   - Added pure-stdlib mock `database/sql/driver` tests for `MSSQLStore` (`adapters/timeaccess/store_mssql_conformity_test.go`) and end-to-end fault-injection/visibility tests (`chaos_conformity_test.go`).
 - **PCAP/PCAPNG format & link-layer conformity (`pcapverify`):** Added big-endian PCAPNG Section Header Block byte-order switching, 32-bit block-alignment and trailing-length validation, Interface Description Block (`0x00000001`) + Simple Packet Block (`0x00000003`) parsing, Linux SLL (`113`, `tcpdump -i any`) / SLL2 (`276`), BSD loopback (`DLT_NULL`), raw IPv4/IPv6, stacked 802.1Q/802.1ad QinQ VLANs, IPv6 UDP, and expanded `pcapverify/verify_test.go`.
 - **Simulator `LocalAddr` & lifecycle tests (`sim`):** Added `Terminal.LocalAddr()`, thread-safe idempotent `Start`/`Stop`, and expanded `sim/terminal_test.go`.
 - **GitHub Actions CI & zero-lint repository policy (`.github/workflows/ci.yml`, `.golangci.yml`):** Added automated CI running custom `golangci-lint-report` (with `nilaway`, `gocognit: 20`, `godoclint`, `godot`, `contextcheck`, `containedctx`, `noctx`, `dupl`, `goconst`, `mnd`, `gosec`, `sloglint`, and `wrapcheck`), race-checked tests (`-race -shuffle=on`), and cross-platform builds — achieving **0 lint issues across all 19 repository packages**.
 - **Order execution timeouts, coalescing & zero-copy splitting (`orders`):** Added `Manager.SetOrderTimeout` per-order deadlines, coalescing of redundant pending `DateTimeWrite`/`DaylightSavingTime` orders, NACK storm error capping (`maxBatchSampleErrors = 5`), and zero-copy `orders.SplitBytes`.
-- **Explicit lifecycle sentinel errors (`TermProto`, `helperxml`):** Exported `ErrEngineStarted`, `ErrEngineStopped`, `ErrEngineNotStarted`, `ErrServerStarted`, and `ErrServerStopped` to guard repeated start/stop transitions cleanly.
+- **Explicit lifecycle sentinel errors (`termproto`, `helperxml`):** Exported `ErrEngineStarted`, `ErrEngineStopped`, `ErrEngineNotStarted`, `ErrServerStarted`, and `ErrServerStopped` to guard repeated start/stop transitions cleanly.
 - **Multi-word badge search (`cmd/sekictl`):** Added `"First Last"` and `"Last First"` full-name matching to `sekictl badge list --search` and updated `--search` help text to document `sAMAccountName` matching.
-- **Protocol, safety & changelog conformity test suites:** Added `TermProto/conformity_test.go`, `TermProto/actor_conformity_test.go`, `adapters/timeaccess/conformity_test.go`, `orders/executor_conformity_test.go`, `helperxml/conformity_test.go`, `apppush/spool_conformity_test.go`, `config/conformity_test.go`, `control/conformity_test.go`, `cmd/sekictl/cli_conformity_test.go`, `cmd/sekictl/cmd_badge_test.go` (100% coverage on `cmd_badge.go`), and `changelog_test.go`.
+- **Protocol, safety & changelog conformity test suites:** Added `termproto/conformity_test.go`, `termproto/actor_conformity_test.go`, `adapters/timeaccess/conformity_test.go`, `orders/executor_conformity_test.go`, `helperxml/conformity_test.go`, `apppush/spool_conformity_test.go`, `config/conformity_test.go`, `control/conformity_test.go`, `cmd/sekictl/cli_conformity_test.go`, `cmd/sekictl/cmd_badge_test.go` (100% coverage on `cmd_badge.go`), and `changelog_test.go`.
 
 ### Changed
 - **CLI deduplication & cognitive-complexity decomposition (`cmd/sekictl`):**
   - Unified badge/user table schemas, row builders, and toning across `badge list`, `door show --show-users`, and `group show` into `badgeDirectoryColumns` and `buildBadgeDirectoryRow` (with typed `badgeFilterOpts`).
   - Unified 10× repeated CRUD save/reload/print flows into `saveAndReloadConfig`, unified `audit status` and `debug record status` into generic `newStatusCmd[T]`, deduplicated `audit` subcommands and table renderers, removed global candidate slices in `offline.go`, and decomposed complex commands below cognitive complexity 20.
-- **Allocation hygiene & zero-global cleanup (`influx`, `config`, `control`, `TermProto`, `helperxml`, `apppush`, `logging`, `charset`, `seki`, `adapters/timeaccess`, `cmd/sekictl`):**
+- **Allocation hygiene & zero-global cleanup (`influx`, `config`, `control`, `termproto`, `helperxml`, `apppush`, `logging`, `charset`, `seki`, `adapters/timeaccess`, `cmd/sekictl`):**
   - Replaced global `strings.NewReplacer` escapers in `influx` with zero-alloc `appendEscapedInflux`, `ParseDayMask` map with a zero-alloc switch, 34 `control` error maps with `writeErrorJSON`, `helperxml` marshaling copies with `strings.Builder` + `xml.NewEncoder`, `Packet.GroupAndDeviceID` string allocs with a byte helper, `charset` UTF-16 writes with `binary.AppendUint16`, and `EmployeeNo` search with stack-buffered `bytes.Contains`.
-  - Moved all `sync.Pool` instances onto owning structs (`Trail`, `Recorder`, `Sender`, `Engine`, `Server`), deduplicated `seki.Daemon` reload diffing (`diffConfigSlice[K, V]`, `closeStorage`), shared `TermProto.BuildDSTFollowupRecords`, and eliminated remaining mutable package globals (`syslogFacilities`, `din66003`, `quotedRequiredKeys`, `LegacyBridgeACK16`/`NAK16`, `requiredTimeAccessTables`).
-- **Context control & lifecycle synchronization (`TermProto`, `control`, `helperxml`, `seki`, `cmd/sekid`, `adapters/timeaccess`):**
+  - Moved all `sync.Pool` instances onto owning structs (`Trail`, `Recorder`, `Sender`, `Engine`, `Server`), deduplicated `seki.Daemon` reload diffing (`diffConfigSlice[K, V]`, `closeStorage`), shared `termproto.BuildDSTFollowupRecords`, and eliminated remaining mutable package globals (`syslogFacilities`, `din66003`, `quotedRequiredKeys`, `bridgeACK16`/`NAK16`, `requiredBridgeTables`).
+- **Context control & lifecycle synchronization (`termproto`, `control`, `helperxml`, `seki`, `cmd/sekid`, `adapters/timeaccess`):**
   - Eliminated `containedctx` (`sendRequest` `Done`/`Err` accessors and removed `Engine.runCtx`), synchronized `Engine.conn` via `atomic.Pointer[net.UDPConn]` and `helperxml.Server` lifecycle via `RWMutex`, and switched `control`/`helperxml` listeners to context-aware `net.ListenConfig.Listen`.
-  - Propagated shutdown contexts via `context.WithoutCancel(ctx)`, upgraded `NetworkTransport.handleBookingConn` shutdown to `conn.SetDeadline(time.Now())`, and decomposed high-complexity functions across `config`, `control`, `TermProto`, and `adapters/timeaccess` below cognitive complexity 20.
+  - Propagated shutdown contexts via `context.WithoutCancel(ctx)`, upgraded `NetworkTransport.handleBookingConn` shutdown to `conn.SetDeadline(time.Now())`, and decomposed high-complexity functions across `config`, `control`, `termproto`, and `adapters/timeaccess` below cognitive complexity 20.
 
 ### Fixed
 - **Daemon lifecycle, reload race & PCAP/simulator correctness (`seki`, `pcapverify`, `sim`):**
-  - Fixed `TermProto.terminalActor.sendConfigData` so controllers with `FlagSubtermSupport` (`0x10`) emit their own master `DID..DID` in the 56-byte `ConfigData` wire frame while preserving full `DeviceRangeStart..DeviceRangeEnd` sub-terminal address routing (matching live hardware reconnect captures byte-for-byte).
-  - Rejected truncated 5-byte `BlockConfigRequest` / `BlockEncConfigRequest` frames in `TermProto.DecodeTo` with `ErrInvalidLength` (surfaced by differential fuzzing) and added `TestDifferentialEdgeCaseConformity` covering all wire boundaries.
+  - Fixed `termproto.terminalActor.sendConfigData` so controllers with `FlagSubtermSupport` (`0x10`) emit their own master `DID..DID` in the 56-byte `ConfigData` wire frame while preserving full `DeviceRangeStart..DeviceRangeEnd` sub-terminal address routing (matching live hardware reconnect captures byte-for-byte).
+  - Rejected truncated 5-byte `BlockConfigRequest` / `BlockEncConfigRequest` frames in `termproto.DecodeTo` with `ErrInvalidLength` (surfaced by differential fuzzing) and added `TestDifferentialEdgeCaseConformity` covering all wire boundaries.
   - Closed recorder and audit trail file handles via `closeStorage()` on `Daemon.Start` UDP bind failures, serialized `Daemon.ReloadTerminals` with `reloadMu` to prevent engine-vs-config races, deep-copied `*bool` pointers in `Daemon.Config()`, and clarified `WithAppPush` documentation.
-  - Clamped IPv4 packet bounds to `Total Length` (ignoring trailing Ethernet padding), skipped non-initial IPv4 fragments in `pcapverify`, replaced `os.Stat`+`os.ReadFile` with TOCTOU-free `io.LimitReader`, and switched `verifyAndDecode` to stack-buffered `TermProto.DecodeTo`/`EncodeTo`.
+  - Clamped IPv4 packet bounds to `Total Length` (ignoring trailing Ethernet padding), skipped non-initial IPv4 fragments in `pcapverify`, replaced `os.Stat`+`os.ReadFile` with TOCTOU-free `io.LimitReader`, and switched `verifyAndDecode` to stack-buffered `termproto.DecodeTo`/`EncodeTo`.
   - Synchronized `sim.Terminal` `Start`/`Stop` state transitions under `t.mu` and deduplicated bounded history shifting with `appendBounded[T]`.
-- **TermProto `ConfigData` (`0x0002`) wire encoding, `0x0004` NACK retries & 4-step legacy DST sync (`TermProto`, `config`, `orders`):**
-  - Added `TermProto.EncodeConfigBPS` / `DecodeConfigBPS` (`38400..300` → wire enum `0..7`) and `TermProto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), and extended `config.ImportStreamINI` for serial and subterminal settings.
+- **TermProto `ConfigData` (`0x0002`) wire encoding, `0x0004` NACK retries & 4-step legacy DST sync (`termproto`, `config`, `orders`):**
+  - Added `termproto.EncodeConfigBPS` / `DecodeConfigBPS` (`38400..300` → wire enum `0..7`) and `termproto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), and extended `config.ImportStreamINI` for serial and subterminal settings.
   - Retried `DataEleven` frames up to `max_retries` on `AckStatusNACK` (`0x0004`) while preserving trailing `>9` commits, and added `<addr> >8E01` DST readback for legacy 14-char `[660]` controllers.
-- **TermProto post-reboot sequence reset & request/reload races (`TermProto`):** Reset `terminalActor.lastRecvSeq = 0` on inbound `BlockConfigRequest` so a terminal's first post-reboot `Seq=1` `DataEight` booking is never falsely dropped as a duplicate, short-circuited already-canceled queued `SendRecord` requests before allocating sequence numbers, normalized reloaded terminal IPs via `netip.Addr.Unmap()`, and fixed `SyncDST` abort handling on concurrently removed terminals.
+- **TermProto post-reboot sequence reset & request/reload races (`termproto`):** Reset `terminalActor.lastRecvSeq = 0` on inbound `BlockConfigRequest` so a terminal's first post-reboot `Seq=1` `DataEight` booking is never falsely dropped as a duplicate, short-circuited already-canceled queued `SendRecord` requests before allocating sequence numbers, normalized reloaded terminal IPs via `netip.Addr.Unmap()`, and fixed `SyncDST` abort handling on concurrently removed terminals.
 - **TimeAccess booking parsing, archive replay, `SEND.REC`/`ZUTRITT.*` & audit parser parity (`adapters/timeaccess`, `audit`, `cmd/sekictl`):**
-  - Fixed off-by-one `DefaultBookingLayout().BadgePos` (`27` → `26`, len `5`), mapped non-`'0'` `ErrorByte` on `A0` swipes to `ZDB = 0`, classified `A* sa`/`sb` and `b0` frames as `BookingKindStatus`, added `TimeAccess.NormalizeArchivedBooking` for `bookings_*.dat` hour-tens decoding, and aligned `audit.ParseOutboundCommand` / `ParseInboundRecord`.
+  - Fixed off-by-one `DefaultBookingLayout().BadgePos` (`27` → `26`, len `5`), mapped non-`'0'` `ErrorByte` on `A0` swipes to `ZDB = 0`, classified `A* sa`/`sb` and `b0` frames as `BookingKindStatus`, added `timeaccess.NormalizeArchivedBooking` for `bookings_*.dat` hour-tens decoding, and aligned `audit.ParseOutboundCommand` / `ParseInboundRecord`.
   - Joined `ZUTRITTSGRUPPEN.ZGBEZGR` with 7-digit master badges, `TESTAMM`/`TECOM='Netz'` filtering, `PETERMINAL` `Y0`/`Y1` routing, per-controller `Y0` templates, 134-char hex `>3p` (`EncodeWeekdayHolidayHex`, `EncodeSpecialFlagsHex`, `EncodeDoorBitmaskHex`), profile `99` sentinel, `>3lk`, and `>3L01..04` (100% parity on `ZUTRITT.0`, `.256`, `.1290`, `.1536`).
 - **Helper XML charset, entity unescaping, GID/DID validation & TCP framing (`helperxml`):**
   - Added ISO-8859-1/Windows-1252/UTF-16 declaration support, UTF-8 BOM stripping, Latin-1 high-byte normalization, and `xml:",chardata"` entity unescaping.
@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Kernel-enforced `os.OpenRoot` file containment (`audit`, `recorder`, `orders`):** Upgraded audit trail readers/rotators, raw UDP I/O recorders, and order audit file writes to `os.OpenRoot`, eliminating TOCTOU symlink races and path traversal (`gosec G304`).
 - **Bounded spool/buffer reads & spool injection sanitization (`apppush`, `adapters/timeaccess`):** Replaced unbounded `ReadString`/`ReadBytes` calls with `readBoundedSpoolLine` (`maxSpoolLineBytes = 16 KiB`) and `readBoundedBufferLine` (`bufferScannerMaxBytes = 64 KiB`) so corrupt oversized lines cannot trigger OOM while preserving partial-EOF waits, persisted `.offset` resets on truncated startup reopens, and sanitized CR/LF/TAB characters in `apppush.appendSpool` to prevent spool-line injection.
-- **XML smuggling, TCP line-splitting & integer-bounds hardening (`helperxml`, `adapters/timeaccess`, `TermProto`, `charset`):** Rejected trailing XML tokens after `</HelperCommand>`, sanitized `\r`/`\n` in outbound `Answer.Message` to enforce single-line TCP `:3001` responses, and added explicit bounds checks on Kerberos GSSAPI HMAC lengths and `int→uint16`/`uint32`/`byte` conversions (`gosec G115`).
+- **XML smuggling, TCP line-splitting & integer-bounds hardening (`helperxml`, `adapters/timeaccess`, `termproto`, `charset`):** Rejected trailing XML tokens after `</HelperCommand>`, sanitized `\r`/`\n` in outbound `Answer.Message` to enforce single-line TCP `:3001` responses, and added explicit bounds checks on Kerberos GSSAPI HMAC lengths and `int→uint16`/`uint32`/`byte` conversions (`gosec G115`).
 
 ## [0.5.25] - 2026-12-21
 
@@ -120,20 +120,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.20] - 2026-12-20
 
 ### Changed
-- **Test loop-variable modernization (`TermProto`, `charset`, `config`, `control`, `helperxml`):** Removed obsolete pre-Go-1.22 `tc := tc` / `i := i` loop copies (`copyloopvar` = 0 issues).
+- **Test loop-variable modernization (`termproto`, `charset`, `config`, `control`, `helperxml`):** Removed obsolete pre-Go-1.22 `tc := tc` / `i := i` loop copies (`copyloopvar` = 0 issues).
 
 ### Fixed
 - **Generation-guarded DB read cache invalidation (`control`):** Added monotonic `dbReadCacheGen` on `control.Server` so `invalidateDBReadCache()` clears both cached entries and in-flight maps, preventing pre-reload/pre-sync SQL flights from repopulating stale snapshots into `dbReadCache`.
-- **Actor RX pool drain on shutdown (`TermProto`):** Drained unread `inboundDatagram` items from `terminalActor.inCh` on exit so pooled `rxPayloadPool` buffers are returned immediately.
+- **Actor RX pool drain on shutdown (`termproto`):** Drained unread `inboundDatagram` items from `terminalActor.inCh` on exit so pooled `rxPayloadPool` buffers are returned immediately.
 
 ## [0.5.19] - 2026-12-20
 
 ### Changed
 - **Go 1.27.5 & tooling upgrade (`go.mod`, `.custom-gcl.yml`):**
   - Upgraded `go.mod` toolchain to `go 1.27.5` and `.custom-gcl.yml` to `golangci-lint` `v2.16.0` (with `nilaway` rebuilt for Go 1.27.5).
-- **Short-TTL DB read cache & zero-alloc TermProto RX path (`control`, `TermProto`):**
+- **Short-TTL DB read cache & zero-alloc TermProto RX path (`control`, `termproto`):**
   - Added a 5-second TTL read cache inside `coalesceDBRead` for `GET /v1/db/{badges,doors,groups}`, invalidated on `POST /v1/db/sync` and `POST /v1/{terminals,doors,groups}/reload`.
-  - Added `TermProto.DecodeTo` and pooled `[MaxPacketLen]byte` RX buffers (`rxPayloadPool`) released cleanly on both inbound handling and ACK delivery paths.
+  - Added `termproto.DecodeTo` and pooled `[MaxPacketLen]byte` RX buffers (`rxPayloadPool`) released cleanly on both inbound handling and ACK delivery paths.
 
 ### Fixed
 - **Static analysis & correctness hardening (`cmd/sekictl`, `control`, `adapters/timeaccess`, `audit`, `helperxml`, `influx`, `recorder`, `pcapverify`, `config`, `seki.go`):**
@@ -161,8 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Deduplicated CRUD save/reload/matching/formatting helpers (`saveEditedConfig`, generic `newReloadCmd`, `control.FindAccessGroup`, `accessGroupStateCell`, `companyLabel`) and promoted magic literals (`TEIndexStride`, `DayMask*`, `DefaultRuleFrom/To`, `DateLayoutISO`, `doorGroupBadgesColIdx`, `defaultReadLimit`/`maxReadLimit`).
 
 ### Fixed
-- **Concurrency, panic recovery & query safety (`TermProto`, `orders`, `adapters/timeaccess`, `cmd/sekictl`, `cmd/sekid`):**
-  - Synchronized `TermProto.Engine.Stop` with `actorsMu.Lock()` to prevent any concurrent `ReloadTerminals` from racing `e.wg.Add(1)` against `e.wg.Wait()`.
+- **Concurrency, panic recovery & query safety (`termproto`, `orders`, `adapters/timeaccess`, `cmd/sekictl`, `cmd/sekid`):**
+  - Synchronized `termproto.Engine.Stop` with `actorsMu.Lock()` to prevent any concurrent `ReloadTerminals` from racing `e.wg.Add(1)` against `e.wg.Wait()`.
   - Added outer panic recovery to `orders.Manager` worker and backup scheduler goroutines, and propagated `cmd.Context()` into `sekictl debug simulate`.
   - Added consistent `s.db == nil` checks and `sqlPingTimeout` query bounds to `MSSQLStore.LoadActiveTerminals`, `LoadAccessRules`, `PopBadgeQueue`, and `PollAndClearFlag`.
   - Unified `sekid` reload callbacks (`reloadAll`) so terminal/door/group reloads always synchronize all config sections atomically, and preserved stricter existing config file permissions in `sekictl` `writeConfigOutput`.
@@ -170,10 +170,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.16] - 2026-12-20
 
 ### Changed
-- **Structural refactoring & separation of concerns (`config`, `control`, `TermProto`, `audit`, `adapters/timeaccess`, `cmd/sekictl`):**
+- **Structural refactoring & separation of concerns (`config`, `control`, `termproto`, `audit`, `adapters/timeaccess`, `cmd/sekictl`):**
   - Split `config/config.go` into `config.go`, `access.go`, and `validate.go`.
   - Split `control/server.go` into `server.go`, `server_terminals.go`, and `server_db.go` (matching `server_record_audit.go`).
-  - Split `TermProto/engine.go` into `engine.go`, `engine_reload.go`, and `engine_batch.go`, and split `audit/audit.go` into `audit.go` and `reader.go`.
+  - Split `termproto/engine.go` into `engine.go`, `engine_reload.go`, and `engine_batch.go`, and split `audit/audit.go` into `audit.go` and `reader.go`.
   - Split `adapters/timeaccess/store_mssql.go` into `store_mssql.go` and `store_mssql_schema.go`.
   - Reorganized `cmd/sekictl` into consistent per-command `cmd_*.go` files, extracted shared config/reload CRUD helpers into `crud_helpers.go`, and split `cli_test.go` / `cli_crud_test.go`.
 
@@ -210,12 +210,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.13] - 2026-12-20
 
 ### Added
-- **Terminal CRUD & live hot-reload (`TermProto`, `seki.go`, `control`, `cmd/sekid`, `cmd/sekictl`):**
-  - Added `TermProto.Engine.ReloadTerminals` and `seki.Daemon.ReloadTerminals` to hot-reload terminal actors without restarting the UDP listener or interrupting unchanged terminals.
+- **Terminal CRUD & live hot-reload (`termproto`, `seki.go`, `control`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `termproto.Engine.ReloadTerminals` and `seki.Daemon.ReloadTerminals` to hot-reload terminal actors without restarting the UDP listener or interrupting unchanged terminals.
   - Added `POST /v1/terminals/reload` (`control.TerminalReloadResponse`, `Server.SetTerminalReloader`, `Client.ReloadTerminals`) wired in `sekid` to reload terminals from the active config file.
   - Added `sekictl terminal add`, `terminal modify <id|name|addr|ip>`, `terminal delete <id|name|addr|ip>`, and `terminal reload` with atomic YAML/JSON config persistence, full validation, and automatic live `sekid` hot-reload (with `--no-reload` and offline fallback).
 - **Config auto-discovery & visual status styling (`cmd/sekictl`, `control`):**
-  - Auto-discover `seki.{yaml,yml,json}` and sibling `TimeAccess.{yaml,yml,json}` (CWD → `./local/` → `/etc/seki/`) when `sekid` is unreachable, including config-only fallback for `sekictl doors`.
+  - Auto-discover `seki.{yaml,yml,json}` and sibling `timeaccess.{yaml,yml,json}` (CWD → `./local/` → `/etc/seki/`) when `sekid` is unreachable, including config-only fallback for `sekictl doors`.
   - Enabled TTY-aware `tblx` color output (`NO_COLOR` / `TERM=dumb` compliant): green/red `ACCESS` badges in `doors` and muted grey rows for inactive doors (`!Active` / disabled controller) and disabled terminals in `terminal list`.
 
 ### Changed
@@ -227,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Native `gokrb5/v9` credential acquisition with keytab preference (`adapters/timeaccess`, `deploy/systemd`, `README.md`):**
   - Updated `adapters/timeaccess/krb5_auth.go` to use native `github.com/otuschhoff/gokrb5/v9` resolvers (`krbconfig.Load`/`LoadDefault`, `keytab.ResolveName`/`Load`/`LoadDefaultClient`/`LoadDefault`, `credentials.LoadCCache`, `client.NewFromDefaultCCache`), supporting keytab, credential cache, and username/password methods while preferring keytab and inferring principal/realm from keytab entries when omitted.
-  - Updated default `TimeAccess.Config.SQLDSN` and `deploy/systemd/sekid.service` to use the dedicated least-privilege `CORP\svc_seki` keytab (`/etc/seki/svc_seki.keytab`, `KRB5_CLIENT_KTNAME`/`KRB5_KTNAME`), added `*.keytab` to `.gitignore`, and documented least-privilege T-SQL grants in `README.md`.
+  - Updated default `timeaccess.Config.SQLDSN` and `deploy/systemd/sekid.service` to use the dedicated least-privilege `CORP\svc_seki` keytab (`/etc/seki/svc_seki.keytab`, `KRB5_CLIENT_KTNAME`/`KRB5_KTNAME`), added `*.keytab` to `.gitignore`, and documented least-privilege T-SQL grants in `README.md`.
 
 ### Fixed
 - **SQL schema check alignment (`adapters/timeaccess/store_mssql.go`):** Updated `VerifySchema` to require `SELECT, UPDATE` (instead of `SELECT, DELETE`) on `dbo.FLAGS` to match `PollAndClearFlag` and pass cleanly under strictly least-privileged `CORP\svc_seki` grants.
@@ -262,9 +262,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.8] - 2026-12-19
 
 ### Fixed
-- **Probe coalescing, panic safety, single-trip SQL check & capture limits (`control`, `TermProto`, `influx`, `adapters/timeaccess`, `pcapverify`, `cmd/sekictl`):**
+- **Probe coalescing, panic safety, single-trip SQL check & capture limits (`control`, `termproto`, `influx`, `adapters/timeaccess`, `pcapverify`, `cmd/sekictl`):**
   - Added singleflight coalescing (`probeFlights`, detached via `context.WithoutCancel` + `terminalProbeTimeout`), per-goroutine panic recovery, and bounded concurrency (`maxProbeConcurrency = 32`) in `control.Server.handleProbeTerminals`.
-  - Surfaced live hardware `ObservedProgram` from `SV` replies on `TermProto.TerminalHealth` and preferred it in `TerminalInfoFromConfig` and terminal probe results.
+  - Surfaced live hardware `ObservedProgram` from `SV` replies on `termproto.TerminalHealth` and preferred it in `TerminalInfoFromConfig` and terminal probe results.
   - Verified InfluxDB v2 bucket existence by decoding `/api/v2/buckets` JSON in `influx.CheckHealth` (preventing false positives on empty bucket lists) and deduplicated client construction via `buildInfluxClient`.
   - Consolidated `MSSQLStore.VerifySchema` from 18 sequential SQL queries into a single `VALUES` round-trip, added a 512 MiB safety cap (`maxCaptureFileBytes`) in `pcapverify`, and extracted named status constants in `cmd/sekictl/commands_check.go`.
 
@@ -286,17 +286,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **YAML 1.2 configuration support with strict quoting validation (`config`, `adapters/timeaccess`, `cmd/sekid`, `cmd/sekictl`):**
-  - Added `gopkg.in/yaml.v3` and `config.UnmarshalConfig` / `config.MarshalYAML` so `seki.json` / `seki.yaml` / `seki.yml` and `TimeAccess.json` / `bridge.yaml` / `TimeAccess.yml` are all supported transparently (including `#` comments).
+  - Added `gopkg.in/yaml.v3` and `config.UnmarshalConfig` / `config.MarshalYAML` so `seki.json` / `seki.yaml` / `seki.yml` and `timeaccess.json` / `bridge.yaml` / `timeaccess.yml` are all supported transparently (including `#` comments).
   - Enforced AST-level quoting checks on YAML load rejecting unquoted scalars for notorious fields (`program_number`, `nightly_backup_time`, `sync_times`, `ip`, `host_ip`, `client_name`, `stream_name`, `streams`, `encoding`, `wire_encoding`, `line_separator`, `shutdown_operating_mode`, `blacklist`), duplicate YAML keys, and unknown fields.
   - Added `--format json|yaml` and `--out` auto-detection to `sekictl init-config` and `sekictl import-ini`, automatically double-quoting all notorious string fields in emitted YAML.
 
 ## [0.5.5] - 2026-12-19
 
 ### Fixed
-- **Minor polish & resource cleanup (`adapters/timeaccess`, `cmd/sekictl`, `TermProto`, `sim`):**
-  - Combined `bookings_*.dat` audit line + CRLF into a single `WriteString` call with named `bookingAuditDateLayout`, and made `safePrefix` zero-allocation via `utf8.DecodeRuneInString`.
+- **Minor polish & resource cleanup (`adapters/timeaccess`, `cmd/sekictl`, `termproto`, `sim`):**
+  - Combined `bookings_*.dat` audit line + CRLF into a single `WriteString` call with named `auditFileDateLayout`, and made `safePrefix` zero-allocation via `utf8.DecodeRuneInString`.
   - Closed IPC client transports (`defer cl.Close()`) and reused a single client instance across all mutating/streaming `sekictl` subcommands (`ping`, `db sync`, `monitor`, `record`, `audit`), and reused `defaultConfigFile` in `validate-config`.
-  - Clarified `TermProto.Engine.SyncDST` doc comment on `T8` / `IsDSTExtended` and logged UDP ACK write errors in `sim.Terminal`.
+  - Clarified `termproto.Engine.SyncDST` doc comment on `T8` / `IsDSTExtended` and logged UDP ACK write errors in `sim.Terminal`.
 
 ## [0.5.4] - 2026-12-19
 
@@ -304,17 +304,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Resilience, zero-reflection recording, symlink safety & lifecycle cleanup (`logging`, `recorder`, `audit`, `seki`, `config`, `control`, `apppush`, `adapters/timeaccess`, `cmd/sekid`, `cmd/sekictl`):**
   - Added a 5s reconnect cooldown (`syslogReconnectCooldown`) and shared connection state in `logging.SyslogHandler` so an unreachable TCP syslog sink cannot stall logging callers, plus named defaults.
   - Replaced per-packet `json.Marshal`/`hex.EncodeToString` in `recorder.Recorder.Record` with pooled (`recordLinePool`) direct byte formatting, and rejected symlinks in both `recorder` and `audit` file listing and single-file reads.
-  - Added `Config.RecordingDir()`, `Config.AuditDir()`, `Config.OrdersPath()`, and `TimeAccess.DefaultBufferFileName` to deduplicate daemon/CLI path resolution, replaced repeated cleanup in `seki.New` with a `defer` rollback guard, and added a defensive `len(line) == 0` guard in `BufferedStore.readNextBufferedLine`.
-  - Added `control.Client.Close()`, direct single-terminal lookup in `control.Server.handleGetTerminal`, a 10s default SQL ping timeout in `sekid`'s `TimeAccessDBProvider.DBHealth`, and drop accounting in `apppush.Client.HandleBooking`.
+  - Added `Config.RecordingDir()`, `Config.AuditDir()`, `Config.OrdersPath()`, and `timeaccess.DefaultBufferFileName` to deduplicate daemon/CLI path resolution, replaced repeated cleanup in `seki.New` with a `defer` rollback guard, and added a defensive `len(line) == 0` guard in `BufferedStore.readNextBufferedLine`.
+  - Added `control.Client.Close()`, direct single-terminal lookup in `control.Server.handleGetTerminal`, a 10s default SQL ping timeout in `sekid`'s `timeaccessDBProvider.DBHealth`, and drop accounting in `apppush.Client.HandleBooking`.
 
 ## [0.5.3] - 2026-12-19
 
 ### Fixed
-- **Security, panic recovery, allocation & scalability hardening (`influx`, `recorder`, `audit`, `control`, `adapters/timeaccess`, `TermProto`, `helperxml`, `cmd/sekictl`):**
+- **Security, panic recovery, allocation & scalability hardening (`influx`, `recorder`, `audit`, `control`, `adapters/timeaccess`, `termproto`, `helperxml`, `cmd/sekictl`):**
   - Escaped backslashes (`\` → `\\`) in InfluxDB v2 Line Protocol tag values and measurement prefixes, precomputed static tags/prefix in `NewSender`, pooled payload buffers (`sync.Pool`), and replaced `fmt.Fprintf` with `strconv.AppendInt`/`AppendUint`.
-  - Made `recorder.Recorder.Status()` and `audit.Trail.Status()` O(1) via incremental size/file-count tracking, logged file `Close()` errors on disable/rotate/write failures, deduplicated audit stream toggle logic, and added read-only directory inspection helpers (`ListFilesInDir`, `ReadEntriesFromDir`, `ReadConfigEntriesFromDir`, `ReadTerminalEntriesFromDir`, and `TimeAccess.ReadBufferStats`).
+  - Made `recorder.Recorder.Status()` and `audit.Trail.Status()` O(1) via incremental size/file-count tracking, logged file `Close()` errors on disable/rotate/write failures, deduplicated audit stream toggle logic, and added read-only directory inspection helpers (`ListFilesInDir`, `ReadEntriesFromDir`, `ReadConfigEntriesFromDir`, `ReadTerminalEntriesFromDir`, and `timeaccess.ReadBufferStats`).
   - Added structured `slog` panic-recovery middleware on `control.Server`, exported `control.TerminalInfoFromConfig`/`MatchTerminal` to deduplicate offline mapping, cached `seki.json` via `sync.Once` in `offlineReader`, added a 10s default SQL ping timeout in offline `db health`, and wired `root.Version` so `sekictl --version` works.
-  - Bounded `TermProto.Engine.Stop` per-terminal operating-mode shutdown fan-out (`maxShutdownConcurrency = 32`) and pooled `helperxml.Server.writeResponse` byte buffers.
+  - Bounded `termproto.Engine.Stop` per-terminal operating-mode shutdown fan-out (`maxShutdownConcurrency = 32`) and pooled `helperxml.Server.writeResponse` byte buffers.
 
 ## [0.5.2] - 2026-12-19
 
@@ -331,19 +331,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.1] - 2026-12-19
 
 ### Fixed
-- **Recorder & audit hot-path performance, safety & error handling (`recorder`, `audit`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+- **Recorder & audit hot-path performance, safety & error handling (`recorder`, `audit`, `termproto`, `seki`, `control`, `cmd/sekictl`):**
   - Moved retention scans in `recorder.Recorder` and `audit.Trail` from every packet/write to rotation boundaries and `SetMaxBytes` (eliminating O(N) directory scans on the hot path).
   - Protected actively open daily audit files from unlinking during `audit.Trail.SetMaxBytes`, checked `bufio.Scanner.Err()` in recording and audit readers, and extracted generic `readAuditEntries[T]` to deduplicate config/terminal audit reads.
-  - Wrapped `TermProto.Engine` `RawIOHook` and `ConfigAuditHook` calls in `recover()` helpers (`invokeRawIOHook`/`invokeConfigAuditHook`) and deduplicated 4-byte TermProto header parsing.
+  - Wrapped `termproto.Engine` `RawIOHook` and `ConfigAuditHook` calls in `recover()` helpers (`invokeRawIOHook`/`invokeConfigAuditHook`) and deduplicated 4-byte TermProto header parsing.
   - Validated `?limit=` query parameters on IPC entry endpoints, added `int64` overflow protection in `parseByteSize`, and propagated `rec.Close()`/`auditTrail.Close()` errors in `Daemon.Stop`.
 
 ## [0.5.0] - 2026-12-19
 
 ### Added
-- **Rotating raw UDP I/O recorder (`recorder/`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+- **Rotating raw UDP I/O recorder (`recorder/`, `termproto`, `seki`, `control`, `cmd/sekictl`):**
   - Added `recorder.Recorder` capturing byte-for-byte inbound (`rx`) and outbound (`tx`) TermProto UDP datagrams in size-rotated NDJSON segment files (`rawio-YYYYMMDD-HHMMSSZ-NNNN.ndjson`) for post-mortem debugging and offline protocol replay, with automatic oldest-segment retirement when exceeding configurable `max_bytes`.
   - Added runtime IPC control (`/v1/recording/{status,config,files,entries}`) and `sekictl record status|enable|disable|set-max-size|list|show` with `tblx` tables and CSV/JSON/XLSX export.
-- **Persistent authorization/config & terminal-event audit trails (`audit/`, `TermProto`, `seki`, `control`, `cmd/sekictl`):**
+- **Persistent authorization/config & terminal-event audit trails (`audit/`, `termproto`, `seki`, `control`, `cmd/sekictl`):**
   - Added `audit.Trail` maintaining two separate daily UTC NDJSON audit streams: `config-YYYY-MM-DD.ndjson` (badge authorizations `Y0`, revocations `Y1`, access rules `>3p`, clock/DST/mode/commit commands with terminal, badge, change type, ACK status, and UTC timestamp) and `terminal-YYYY-MM-DD.ndjson` (swipes, timelogs, and status events originating from terminals).
   - Added runtime IPC toggles & retention (`/v1/audit/{status,config,files,config-entries,terminal-entries}`) and `sekictl audit status|enable|disable|set-max-size|list|show|changes|bookings` with filtering and `tblx` exports.
 
@@ -359,16 +359,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.1] - 2026-12-19
 
 ### Added
-- **Direct native TimeAccess ↔ Terminal path (`TermProto`, `seki`, `adapters/timeaccess`):** Added controller-parallel `SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`, `Addresses`, and `WithAppPush(bool)` on `TermProto.Engine` / `seki.Daemon`, plus `DirectProvisioner` and native struct builders (`BuildMasterRecordBatches`, `BuildAccessRuleBatches`) so `sekid` drives terminals directly in memory with zero LegacyBridge staging-file, UTF-16LE, `orders.json`, or TCP `:3001`/`:3005` serdes (while retaining full legacy LegacyBridge protocol support in the library).
+- **Direct native TimeAccess ↔ Terminal path (`termproto`, `seki`, `adapters/timeaccess`):** Added controller-parallel `SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`, `Addresses`, and `WithAppPush(bool)` on `termproto.Engine` / `seki.Daemon`, plus `DirectProvisioner` and native struct builders (`BuildMasterRecordBatches`, `BuildAccessRuleBatches`) so `sekid` drives terminals directly in memory with zero LegacyBridge staging-file, UTF-16LE, `orders.json`, or TCP `:3001`/`:3005` serdes (while retaining full legacy LegacyBridge protocol support in the library).
 
 ### Changed
-- **Binary consolidation & cleanup (`Makefile`, `README.md`, `adapters/timeaccess`):** Removed the superseded `adapters/timeaccess/cmd/TimeAccess-seki` binary and `deploy/systemd/TimeAccess-seki.service` (keeping `sekid` + `sekictl` as the sole binary pair), deduplicated `fsutil.AtomicWriteFile` and `record.go` builders (`BuildSendRec` / `BuildZutrittFiles`), updated `MSSQLStore.refreshBadgeCache` to incrementally refresh/warm instead of clearing on every sync, and updated `README.md`.
+- **Binary consolidation & cleanup (`Makefile`, `README.md`, `adapters/timeaccess`):** Removed the superseded `adapters/timeaccess/cmd/timeaccess-seki` binary and `deploy/systemd/timeaccess-seki.service` (keeping `sekid` + `sekictl` as the sole binary pair), deduplicated `fsutil.AtomicWriteFile` and `record.go` builders (`BuildSendRec` / `BuildZutrittFiles`), updated `MSSQLStore.refreshBadgeCache` to incrementally refresh/warm instead of clearing on every sync, and updated `README.md`.
 
 ### Fixed
-- **Concurrency, logging, DST & safety hardening (`adapters/timeaccess`, `logging`, `TermProto`, `cmd/sekid`, `control`):**
+- **Concurrency, logging, DST & safety hardening (`adapters/timeaccess`, `logging`, `termproto`, `cmd/sekid`, `control`):**
   - Split `BufferedStore` `fileMu` from `replayMu` so slow SQL replays never block live booking appends, re-stated before spool compaction, kept `appendFile` open across appends, and made `StartReplay`/`StopReplay` idempotent.
   - Sanitized CR/LF in RFC 5424 syslog output, added recursive `slog.KindGroup` formatting, shared `appendFormattedAttrs` across `syslog` and Windows Event Log, and logged a warning when OS logging falls back.
-  - Ensured `TermProto.Engine.SyncDST` sends `T8` before evaluating `IsDSTExtended(addr)`, propagated `--read-only-terminals` into `sekid`'s embedded `InMemoryTransport`, set `slog.SetDefault` for `systemd` watchdog logs, and added nil-daemon and pre-header JSON marshal guards in `control.Server`.
+  - Ensured `termproto.Engine.SyncDST` sends `T8` before evaluating `IsDSTExtended(addr)`, propagated `--read-only-terminals` into `sekid`'s embedded `InMemoryTransport`, set `slog.SetDefault` for `systemd` watchdog logs, and added nil-daemon and pre-header JSON marshal guards in `control.Server`.
 
 ## [0.4.0] - 2026-12-18
 
@@ -392,7 +392,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **TCP `:3001` connection reuse & badge-queue deduplication (`adapters/timeaccess`):** Reused a mutex-guarded TCP `:3001` Helper connection (plus cached client/stream discovery) across `NetworkTransport.ExecuteOrder` calls with automatic single redial on peer idle close, and deduplicated repeated `(CompanyID, EmployeeNo)` entries in `Bridge.checkBadgeQueue`.
-- **TermProto & protocol cleanup (`TermProto`, `apppush`, `helperxml`, `adapters/timeaccess`):** Extracted `terminalActor.sendReply`, eliminated `[]rune` allocation in read-only prefix logging, named protocol constants (`svProgramOffset`, `recordTypeIdx`, `handshakeMarker`, `disconnectMarker`, `statusKeepaliveMarker`), and rate-limited max-connection rejection warnings in `helperxml.Server` and `NetworkTransport`.
+- **TermProto & protocol cleanup (`termproto`, `apppush`, `helperxml`, `adapters/timeaccess`):** Extracted `terminalActor.sendReply`, eliminated `[]rune` allocation in read-only prefix logging, named protocol constants (`svProgramOffset`, `recordTypeIdx`, `handshakeMarker`, `disconnectMarker`, `statusKeepaliveMarker`), and rate-limited max-connection rejection warnings in `helperxml.Server` and `NetworkTransport`.
 
 ### Fixed
 - **Error handling & duplicate event fix (`adapters/timeaccess`, `orders`):** Removed a duplicate `WriteEvent` call at the end of `Bridge.SyncNow`, propagated `RowsAffected()` and numeric `ParseFloat` errors in `MSSQLStore`, logged non-EOF read and `<ACK>`/`<NAK>` write errors in `NetworkTransport.handleBookingConn`, and logged invalid `backup_time` in `orders.Manager.backupLoop`.
@@ -400,18 +400,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.3] - 2026-12-18
 
 ### Added
-- **UDP dropped-packet metric & env DSN override (`TermProto`, `observability`, `adapters/timeaccess`):** Exported `Engine.DroppedPackets()` (`seki_udp_dropped_packets_total` in `/metrics`), added `TIMEACCESS_SQL_DSN` environment variable override in `TimeAccess.LoadConfig`, and added a 5-minute TTL badge-lookup cache (`maxBadgeCacheEntries = 10000`, invalidated on `LoadActiveEmployees`) in `MSSQLStore`.
+- **UDP dropped-packet metric & env DSN override (`termproto`, `observability`, `adapters/timeaccess`):** Exported `Engine.DroppedPackets()` (`seki_udp_dropped_packets_total` in `/metrics`), added `TIMEACCESS_SQL_DSN` environment variable override in `timeaccess.LoadConfig`, and added a 5-minute TTL badge-lookup cache (`maxBadgeCacheEntries = 10000`, invalidated on `LoadActiveEmployees`) in `MSSQLStore`.
 
 ### Changed
 - **UTF-16 consolidation & allocation trims (`charset`, `orders`, `apppush`, `helperxml`, `adapters/timeaccess`):**
   - Consolidated `DecodeUTF16LE`, `EncodeUTF16LEWithBOM`, and bounded `ReadUTF16BELine` (with scratch-buffer reuse and stack `[128]uint16` decode fast-path) into `charset`, removing duplicate implementations from `orders/splitter.go`, `apppush/client.go`, `adapters/timeaccess/record.go`, and `adapters/timeaccess/transport_network.go`.
-  - Kept the daily `bookings_YYYYMMDD.dat` audit file handle open on `TimeAccess.Bridge` (auto-rotating daily and closing in `Stop`), replaced `leftPadZero`/`fmt.Fprintf` with direct `writeZeroPadded` writes into `strings.Builder`, returned `string` directly from `helperxml.readHelperLine`, and coalesced simultaneous `FLAGS` `5555` + `5556` triggers into one sync.
-  - Replaced magic numbers with named constants (`actorInQueueCap`/`actorSendQueueCap`/`actorAutoReplyCap`, `AllTerminals`, `logPrefixRunes`, `TermProtoFileHeader`, `badgePadWidth`, `groupPadWidth`).
+  - Kept the daily `bookings_YYYYMMDD.dat` audit file handle open on `timeaccess.Bridge` (auto-rotating daily and closing in `Stop`), replaced `leftPadZero`/`fmt.Fprintf` with direct `writeZeroPadded` writes into `strings.Builder`, returned `string` directly from `helperxml.readHelperLine`, and coalesced simultaneous `FLAGS` `5555` + `5556` triggers into one sync.
+  - Replaced magic numbers with named constants (`actorInQueueCap`/`actorSendQueueCap`/`actorAutoReplyCap`, `AllTerminals`, `logPrefixRunes`, `termprotoFileHeader`, `badgePadWidth`, `groupPadWidth`).
 
 ### Fixed
 - **Security, error visibility & cancellation (`helperxml`, `orders`, `adapters/timeaccess`):**
   - Explicitly disabled XML internal entity expansion (`dec.Entity = map[string]string{}`) in `helperxml` and `NetworkTransport.sendHelperCmd`.
-  - Wrote `TimeAccess-seki init-config` atomically with `0600` permissions, added a warning on group/world-readable config files, bounded `sync-now` shutdown with `seki.DefaultShutdownTimeout`, added `safeFloatToInt` bounds checks for SQL `PENR`/`AWPENR`, logged previously ignored audit/`WriteEvent`/`Fehler.dat` errors at `Warn`, and added explicit `ctx.Err()` checks inside `orders.dispatchBatches`.
+  - Wrote `timeaccess-seki init-config` atomically with `0600` permissions, added a warning on group/world-readable config files, bounded `sync-now` shutdown with `seki.DefaultShutdownTimeout`, added `safeFloatToInt` bounds checks for SQL `PENR`/`AWPENR`, logged previously ignored audit/`WriteEvent`/`Fehler.dat` errors at `Warn`, and added explicit `ctx.Err()` checks inside `orders.dispatchBatches`.
 
 ## [0.3.2] - 2026-12-18
 
@@ -423,26 +423,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.1] - 2026-12-18
 
 ### Added
-- **Multi-module build & test coverage (`Makefile`, `adapters/timeaccess`):** Extended `make vet`, `make test`, `make build-linux`, and `make build-windows` to cover both `seki` and `adapters/timeaccess` (`TimeAccess-seki`), added `adapters/timeaccess/cmd/TimeAccess-seki/cli_test.go`, and added `deploy/systemd/TimeAccess-seki.service`.
+- **Multi-module build & test coverage (`Makefile`, `adapters/timeaccess`):** Extended `make vet`, `make test`, `make build-linux`, and `make build-windows` to cover both `seki` and `adapters/timeaccess` (`timeaccess-seki`), added `adapters/timeaccess/cmd/timeaccess-seki/cli_test.go`, and added `deploy/systemd/timeaccess-seki.service`.
 
 ### Changed
-- **Adapter transport split & workspace hygiene (`adapters/timeaccess`, `.gitignore`):** Split `adapters/timeaccess/transport.go` into `transport.go`, `transport_inmem.go` (forwarding `Subcommand`), and `transport_network.go`, synced `TimeAccess-seki` default version with `seki`, and untracked/gitignored local `go.work` and `go.work.sum`.
+- **Adapter transport split & workspace hygiene (`adapters/timeaccess`, `.gitignore`):** Split `adapters/timeaccess/transport.go` into `transport.go`, `transport_inmem.go` (forwarding `Subcommand`), and `transport_network.go`, synced `timeaccess-seki` default version with `seki`, and untracked/gitignored local `go.work` and `go.work.sum`.
 
 ## [0.3.0] - 2026-12-18
 
 ### Added
 - **Wire protocol specification (`PROTOCOL.md`):** Documented TermProto 2-byte addressing, all `UDP :30464` binary `DataBlock` layouts and ASCII commands, `TCP :3001` UTF-16BE Helper XML requests/responses, `TCP :3005` UTF-16BE handshake/booking/ACK framing, and staging/audit file encodings; expanded package and function doc comments across the library.
-- **Full Daylight Saving Time & operating-mode support (`TermProto/dst.go`, `orders`, `config`):**
-  - Implemented `TermProto.NextDSTTransition` and `TermProto.FormatDSTRecord` supporting both 14-char legacy (`[660]` `AccessCtrl-9290`) and 23-char extended (`[666]`/`[751]` `AccessCtrl-AC3`/`HR1`) `>3E01` DST records, executed as the 3-step `T8` → `>3E01...` → `>9` sequence.
+- **Full Daylight Saving Time & operating-mode support (`termproto/dst.go`, `orders`, `config`):**
+  - Implemented `termproto.NextDSTTransition` and `termproto.FormatDSTRecord` supporting both 14-char legacy (`[660]` `AccessCtrl-9290`) and 23-char extended (`[666]`/`[751]` `AccessCtrl-AC3`/`HR1`) `>3E01` DST records, executed as the 3-step `T8` → `>3E01...` → `>9` sequence.
   - Added `Config.Timezone` (default `"Europe/Berlin"`), `TerminalConfig.ProgramNumber` / `DSTExtended`, `OperatingModeWrite` (`Online`/`T0`, `Offline`/`T1`, `Autonomous`/`T2`), and `OrderRequest.Data` for in-memory staging payloads.
 - **TimeAccess adapter module (`adapters/timeaccess`, `go.work`):** Added composable TimeAccess `TimeAccess` bridge supporting both embedded in-memory (`InMemoryTransport`) and standalone TCP/file (`NetworkTransport`) modes.
 
 ### Fixed
-- **TermProto wire & staging protocol parity (`apppush`, `TermProto`, `orders`, `config`):**
+- **TermProto wire & staging protocol parity (`apppush`, `termproto`, `orders`, `config`):**
   - Fixed inbound `DataEight` blacklist filtering in `apppush.IsBlacklisted` to inspect index `3` (`record.substring(3, 4)`), properly filtering real hardware status frames (`@@0SV1...`, `@@0>9`, `@@0U8`) while forwarding bookings (`AN0A01...`, `CC0B11...`).
   - Added `<-c <Client> -s <Stream>>` TCP `:3005` connect handshake (awaiting `<ACK>`) and corrected graceful disconnect frame to `<-e>`.
   - Fixed graceful shutdown operating-mode command from `" >0"` to `" T1"` (`Offline`) and sent it across all configured RS-485 sub-terminals as well as master controllers.
-  - Added automatic `U8` → `U1YYMMDDHHMMSS` terminal clock-request handling inside `TermProto.terminalActor` (without forwarding `U8` as a booking) and dynamic `observedProgram` capture from `SV` status replies.
+  - Added automatic `U8` → `U1YYMMDDHHMMSS` terminal clock-request handling inside `termproto.terminalActor` (without forwarding `U8` as a booking) and dynamic `observedProgram` capture from `SV` status replies.
   - Appended `<subAddr> Y9` master-record commits to RS-485 sub-terminals during stream-wide `MasterRecordDownload`, and continued sending remaining batch records (including trailing `>9` commits) after a mid-batch `0x0004` NACK while still marking the order `FinishedError`.
   - Updated `config.ImportStreamINI` to preserve `ProgramNumber`, `SubterminalsRange`, and `DIN66003` while skipping `BaseTerminal` sub-terminal duplicate sections.
 
@@ -467,12 +467,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Native `systemd` service support (`internal/sdnotify`, `cmd/seki`, `deploy/systemd/seki.service`):** Added pure-Go `sd_notify(3)` readiness (`READY=1`, `STATUS=...`), watchdog (`WATCHDOG=1` at `WATCHDOG_USEC/2`), and `STOPPING=1` notifications over `NOTIFY_SOCKET`, wired into `seki run`, along with a hardened `Type=notify` `seki.service` unit file and installation docs in `README.md`.
-- **LegacyBridge UTF-16BE TCP framing (`charset`, `helperxml`, `apppush`, `config`):** Added UTF-16BE wire encoding support (`AppPushConfig.WireEncoding`, `charset.AppendUTF16BE`/`EncodeUTF16BE`/`DecodeUTF16BE`), 16-byte `LegacyBridgeACK` handling, graceful `<-e` session-end frame on close, automatic UTF-16BE detection on TCP `:3001`, and strict 23-character `ORDER_YYYYMMDDHHMMSSmmm` order IDs.
+- **LegacyBridge UTF-16BE TCP framing (`charset`, `helperxml`, `apppush`, `config`):** Added UTF-16BE wire encoding support (`AppPushConfig.WireEncoding`, `charset.AppendUTF16BE`/`EncodeUTF16BE`/`DecodeUTF16BE`), 16-byte `bridgeACK` handling, graceful `<-e` session-end frame on close, automatic UTF-16BE detection on TCP `:3001`, and strict 23-character `ORDER_YYYYMMDDHHMMSSmmm` order IDs.
 - **Complete package test coverage (`sim/terminal_test.go`, `orders/manager_test.go`, `helperxml/server_test.go`):** Added dedicated unit tests for `sim` and separated manager/server test suites so all 13 packages have unit tests.
 
 ### Changed
 - **Module layout standardization:** Standardized root Go module layout, imports, and documentation.
-- **File structure & separation of concerns:** Split `orders/manager.go` into `manager.go` + `executor.go`, split `apppush/client.go` into `client.go` + `spool.go`, renamed `TermProto/terminal_fsm.go` → `TermProto/actor.go`, and exported `seki.DefaultShutdownTimeout`.
+- **File structure & separation of concerns:** Split `orders/manager.go` into `manager.go` + `executor.go`, split `apppush/client.go` into `client.go` + `spool.go`, renamed `termproto/terminal_fsm.go` → `termproto/actor.go`, and exported `seki.DefaultShutdownTimeout`.
 
 ## [0.1.1] - 2026-12-18
 
@@ -491,7 +491,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Embedded composition tests (`seki_test.go`):** Added `TestDaemonEndToEndFlow` and `TestDaemonEmbeddedComposition`.
 
 ### Changed
-- **Library + thin CLI split:** Promoted reusable packages (`TermProto`, `orders`, `helperxml`, `apppush`, `observability`, `config`, `charset`, `pcapverify`, `sim`) out of `internal/` (keeping `internal/fsutil` private) and refactored `cmd/seki` into a thin Cobra CLI consuming `package seki`. Updated `README.md` with library embedding instructions.
+- **Library + thin CLI split:** Promoted reusable packages (`termproto`, `orders`, `helperxml`, `apppush`, `observability`, `config`, `charset`, `pcapverify`, `sim`) out of `internal/` (keeping `internal/fsutil` private) and refactored `cmd/seki` into a thin Cobra CLI consuming `package seki`. Updated `README.md` with library embedding instructions.
 
 ### Fixed
 - **Immediate TCP `:3001` idle-connection drain on shutdown (`helperxml`):** Added `context.AfterFunc` read-deadline cancellation in `Server.handleConn` so idle clients do not stall `Daemon.Stop()` for up to 30 seconds.
@@ -502,17 +502,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Allocation reduction (`internal/orders`, `internal/helperxml`):** Replaced 4-allocation `WriteAuditFiles` UTF-16 BE conversion with single-allocation `encodeLinesUTF16BEWithBOM`, and eliminated extra string concatenation in `helperxml.Server.writeResponse`.
 
 ### Fixed
-- **Non-blocking shutdown & spool rotation (`internal/TermProto`, `internal/apppush`, `internal/helperxml`, `internal/orders`):**
+- **Non-blocking shutdown & spool rotation (`internal/termproto`, `internal/apppush`, `internal/helperxml`, `internal/orders`):**
   - Added `doneCh` + `ErrEngineStopped` in `terminalActor.SendRecord` so concurrent callers cannot block after `Engine.Stop()`.
   - Fixed external spool file rotation in `apppush.drainSpool` to reset and persist `offset = 0` on both `!os.SameFile` rotation and truncation (`saveOffset` now accepts `off >= 0`).
   - Made `Stop()` idempotent via `atomic.Bool` across `apppush.Client`, `helperxml.Server`, and `orders.Manager`.
-- **Simulator panic resilience & UTF-8 safety (`internal/sim`, `internal/TermProto`):** Scoped panic recovery per datagram in `sim.Terminal`, switched history caps to in-place `copy` shifting to avoid retaining evicted strings, and made `readOnly` log prefix truncation UTF-8 rune-safe.
+- **Simulator panic resilience & UTF-8 safety (`internal/sim`, `internal/termproto`):** Scoped panic recovery per datagram in `sim.Terminal`, switched history caps to in-place `copy` shifting to avoid retaining evicted strings, and made `readOnly` log prefix truncation UTF-8 rune-safe.
 
 ## [0.0.7] - 2026-12-18
 
 ### Changed
-- **Zero-alloc UDP TX & persistent spool tailer (`internal/TermProto`, `internal/apppush`):**
-  - Added `TermProto.EncodeTo(dst, pkt)` and dedicated non-aliasing `txBuf`/`cmdBuf` arrays on `terminalActor` for zero-allocation UDP transmissions.
+- **Zero-alloc UDP TX & persistent spool tailer (`internal/termproto`, `internal/apppush`):**
+  - Added `termproto.EncodeTo(dst, pkt)` and dedicated non-aliasing `txBuf`/`cmdBuf` arrays on `terminalActor` for zero-allocation UDP transmissions.
   - Kept a persistent `*os.File` + `*bufio.Reader` (`spoolTailer`) open in `apppush.spoolPushLoop` with external rotation/truncation detection and partial-line rewind, and reused `pushBuf` in `sendOne`.
 - **Security & tests (`internal/helperxml`, `internal/fsutil`, `internal/config`):** Added a non-loopback bind warning on `helperxml.Server`, unit tests for `fsutil.AtomicWriteFile`, and expanded config validation tests.
 
@@ -521,7 +521,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `net.SplitHostPort` validation for `udp_listen`, `helper_listen`, `metrics_addr`, and `app_push.target_addr`, plus `DeviceRangeStart <= DeviceRangeEnd <= MaxTermProtoID` and overlapping sub-terminal range checks; exported `config.BackupTimeLayout`.
   - Made `ImportStreamINI` deterministic (sorted sections and terminals by `(GID, DID, Name)`), broadened secret stripping (`password`, `passwd`, `pwd`, `secret`, `token`), and validated imported configs.
   - Sorted per-controller `[]termBatch` slices by TermProto address before dispatch and isolated per-tick panic recovery in `backupLoop`.
-- **Bounds & context safety (`internal/TermProto`, `cmd/seki`):** Enforced `MaxPacketLen` on `BlockDataAck` encoding, named `ConfigRequestVerLen` and `DataAckHdr`, and made `sim-terminal` startup delay context-aware.
+- **Bounds & context safety (`internal/termproto`, `cmd/seki`):** Enforced `MaxPacketLen` on `BlockDataAck` encoding, named `ConfigRequestVerLen` and `DataAckHdr`, and made `sim-terminal` startup delay context-aware.
 
 ## [0.0.6] - 2026-12-18
 
@@ -532,18 +532,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ignored `captures/` in `.gitignore` to prevent committing raw production badge/employee captures.
 
 ### Fixed
-- **Live TermProto hardware protocol alignment (`internal/TermProto`, `internal/orders`, `internal/helperxml`, `internal/sim`):**
+- **Live TermProto hardware protocol alignment (`internal/termproto`, `internal/orders`, `internal/helperxml`, `internal/sim`):**
   - Updated `DataAck` (`0x0013`) status handling to accept real hardware ACK `0x0003` (`AckStatusOK`) and reject `0x0004` (`AckStatusNACK`), verified against a 7,470-packet live production capture (`100%` byte-for-byte round-trip).
   - Added auto-detection for UTF-16 LE (`PARA.rec`, `ZUTRITT.*`), UTF-16 BE, UTF-8 BOM, and ISO-8859-1 (`SEND.REC`) staging files, recorded `000-00` reset headers, and emitted UTF-16 BE with BOM audit split files per standard UTF-16 BE audit layout.
   - Added RS-485 sub-terminal (`DeviceRangeStart..DeviceRangeEnd`) address routing (`@A`–`@H`, `AA`–`AP`) onto master controller actors (`Engine.Addresses`, `Engine.ControllerKey`).
   - Implemented fileless/broadcast orders (`DateTimeWrite` → `U1YYMMDDHHMMSS`, `DaylightSavingTime` → `T8`, `TransparentDataDownload` `000-00` + `>9` broadcast, `ShutdownStream`) and graceful `FinishedOK` skipping for unconfigured `ParameterDownload` targets (`GID 4/5/6`).
   - Matched real `Helper` XML request/response schema (`<?xml version="1.0" encoding="iso-8859-1"?>`, nested `<Order Command="..." .../>`, `<Client ClientName="..."/>`, `<Stream StreamName="..."/>`, `<Order SectionName="..." Status="..."/>`, `Section` attribute on `ReadOrderStatus`) and fixed multi-line framing when nested `<Order .../>` elements are present.
-- **Panic resilience & bounds safety (`internal/TermProto`, `internal/orders`, `internal/apppush`, `internal/pcapverify`):**
+- **Panic resilience & bounds safety (`internal/termproto`, `internal/orders`, `internal/apppush`, `internal/pcapverify`):**
   - Added panic recovery to parallel offline shutdown and per-controller order workers, converted loop-level recoveries to per-event/per-iteration recoveries so actors/workers never exit into a zombie state, and replaced `uint32`→`int` capture length casts with overflow-safe `uint64` bounds checks.
 
 ### Security
 - **Kernel-enforced staging containment (`internal/orders`):** Replaced `filepath.EvalSymlinks` validation with Go `os.OpenRoot(cfg.StagingDir)` to eliminate symlink traversal and TOCTOU races.
-- **PII log redaction (`internal/TermProto`):** Redacted full master records in `readOnly` mode logs to 4-byte command prefix + length.
+- **PII log redaction (`internal/termproto`):** Redacted full master records in `readOnly` mode logs to 4-byte command prefix + length.
 
 ## [0.0.5] - 2026-12-18
 
@@ -561,7 +561,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Partial-startup cleanup (`cmd/seki`):** Registered `defer` unwind hooks after starting each daemon component so partial startup errors cleanly close already-started services, logged `Stop()` errors at `Warn` level, and removed global `slog.SetDefault` mutation from `PersistentPreRunE`.
-- **Zero-alloc spooling & cleanup:** Reused `spoolBuf []byte` with `time.AppendFormat` in `apppush.appendSpool`, switched `observability.handleMetrics` to `io.WriteString`, deduplicated NUL-terminator payload trimming (`copyTrimNUL`) in `internal/TermProto/datablock.go`, logged queue-full rollback errors in `internal/orders/manager.go`, and added panic recovery + structured `slog` attributes to `internal/sim/terminal.go`.
+- **Zero-alloc spooling & cleanup:** Reused `spoolBuf []byte` with `time.AppendFormat` in `apppush.appendSpool`, switched `observability.handleMetrics` to `io.WriteString`, deduplicated NUL-terminator payload trimming (`copyTrimNUL`) in `internal/termproto/datablock.go`, logged queue-full rollback errors in `internal/orders/manager.go`, and added panic recovery + structured `slog` attributes to `internal/sim/terminal.go`.
 
 ### Security
 - **Strict single-line frame cap (`internal/helperxml`):** Wrapped TCP connections in a per-frame `io.LimitedReader` (`64 KiB + 1`) so an attacker sending a single giant line without `\n` cannot bypass `maxFrameBytes`.
@@ -571,17 +571,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Performance & scalability:** Fanned out multi-terminal order pushes concurrently across terminal actors, kept `apppush` spool `*os.File` open persistently, pruned `orders.json` beyond 500 retained orders, converted hot-path `terminalActor` counters to `atomic.Uint64`, and used `strings.Builder` in `WriteAuditFiles`.
-- **Deduplication & cleanup:** Centralized `TermProto.FormatAddress` / `TermProto.ParseAddress`, replaced 4 `*Duration()` wrappers with `config.Duration` JSON type, promoted magic numbers/strings to named constants across `config`, `TermProto`, `orders`, `helperxml`, `apppush`, and `pcapverify`, and removed unused `SendReset`, `ServerIPAddr`, and `marshalAnswer`.
+- **Deduplication & cleanup:** Centralized `termproto.FormatAddress` / `termproto.ParseAddress`, replaced 4 `*Duration()` wrappers with `config.Duration` JSON type, promoted magic numbers/strings to named constants across `config`, `termproto`, `orders`, `helperxml`, `apppush`, and `pcapverify`, and removed unused `SendReset`, `ServerIPAddr`, and `marshalAnswer`.
 
 ### Fixed
-- **Graceful `Offline` shutdown (`internal/TermProto`):** Derived `Engine` lifecycle context via `context.WithoutCancel` and made `Stop()` idempotent so parallel `Offline` (`>0`) commands actually reach all terminals after `SIGINT`/`SIGTERM`.
-- **Caller context propagation (`internal/TermProto`):** Propagated caller `ctx` into `terminalActor` send requests so canceled callers abort retries immediately; reused a single `time.Timer` across retry attempts.
+- **Graceful `Offline` shutdown (`internal/termproto`):** Derived `Engine` lifecycle context via `context.WithoutCancel` and made `Stop()` idempotent so parallel `Offline` (`>0`) commands actually reach all terminals after `SIGINT`/`SIGTERM`.
+- **Caller context propagation (`internal/termproto`):** Propagated caller `ctx` into `terminalActor` send requests so canceled callers abort retries immediately; reused a single `time.Timer` across retry attempts.
 - **Panic safety & error handling:** Replaced per-packet `netip.MustParseAddr` with pre-parsed `netip.Addr`, added `defer recover()` with stack trace logging to all long-lived goroutines, logged `orders.Store.Put` errors, rolled back orphaned `Pending` orders on queue-full, validated durations in `apppush.NewClient`, and checked `strconv.Atoi` errors in `ImportStreamINI`.
 
 ### Security
 - **Staging-directory path containment (`internal/orders`):** `WriteOrderDirect` now resolves symlinks and enforces that `File` stays within `cfg.StagingDir`, preventing arbitrary host file reads over TCP `:3001`.
 - **Bounded TCP `:3001` server (`internal/helperxml`):** Enforced `64 KiB` max frame size and `16` max concurrent connections semaphore to mitigate memory/goroutine DoS.
-- **Strict `GID`/`DID` validation (`internal/helperxml`, `internal/TermProto`):** Rejected non-integer or out-of-range (`0..63`) `GID`/`DID` values with `NACK` instead of wrapping `byte(...)`.
+- **Strict `GID`/`DID` validation (`internal/helperxml`, `internal/termproto`):** Rejected non-integer or out-of-range (`0..63`) `GID`/`DID` values with `NACK` instead of wrapping `byte(...)`.
 
 ## [0.0.2] - 2026-12-18
 
@@ -602,7 +602,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Unified Go daemon (`cmd/seki`):** Single static, zero-dependency (`CGO_ENABLED=0`) Go 1.27.1 binary for managing TermProto-compatible door access and time-attendance terminals with built-in Helper XML and booking stream support.
-- **TermProto UDP wire codec & actor engine (`internal/TermProto`):**
+- **TermProto UDP wire codec & actor engine (`internal/termproto`):**
   - Exact big-endian `DataBlock` encode/decode for `LivePulse` (`0x0000`), `ConfigRequest` (`0x0001`), `ConfigData` (`0x0002`, 56 B), `Reset` (`0x0003`), `Status`/`DataEight` (`0x0008`), `DataEightAck` (`0x0009`), `DataEleven` (`0x0011`), `DataTwelve` (`0x0012`), and `DataAck` (`0x0013`), plus `65535 -> 1` sequence wrapping.
   - Per-terminal goroutine FSM with retry timers, crash-safe `BookingSink` before `DataEightAck`, `--read-only-terminals` safety lock, and graceful `Offline`-mode shutdown.
 - **In-process ControlPlane & order engine (`internal/orders`):**
@@ -613,7 +613,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Character encoding & configuration (`internal/charset`, `internal/config`):** Bidirectional `ISO-8859-1` and `DIN66003` (DIN 66003) codec, Example Corp `STREAM01` defaults (`init-config`, `validate-config`), and `import-ini` (strips plaintext `*Password*` keys).
 - **Verification & observability (`internal/pcapverify`, `internal/sim`, `internal/observability`):** Pure-Go `.pcap`/`.pcapng` round-trip verifier (`verify-pcap`), UDP TermProto terminal simulator (`sim-terminal`), `/healthz` JSON, and Prometheus `/metrics`.
 - **Linting configuration:** Customized `golangci-lint` v2 configs (`.golangci.yml`, `.golangci-report.yml`, `.custom-gcl.yml`) scoped to module `seki`.
-- **Tests:** Race-checked unit and full end-to-end integration tests (`TCP :3001 XML -> orders.Manager -> UDP TermProto.Engine <-> sim.Terminal -> apppush -> mock TCP :3005 <ACK>`).
+- **Tests:** Race-checked unit and full end-to-end integration tests (`TCP :3001 XML -> orders.Manager -> UDP termproto.Engine <-> sim.Terminal -> apppush -> mock TCP :3005 <ACK>`).
 
 [Unreleased]: https://github.com/otuschhoff/seki/compare/v0.5.25...HEAD
 [0.5.25]: https://github.com/otuschhoff/seki/compare/v0.5.24...v0.5.25

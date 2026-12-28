@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/internal/fsutil"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 // appendSanitizedSpoolRecord appends s to dst while replacing CR, LF, and TAB
@@ -35,7 +35,7 @@ func appendSanitizedSpoolRecord(dst []byte, s string) []byte {
 // appendSpool durably appends "<YYYY-MM-DD HH:MM:SS>\t<record>\n" to spoolFile
 // and fsyncs before returning, ensuring crash-safe at-least-once delivery prior
 // to sending DataEightAck back to the physical terminal.
-func (c *Client) appendSpool(ev TermProto.BookingEvent) error {
+func (c *Client) appendSpool(ev termproto.BookingEvent) error {
 	if c.spoolPath == "" {
 		return nil
 	}

@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/sim"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 func testConfig(tmpDir, pushTarget string) config.Config {
@@ -288,12 +288,12 @@ func TestDaemonEmbeddedComposition(t *testing.T) {
 		Timeout:  config.Duration(2 * time.Second),
 	}
 
-	inProcCh := make(chan TermProto.BookingEvent, 4)
+	inProcCh := make(chan termproto.BookingEvent, 4)
 	d, err := seki.New(
 		cfg,
 		seki.WithLogger(logger),
 		seki.WithHelperServer(false),
-		seki.WithBookingSink(func(_ context.Context, ev TermProto.BookingEvent) error {
+		seki.WithBookingSink(func(_ context.Context, ev termproto.BookingEvent) error {
 			inProcCh <- ev
 			return nil
 		}),
@@ -405,7 +405,7 @@ func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
 		seki.WithLogger(logger),
 		seki.WithHelperServer(false),
 		seki.WithInfluxDB(false),
-		seki.WithBookingSink(func(context.Context, TermProto.BookingEvent) error {
+		seki.WithBookingSink(func(context.Context, termproto.BookingEvent) error {
 			panic("host sink boom")
 		}),
 	)

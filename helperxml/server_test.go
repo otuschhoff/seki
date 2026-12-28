@@ -67,7 +67,7 @@ func TestServerHandlesMultiLineNestedOrderFrame(t *testing.T) {
 
 	conn := dialHelperServer(t, srv)
 
-	// Exact multi-line wire format sent by TimeAccess LegacyBridge (legacy-xml-client):
+	// Exact multi-line wire format sent by Legacy Bridge (legacy XML client):
 	// nested <Order .../> contains "/>" before </HelperCommand>.
 	frame := "<?xml version=\"1.0\"?>\r\n" +
 		"<HelperCommand Command=\"WriteOrderDirect\" Client=\"EXAMPLE\" Stream=\"STREAM01\">\r\n" +

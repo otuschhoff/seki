@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"context"

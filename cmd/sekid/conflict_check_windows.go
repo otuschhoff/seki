@@ -11,15 +11,18 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// detectLocalLegacyBridgeProcesses inspects both the local Windows Service
-// Control Manager and running Windows processes (catching interactive RDP
-// launches of LegacyBridge.exe even before TCP :3005 is bound).
-func detectLocalLegacyBridgeProcesses() []string {
-	found := detectWindowsServices()
-	return append(found, detectWindowsInteractiveProcesses()...)
+// detectLocalConflictingProcesses inspects both the local Windows Service
+// Control Manager and running Windows processes for any name matching
+// configured conflict_processes patterns.
+func detectLocalConflictingProcesses(patterns []string) []string {
+	if len(patterns) == 0 {
+		return nil
+	}
+	found := detectWindowsServices(patterns)
+	return append(found, detectWindowsInteractiveProcesses(patterns)...)
 }
 
-func detectWindowsServices() []string {
+func detectWindowsServices(patterns []string) []string {
 	m, err := mgr.Connect()
 	if err != nil {
 		return nil
@@ -32,7 +35,7 @@ func detectWindowsServices() []string {
 	}
 	var found []string
 	for _, name := range names {
-		if !isLegacyBridgeProcessName(name) {
+		if !matchesConflictProcess(name, patterns) {
 			continue
 		}
 		s, serr := m.OpenService(name)
@@ -48,7 +51,7 @@ func detectWindowsServices() []string {
 	return found
 }
 
-func detectWindowsInteractiveProcesses() []string {
+func detectWindowsInteractiveProcesses(patterns []string) []string {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil
@@ -63,7 +66,7 @@ func detectWindowsInteractiveProcesses() []string {
 	var found []string
 	for {
 		exe := windows.UTF16ToString(pe.ExeFile[:])
-		if isLegacyBridgeProcessName(exe) {
+		if matchesConflictProcess(exe, patterns) {
 			found = append(found, fmt.Sprintf("windows-process:%s (pid %d)", exe, pe.ProcessID))
 		}
 		if err := windows.Process32Next(snap, &pe); err != nil {

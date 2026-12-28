@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"context"
@@ -100,7 +100,7 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 
 	e := &Engine{
 		cfg:          cfg,
-		logger:       logger.With("component", "TermProto"),
+		logger:       logger.With("component", "termproto"),
 		onBook:       onBook,
 		srvIP:        srvIP,
 		byIP:         make(map[netip.Addr]*terminalActor),
@@ -177,7 +177,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.receiveLoop(recvCtx, conn)
 	})
 
-	e.logger.InfoContext(ctx, "TermProto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.cfg.ReadOnly)
+	e.logger.InfoContext(ctx, "termproto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.cfg.ReadOnly)
 	return nil
 }
 
@@ -395,11 +395,11 @@ func (e *Engine) dispatchDatagram(ctx context.Context, addrPort netip.AddrPort, 
 	}
 }
 
-// IsDSTExtended reports whether TermProtoAddr expects the 23-byte extended DST
+// IsDSTExtended reports whether termprotoAddr expects the 23-byte extended DST
 // parameter record ("<addr> >3E01MMDD00HHMM±HHMM") rather than the 14-byte legacy format.
-func (e *Engine) IsDSTExtended(TermProtoAddr string) bool {
+func (e *Engine) IsDSTExtended(termprotoAddr string) bool {
 	e.actorsMu.RLock()
-	actor, ok := e.byAddr[TermProtoAddr]
+	actor, ok := e.byAddr[termprotoAddr]
 	e.actorsMu.RUnlock()
 	if ok {
 		return actor.isDSTExtended()
@@ -407,25 +407,25 @@ func (e *Engine) IsDSTExtended(TermProtoAddr string) bool {
 	return true
 }
 
-// ControllerKey returns the physical controller IP owning TermProtoAddr, allowing
+// ControllerKey returns the physical controller IP owning termprotoAddr, allowing
 // callers to group sub-terminal batches onto a single sequential worker per IP.
-func (e *Engine) ControllerKey(TermProtoAddr string) string {
+func (e *Engine) ControllerKey(termprotoAddr string) string {
 	e.actorsMu.RLock()
-	actor, ok := e.byAddr[TermProtoAddr]
+	actor, ok := e.byAddr[termprotoAddr]
 	e.actorsMu.RUnlock()
 	if ok {
 		return actor.cfg.IP
 	}
-	return TermProtoAddr
+	return termprotoAddr
 }
 
 // SendRecord routes a TermProto record (prefixed with 2-byte TermProto address) to its terminal actor.
-func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record string) (uint16, string, error) {
+func (e *Engine) SendRecord(ctx context.Context, termprotoAddr string, record string) (uint16, string, error) {
 	e.actorsMu.RLock()
-	actor, ok := e.byAddr[TermProtoAddr]
+	actor, ok := e.byAddr[termprotoAddr]
 	e.actorsMu.RUnlock()
 	if !ok {
-		return 0, "", fmt.Errorf("%w: address %q", ErrUnknownTerminal, TermProtoAddr)
+		return 0, "", fmt.Errorf("%w: address %q", ErrUnknownTerminal, termprotoAddr)
 	}
 	status, dialog, err := actor.SendRecord(ctx, record)
 	ackStr := "ok"
@@ -434,19 +434,19 @@ func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record st
 	} else if !IsAckOK(status) {
 		ackStr = fmt.Sprintf("nack:0x%04x", status)
 	}
-	e.invokeConfigAuditHook(ctx, actor.cfg.TerminalID(), actor.cfg.Name, TermProtoAddr, record, ackStr, err)
+	e.invokeConfigAuditHook(ctx, actor.cfg.TerminalID(), actor.cfg.Name, termprotoAddr, record, ackStr, err)
 	return status, dialog, err
 }
 
 // ResetTerminal sends a 4-byte BlockReset (0x0003, Seq=0) to the physical
-// controller owning TermProtoAddr so it initiates a fresh ConfigRequest ->
+// controller owning termprotoAddr so it initiates a fresh ConfigRequest ->
 // ConfigData re-handshake and resets its session sequence counter.
-func (e *Engine) ResetTerminal(ctx context.Context, TermProtoAddr string) error {
+func (e *Engine) ResetTerminal(ctx context.Context, termprotoAddr string) error {
 	e.actorsMu.RLock()
-	actor, ok := e.byAddr[TermProtoAddr]
+	actor, ok := e.byAddr[termprotoAddr]
 	e.actorsMu.RUnlock()
 	if !ok {
-		return fmt.Errorf("%w: address %q", ErrUnknownTerminal, TermProtoAddr)
+		return fmt.Errorf("%w: address %q", ErrUnknownTerminal, termprotoAddr)
 	}
 	return actor.SendReset(ctx)
 }

@@ -8,10 +8,10 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 // EnvControlSocket is the environment variable overriding the default IPC endpoint.
@@ -168,7 +168,7 @@ type OrdersResponse struct {
 
 // BadgesResponse is returned by GET /v1/db/badges.
 type BadgesResponse struct {
-	Badges []TimeAccess.BadgeDirectoryEntry `json:"badges"`
+	Badges []timeaccess.BadgeDirectoryEntry `json:"badges"`
 }
 
 // DoorInfo describes one physical door/reader (or configured RS-485 sub-terminal
@@ -218,21 +218,21 @@ type AccessGroupDoorRule struct {
 
 // AccessGroupInfo summarizes an TimeAccess access group with its resolved door rules and members.
 type AccessGroupInfo struct {
-	ID           int                           `json:"id"`
-	Code         string                        `json:"code,omitempty"`
-	Name         string                        `json:"name"`
-	State        string                        `json:"state"` // "active", "deleted", "no-rules", "no-schedule"
-	Active       bool                          `json:"active"`
-	Deleted      bool                          `json:"deleted"`
-	UsersTotal   int                           `json:"users_total"`
-	ActiveBadges int                           `json:"active_badges"`
-	DoorCount    int                           `json:"door_count"`
-	AllDoors     bool                          `json:"all_doors,omitempty"`
-	RuleCount    int                           `json:"rule_count"`
-	Schedule     string                        `json:"schedule,omitempty"`
-	ValidFrom    string                        `json:"valid_from,omitempty"`
-	Doors        []AccessGroupDoorRule         `json:"doors,omitempty"`
-	Members      []TimeAccess.BadgeDirectoryEntry `json:"members,omitempty"`
+	ID           int                              `json:"id"`
+	Code         string                           `json:"code,omitempty"`
+	Name         string                           `json:"name"`
+	State        string                           `json:"state"` // "active", "deleted", "no-rules", "no-schedule"
+	Active       bool                             `json:"active"`
+	Deleted      bool                             `json:"deleted"`
+	UsersTotal   int                              `json:"users_total"`
+	ActiveBadges int                              `json:"active_badges"`
+	DoorCount    int                              `json:"door_count"`
+	AllDoors     bool                             `json:"all_doors,omitempty"`
+	RuleCount    int                              `json:"rule_count"`
+	Schedule     string                           `json:"schedule,omitempty"`
+	ValidFrom    string                           `json:"valid_from,omitempty"`
+	Doors        []AccessGroupDoorRule            `json:"doors,omitempty"`
+	Members      []timeaccess.BadgeDirectoryEntry `json:"members,omitempty"`
 }
 
 // GroupsResponse is returned by GET /v1/db/groups.
@@ -287,7 +287,7 @@ type AuditTerminalEntriesResponse struct {
 // DaemonProvider exposes live seki.Daemon state to the control server.
 type DaemonProvider interface {
 	Config() config.Config
-	Health() []TermProto.TerminalHealth
+	Health() []termproto.TerminalHealth
 	ListOrders() []orders.Order
 	DroppedPackets() uint64
 }
@@ -312,13 +312,13 @@ type DBProvider interface {
 // DBInventoryProvider is optionally implemented by DBProvider to expose live
 // badge-to-user and door-to-terminal directory listings from TimeAccess.
 type DBInventoryProvider interface {
-	ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error)
-	ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error)
+	ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error)
+	ListSQLTerminals(ctx context.Context) ([]timeaccess.Terminal, error)
 }
 
 // DBAccessGroupProvider is optionally implemented by DBProvider to expose live
 // access groups and door access rules from TimeAccess.
 type DBAccessGroupProvider interface {
-	ListAccessGroups(ctx context.Context) ([]TimeAccess.AccessGroup, error)
-	ListAccessRules(ctx context.Context) ([]TimeAccess.AccessRule, error)
+	ListAccessGroups(ctx context.Context) ([]timeaccess.AccessGroup, error)
+	ListAccessRules(ctx context.Context) ([]timeaccess.AccessRule, error)
 }

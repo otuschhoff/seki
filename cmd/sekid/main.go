@@ -27,7 +27,7 @@ var version = "0.5.25"
 
 type daemonFlags struct {
 	cfgPath             string
-	TimeAccessCfgPath      string
+	bridgeCfgPath       string
 	controlSocket       string
 	foreground          bool
 	readOnly            bool
@@ -47,12 +47,12 @@ func main() {
 	fs := flag.NewFlagSet("sekid", flag.ExitOnError)
 	fs.StringVar(&f.cfgPath, "config", "seki.json", "Path to seki JSON or YAML configuration file")
 	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON or YAML configuration file (shorthand)")
-	fs.StringVar(&f.TimeAccessCfgPath, "TimeAccess-config", "", "Optional path to TimeAccess JSON/YAML config for integrated TimeAccess SQL bridge & DB health/buffering")
+	fs.StringVar(&f.bridgeCfgPath, "bridge-config", "", "Optional path to TimeAccess SQL bridge JSON/YAML config")
 	fs.StringVar(&f.controlSocket, "control-socket", "", "Local management IPC path (Unix socket or Windows named pipe)")
 	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
 	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
 	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals")
-	fs.BoolVar(&f.allowOnlineConflict, "allow-online-dienst-conflict", false, "Override startup safety check when a local LegacyBridge service or TCP :3005 listener is detected")
+	fs.BoolVar(&f.allowOnlineConflict, "allow-legacy-conflict", false, "Override startup safety check when a conflicting local service or TCP :3005 listener is detected")
 	fs.StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
 	fs.StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
 	fs.BoolVar(&f.osLog, "os-log", true, "Enable native OS logging (Windows Event Log / systemd journald)")
@@ -108,33 +108,33 @@ func applyLogFlags(base config.LoggingConfig, f daemonFlags) config.LoggingConfi
 	return logCfg
 }
 
-type TimeAccessRuntime struct {
+type timeaccessRuntime struct {
 	daemon     *seki.Daemon
 	dbProvider control.DBProvider
-	bridge     *TimeAccess.Bridge
-	store      *TimeAccess.BufferedStore
+	bridge     *timeaccess.Bridge
+	store      *timeaccess.BufferedStore
 }
 
-func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags, logger *slog.Logger) (TimeAccessRuntime, error) {
-	if strings.TrimSpace(f.TimeAccessCfgPath) == "" {
-		return TimeAccessRuntime{}, nil
+func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags, logger *slog.Logger) (timeaccessRuntime, error) {
+	if strings.TrimSpace(f.bridgeCfgPath) == "" {
+		return timeaccessRuntime{}, nil
 	}
-	accCfg, err := TimeAccess.LoadConfigWithSeki(f.TimeAccessCfgPath, &cfg)
+	accCfg, err := timeaccess.LoadConfigWithSeki(f.bridgeCfgPath, &cfg)
 	if err != nil {
-		return TimeAccessRuntime{}, fmt.Errorf("load TimeAccess config: %w", err)
+		return timeaccessRuntime{}, fmt.Errorf("load timeaccess config: %w", err)
 	}
-	if conflictErr := checkLocalLegacyBridgeConflict(ctx, cfg, accCfg, defaultLegacyBridgeProbeDeps()); conflictErr != nil {
+	if conflictErr := checkLocalLegacyBridgeConflict(ctx, cfg, accCfg, defaultConflictProbeDeps()); conflictErr != nil {
 		if !f.allowOnlineConflict {
-			return TimeAccessRuntime{}, conflictErr
+			return timeaccessRuntime{}, conflictErr
 		}
 		logger.WarnContext(ctx, "starting despite detected local LegacyBridge conflict (--allow-legacy-conflict)", "err", conflictErr)
 	}
-	if accCfg.Mode == TimeAccess.ModeInMemory && accCfg.Seki == nil {
+	if accCfg.Mode == timeaccess.ModeInMemory && accCfg.Seki == nil {
 		cfgCopy := cfg
 		accCfg.Seki = &cfgCopy
 	}
-	var transport TimeAccess.Transport
-	if accCfg.Mode == TimeAccess.ModeInMemory {
+	var transport timeaccess.Transport
+	if accCfg.Mode == timeaccess.ModeInMemory {
 		// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
 		tOpts := []seki.Option{
 			seki.WithAppPush(false),
@@ -145,11 +145,11 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		}
 		logger.InfoContext(ctx, "TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
 			"read_only", f.readOnly || cfg.ReadOnly || accCfg.Seki.ReadOnly)
-		transport = TimeAccess.NewInMemoryTransport(accCfg, logger, tOpts...)
+		transport = timeaccess.NewInMemoryTransport(accCfg, logger, tOpts...)
 	}
-	rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
+	rawStore, err := timeaccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
 	if err != nil {
-		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess sql store: %w", err)
+		return timeaccessRuntime{}, fmt.Errorf("init timeaccess sql store: %w", err)
 	}
 	bufPath := strings.TrimSpace(accCfg.BufferFile)
 	if bufPath == "" {
@@ -157,30 +157,30 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		if dir == "" {
 			dir = cfg.DataDir
 		}
-		bufPath = filepath.Join(dir, TimeAccess.DefaultBufferFileName)
+		bufPath = filepath.Join(dir, timeaccess.DefaultBufferFileName)
 	}
-	accStore, err := TimeAccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
+	accStore, err := timeaccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
 	if err != nil {
 		_ = rawStore.Close()
-		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess booking buffer: %w", err)
+		return timeaccessRuntime{}, fmt.Errorf("init timeaccess booking buffer: %w", err)
 	}
-	accBridge, err := TimeAccess.NewBridge(accCfg, accStore, transport, logger)
+	accBridge, err := timeaccess.NewBridge(accCfg, accStore, transport, logger)
 	if err != nil {
 		_ = accStore.Close()
-		return TimeAccessRuntime{}, fmt.Errorf("init TimeAccess bridge: %w", err)
+		return timeaccessRuntime{}, fmt.Errorf("init timeaccess bridge: %w", err)
 	}
 	accStore.StartReplay(ctx)
 	if err := accBridge.Start(ctx); err != nil {
 		_ = accStore.Close()
-		return TimeAccessRuntime{}, fmt.Errorf("start TimeAccess bridge: %w", err)
+		return timeaccessRuntime{}, fmt.Errorf("start timeaccess bridge: %w", err)
 	}
 	var daemon *seki.Daemon
-	if inmem, ok := accBridge.Transport().(*TimeAccess.InMemoryTransport); ok {
+	if inmem, ok := accBridge.Transport().(*timeaccess.InMemoryTransport); ok {
 		daemon = inmem.Daemon()
 	}
-	return TimeAccessRuntime{
+	return timeaccessRuntime{
 		daemon:     daemon,
-		dbProvider: &TimeAccessDBProvider{cfg: accCfg, store: accStore, bridge: accBridge},
+		dbProvider: &timeaccessDBProvider{cfg: accCfg, store: accStore, bridge: accBridge},
 		bridge:     accBridge,
 		store:      accStore,
 	}, nil
@@ -275,13 +275,13 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 		"client", cfg.ClientName,
 		"stream", cfg.StreamName,
 		"control_socket", endpoint,
-		"TimeAccess_db", accRT.dbProvider != nil,
+		"timeaccess_db", accRT.dbProvider != nil,
 		"read_only", cfg.ReadOnly,
 	)
 	if notifyReady != nil {
 		livenessCheck := func(_ context.Context) error {
 			if daemon.UDPAddr() == nil {
-				return errors.New("TermProto UDP listener not bound")
+				return errors.New("termproto UDP listener not bound")
 			}
 			_ = daemon.Health()
 			return nil
@@ -304,7 +304,7 @@ func resolveControlEndpoint(flagVal, cfgVal string) string {
 	return control.DefaultEndpoint()
 }
 
-func ensureDaemonStarted(ctx context.Context, accRT TimeAccessRuntime, cfg config.Config, readOnly bool, logger *slog.Logger) (*seki.Daemon, error) {
+func ensureDaemonStarted(ctx context.Context, accRT timeaccessRuntime, cfg config.Config, readOnly bool, logger *slog.Logger) (*seki.Daemon, error) {
 	if accRT.daemon != nil {
 		return accRT.daemon, nil
 	}
@@ -324,7 +324,7 @@ func ensureDaemonStarted(ctx context.Context, accRT TimeAccessRuntime, cfg confi
 	return daemon, nil
 }
 
-func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.Daemon, accRT TimeAccessRuntime, logger *slog.Logger) error {
+func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.Daemon, accRT timeaccessRuntime, logger *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 
@@ -334,7 +334,7 @@ func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.D
 	}
 	if accRT.bridge != nil {
 		if err := accRT.bridge.Stop(shutCtx); err != nil {
-			errs = append(errs, fmt.Errorf("TimeAccess bridge stop: %w", err))
+			errs = append(errs, fmt.Errorf("timeaccess bridge stop: %w", err))
 		}
 	}
 	// If daemon was embedded in InMemoryTransport, Stop() is idempotent.
@@ -343,7 +343,7 @@ func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.D
 	}
 	if accRT.store != nil {
 		if err := accRT.store.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("TimeAccess store close: %w", err))
+			errs = append(errs, fmt.Errorf("timeaccess store close: %w", err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -354,7 +354,7 @@ func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.D
 	return nil
 }
 
-func cleanupTimeAccess(ctx context.Context, bridge *TimeAccess.Bridge, store *TimeAccess.BufferedStore) {
+func cleanupTimeAccess(ctx context.Context, bridge *timeaccess.Bridge, store *timeaccess.BufferedStore) {
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 	if bridge != nil {
@@ -365,14 +365,14 @@ func cleanupTimeAccess(ctx context.Context, bridge *TimeAccess.Bridge, store *Ti
 	}
 }
 
-type TimeAccessDBProvider struct {
-	cfg    TimeAccess.Config
-	store  *TimeAccess.BufferedStore
-	bridge *TimeAccess.Bridge
+type timeaccessDBProvider struct {
+	cfg    timeaccess.Config
+	store  *timeaccess.BufferedStore
+	bridge *timeaccess.Bridge
 }
 
-func (p *TimeAccessDBProvider) DBConfig() control.DBConfigResponse {
-	dsn := TimeAccess.SanitizeDSN(p.cfg.SQLDSN)
+func (p *timeaccessDBProvider) DBConfig() control.DBConfigResponse {
+	dsn := timeaccess.SanitizeDSN(p.cfg.SQLDSN)
 	st := p.store.Stats()
 	return control.DBConfigResponse{
 		Configured:    true,
@@ -398,7 +398,7 @@ func (p *TimeAccessDBProvider) DBConfig() control.DBConfigResponse {
 // defaultDBPingTimeout caps SQL health probes when the caller context has no deadline.
 const defaultDBPingTimeout = 10 * time.Second
 
-func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthResponse {
+func (p *timeaccessDBProvider) DBHealth(ctx context.Context) control.DBHealthResponse {
 	pingCtx := ctx
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -432,14 +432,14 @@ func (p *TimeAccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 	return resp
 }
 
-func (p *TimeAccessDBProvider) TriggerSync(ctx context.Context) error {
+func (p *timeaccessDBProvider) TriggerSync(ctx context.Context) error {
 	if err := p.bridge.SyncNow(ctx, nil); err != nil {
-		return fmt.Errorf("trigger TimeAccess sync: %w", err)
+		return fmt.Errorf("trigger timeaccess sync: %w", err)
 	}
 	return nil
 }
 
-func (p *TimeAccessDBProvider) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+func (p *timeaccessDBProvider) ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
 	out, err := p.store.LoadBadgeDirectory(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load badge directory: %w", err)
@@ -447,7 +447,7 @@ func (p *TimeAccessDBProvider) ListBadges(ctx context.Context) ([]TimeAccess.Bad
 	return out, nil
 }
 
-func (p *TimeAccessDBProvider) ListSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
+func (p *timeaccessDBProvider) ListSQLTerminals(ctx context.Context) ([]timeaccess.Terminal, error) {
 	out, err := p.store.LoadActiveTerminals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load active terminals: %w", err)
@@ -455,7 +455,7 @@ func (p *TimeAccessDBProvider) ListSQLTerminals(ctx context.Context) ([]TimeAcce
 	return out, nil
 }
 
-func (p *TimeAccessDBProvider) ListAccessGroups(ctx context.Context) ([]TimeAccess.AccessGroup, error) {
+func (p *timeaccessDBProvider) ListAccessGroups(ctx context.Context) ([]timeaccess.AccessGroup, error) {
 	out, err := p.store.LoadAccessGroups(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load access groups: %w", err)
@@ -463,7 +463,7 @@ func (p *TimeAccessDBProvider) ListAccessGroups(ctx context.Context) ([]TimeAcce
 	return out, nil
 }
 
-func (p *TimeAccessDBProvider) ListAccessRules(ctx context.Context) ([]TimeAccess.AccessRule, error) {
+func (p *timeaccessDBProvider) ListAccessRules(ctx context.Context) ([]timeaccess.AccessRule, error) {
 	out, err := p.store.LoadAccessRules(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load access rules: %w", err)

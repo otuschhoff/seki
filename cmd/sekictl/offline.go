@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	envConfigPath         = "SEKI_CONFIG"
-	envTimeAccessConfigPath  = "SEKI_BRIDGE_CONFIG"
-	defaultConfigFile     = "seki.json"
-	defaultDataDir        = "./data"
-	defaultDBPingTimeout  = 10 * time.Second
-	offlineTerminalStatus = "daemon-stopped"
+	envConfigPath           = "SEKI_CONFIG"
+	envTimeAccessConfigPath = "SEKI_BRIDGE_CONFIG"
+	defaultConfigFile       = "seki.json"
+	defaultDataDir          = "./data"
+	defaultDBPingTimeout    = 10 * time.Second
+	offlineTerminalStatus   = "daemon-stopped"
 )
 
 func defaultSekiConfigCandidates() []string {
@@ -45,14 +45,14 @@ func defaultSekiConfigCandidates() []string {
 func defaultTimeAccessConfigCandidates() []string {
 	return []string{
 		"bridge.yaml",
-		"TimeAccess.yml",
-		"TimeAccess.json",
+		"timeaccess.yml",
+		"timeaccess.json",
 		filepath.Join("local", "bridge.yaml"),
-		filepath.Join("local", "TimeAccess.yml"),
-		filepath.Join("local", "TimeAccess.json"),
+		filepath.Join("local", "timeaccess.yml"),
+		filepath.Join("local", "timeaccess.json"),
 		"/etc/seki/bridge.yaml",
-		"/etc/seki/TimeAccess.yml",
-		"/etc/seki/TimeAccess.json",
+		"/etc/seki/timeaccess.yml",
+		"/etc/seki/timeaccess.json",
 	}
 }
 
@@ -81,8 +81,8 @@ func resolveConfigPath(explicit string) string {
 }
 
 // resolveTimeAccessConfigPath returns explicit --bridge-config, SEKI_BRIDGE_CONFIG,
-// a sibling TimeAccess.{yaml,yml,json} next to sekiCfgPath, or the first
-// auto-discovered TimeAccess config file (or "" if none exist).
+// a sibling timeaccess.{yaml,yml,json} next to sekiCfgPath, or the first
+// auto-discovered timeaccess config file (or "" if none exist).
 func resolveTimeAccessConfigPath(explicit, sekiCfgPath string) string {
 	if p := strings.TrimSpace(explicit); p != "" {
 		return p
@@ -94,8 +94,8 @@ func resolveTimeAccessConfigPath(explicit, sekiCfgPath string) string {
 		dir := filepath.Dir(sekiCfgPath)
 		if p := firstExistingFile(
 			filepath.Join(dir, "bridge.yaml"),
-			filepath.Join(dir, "TimeAccess.yml"),
-			filepath.Join(dir, "TimeAccess.json"),
+			filepath.Join(dir, "timeaccess.yml"),
+			filepath.Join(dir, "timeaccess.json"),
 		); p != "" {
 			return p
 		}
@@ -114,7 +114,7 @@ type stateReader interface {
 	ListOrders(ctx context.Context) (control.OrdersResponse, error)
 	DBConfig(ctx context.Context) (control.DBConfigResponse, error)
 	DBHealth(ctx context.Context) (control.DBHealthResponse, error)
-	ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error)
+	ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error)
 	ListDoors(ctx context.Context) ([]control.DoorInfo, error)
 	ListGroups(ctx context.Context) ([]control.AccessGroupInfo, error)
 	RecordingStatus(ctx context.Context) (recorder.Status, error)
@@ -132,21 +132,21 @@ var (
 )
 
 type offlineReader struct {
-	cfgPath        string
-	TimeAccessCfgPath string
-	errOut         io.Writer
+	cfgPath       string
+	bridgeCfgPath string
+	errOut        io.Writer
 
 	cfgOnce sync.Once
 	cfg     config.Config
 	cfgErr  error
 
 	sqlMu       sync.Mutex
-	sqlStore    *TimeAccess.MSSQLStore
+	sqlStore    *timeaccess.MSSQLStore
 	sqlStoreErr error
 	sqlOpened   bool
 
 	termsMu     sync.Mutex
-	sqlTerms    []TimeAccess.Terminal
+	sqlTerms    []timeaccess.Terminal
 	sqlTermsErr error
 	termsLoaded bool
 }
@@ -164,50 +164,50 @@ func (r *offlineReader) Close() {
 // loadTimeAccessConfigWithFallback loads accPath while injecting the companion
 // seki config (when sekiPath exists and loads cleanly) so standalone
 // bridge.yaml files with mode: "inmem" validate without duplicating `seki:`.
-func loadTimeAccessConfigWithFallback(accPath, sekiPath string) (TimeAccess.Config, error) {
+func loadTimeAccessConfigWithFallback(accPath, sekiPath string) (timeaccess.Config, error) {
 	var fallback *config.Config
 	if sekiPath != "" {
 		if sc, err := config.Load(sekiPath); err == nil {
 			fallback = &sc
 		}
 	}
-	accCfg, err := TimeAccess.LoadConfigWithSeki(accPath, fallback)
+	accCfg, err := timeaccess.LoadConfigWithSeki(accPath, fallback)
 	if err != nil {
-		return TimeAccess.Config{}, fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
+		return timeaccess.Config{}, fmt.Errorf("load timeaccess config %q: %w", accPath, err)
 	}
 	return accCfg, nil
 }
 
-func (r *offlineReader) loadTimeAccessConfig() (TimeAccess.Config, error) {
-	return loadTimeAccessConfigWithFallback(r.TimeAccessCfgPath, r.cfgPath)
+func (r *offlineReader) loadTimeAccessConfig() (timeaccess.Config, error) {
+	return loadTimeAccessConfigWithFallback(r.bridgeCfgPath, r.cfgPath)
 }
 
-func (r *offlineReader) openSQLStore(ctx context.Context) (*TimeAccess.MSSQLStore, error) {
+func (r *offlineReader) openSQLStore(ctx context.Context) (*timeaccess.MSSQLStore, error) {
 	r.sqlMu.Lock()
 	defer r.sqlMu.Unlock()
 	if r.sqlOpened {
 		return r.sqlStore, r.sqlStoreErr
 	}
 	r.sqlOpened = true
-	if r.TimeAccessCfgPath == "" {
+	if r.bridgeCfgPath == "" {
 		r.sqlStoreErr = errors.New("offline SQL inspection requires --bridge-config <path>")
 		return nil, r.sqlStoreErr
 	}
 	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
-		r.sqlStoreErr = fmt.Errorf("load TimeAccess config %q: %w", r.TimeAccessCfgPath, err)
+		r.sqlStoreErr = fmt.Errorf("load timeaccess config %q: %w", r.bridgeCfgPath, err)
 		return nil, r.sqlStoreErr
 	}
-	st, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+	st, err := timeaccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
 	if err != nil {
-		r.sqlStoreErr = fmt.Errorf("open TimeAccess SQL store: %w", err)
+		r.sqlStoreErr = fmt.Errorf("open timeaccess SQL store: %w", err)
 		return nil, r.sqlStoreErr
 	}
 	r.sqlStore = st
 	return st, nil
 }
 
-func (r *offlineReader) loadSQLTerminals(ctx context.Context) ([]TimeAccess.Terminal, error) {
+func (r *offlineReader) loadSQLTerminals(ctx context.Context) ([]timeaccess.Terminal, error) {
 	r.termsMu.Lock()
 	defer r.termsMu.Unlock()
 	if r.termsLoaded {
@@ -237,14 +237,14 @@ func (o *rootOpts) offline(errOut io.Writer) *offlineReader {
 		return o.offlineCache
 	}
 	cfgPath := resolveConfigPath(o.configPath)
-	accPath := resolveTimeAccessConfigPath(o.TimeAccessConfigPath, cfgPath)
+	accPath := resolveTimeAccessConfigPath(o.timeaccessConfigPath, cfgPath)
 	if cfgPath == "" {
 		cfgPath = defaultConfigFile
 	}
 	o.offlineCache = &offlineReader{
-		cfgPath:        cfgPath,
-		TimeAccessCfgPath: accPath,
-		errOut:         errOut,
+		cfgPath:       cfgPath,
+		bridgeCfgPath: accPath,
+		errOut:        errOut,
 	}
 	return o.offlineCache
 }
@@ -267,7 +267,7 @@ func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, e
 		return res, false, nil
 	}
 	cfgPath := resolveConfigPath(o.configPath)
-	accPath := resolveTimeAccessConfigPath(o.TimeAccessConfigPath, cfgPath)
+	accPath := resolveTimeAccessConfigPath(o.timeaccessConfigPath, cfgPath)
 	if cfgPath == "" && accPath == "" {
 		return res, false, err
 	}
@@ -457,7 +457,7 @@ func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string,
 	return entries, nil
 }
 
-func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) string {
+func (r *offlineReader) resolveTimeAccessBufferPath(accCfg timeaccess.Config) string {
 	if p := strings.TrimSpace(accCfg.BufferFile); p != "" {
 		return p
 	}
@@ -469,18 +469,18 @@ func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) st
 			dir = defaultDataDir
 		}
 	}
-	return filepath.Join(dir, TimeAccess.DefaultBufferFileName)
+	return filepath.Join(dir, timeaccess.DefaultBufferFileName)
 }
 
 func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, error) {
-	if r.TimeAccessCfgPath == "" {
+	if r.bridgeCfgPath == "" {
 		return control.DBConfigResponse{}, errors.New("offline db config requires --bridge-config <path>")
 	}
 	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
-		return control.DBConfigResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
+		return control.DBConfigResponse{}, fmt.Errorf("load timeaccess config: %w", err)
 	}
-	dsn := TimeAccess.SanitizeDSN(accCfg.SQLDSN)
+	dsn := timeaccess.SanitizeDSN(accCfg.SQLDSN)
 	return control.DBConfigResponse{
 		Configured:    true,
 		Mode:          string(accCfg.Mode),
@@ -503,21 +503,21 @@ func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, e
 }
 
 func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse, error) {
-	if r.TimeAccessCfgPath == "" {
+	if r.bridgeCfgPath == "" {
 		return control.DBHealthResponse{}, errors.New("offline db health requires --bridge-config <path>")
 	}
 	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
-		return control.DBHealthResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
+		return control.DBHealthResponse{}, fmt.Errorf("load timeaccess config: %w", err)
 	}
-	rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
+	rawStore, err := timeaccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
 	if err != nil {
-		return control.DBHealthResponse{}, fmt.Errorf("open TimeAccess SQL store: %w", err)
+		return control.DBHealthResponse{}, fmt.Errorf("open timeaccess SQL store: %w", err)
 	}
 	defer func() { _ = rawStore.Close() }()
 
 	bufPath := r.resolveTimeAccessBufferPath(accCfg)
-	st := TimeAccess.ReadBufferStats(bufPath)
+	st := timeaccess.ReadBufferStats(bufPath)
 
 	pingCtx := ctx
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -544,7 +544,7 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 	return resp, nil
 }
 
-func (r *offlineReader) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+func (r *offlineReader) ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
 	rawStore, err := r.openSQLStore(ctx)
 	if err != nil {
 		return nil, err
@@ -556,8 +556,8 @@ func (r *offlineReader) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirec
 	return badges, nil
 }
 
-func (r *offlineReader) tryLoadSQLTerminals(ctx context.Context) []TimeAccess.Terminal {
-	if r.TimeAccessCfgPath == "" {
+func (r *offlineReader) tryLoadSQLTerminals(ctx context.Context) []timeaccess.Terminal {
+	if r.bridgeCfgPath == "" {
 		return nil
 	}
 	terms, err := r.loadSQLTerminals(ctx)
@@ -583,7 +583,7 @@ func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupIn
 	if loadedCfg, cfgErr := r.loadConfig(); cfgErr == nil {
 		cfg = loadedCfg
 	}
-	if r.TimeAccessCfgPath == "" {
+	if r.bridgeCfgPath == "" {
 		if len(cfg.AccessGroups) > 0 || len(cfg.AccessRules) > 0 {
 			doors := control.BuildDoorMappings(cfg, nil)
 			return control.BuildAccessGroups(nil, nil, nil, doors, cfg.AccessGroups, cfg.AccessRules), nil
@@ -596,10 +596,10 @@ func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupIn
 	}
 
 	var (
-		groups   []TimeAccess.AccessGroup
-		rules    []TimeAccess.AccessRule
-		badges   []TimeAccess.BadgeDirectoryEntry
-		sqlTerms []TimeAccess.Terminal
+		groups   []timeaccess.AccessGroup
+		rules    []timeaccess.AccessRule
+		badges   []timeaccess.BadgeDirectoryEntry
+		sqlTerms []timeaccess.Terminal
 		gErr     error
 		rErr     error
 		bErr     error

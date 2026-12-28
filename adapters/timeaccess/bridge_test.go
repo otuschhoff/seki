@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"bufio"
@@ -121,7 +121,7 @@ func testSekiConfig(tmpDir, pushTarget, helperListen string) config.Config {
 }
 
 // TestBridgeInMemoryEndToEnd verifies zero-file, zero-TCP (:3001/:3005) operation:
-// sim.Terminal <-> embedded seki.Daemon <-> TimeAccess.Bridge <-> MemoryStore.
+// sim.Terminal <-> embedded seki.Daemon <-> timeaccess.Bridge <-> MemoryStore.
 func TestBridgeInMemoryEndToEnd(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -209,7 +209,7 @@ func TestBridgeInMemoryEndToEnd(t *testing.T) {
 }
 
 // TestBridgeNetworkEndToEnd verifies file + UTF-16BE TCP (:3001 & :3005) operation:
-// sim.Terminal <-> standalone seki.Daemon <-> UTF-16BE TCP + StagingDir <-> TimeAccess.Bridge.
+// sim.Terminal <-> standalone seki.Daemon <-> UTF-16BE TCP + StagingDir <-> timeaccess.Bridge.
 func TestBridgeNetworkEndToEnd(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -418,7 +418,7 @@ func TestNetworkTransportACKAfterPersist(t *testing.T) {
 	if _, err := io.ReadFull(conn, reply); err != nil {
 		t.Fatalf("read handshake reply: %v", err)
 	}
-	if !bytes.Equal(reply, []byte(LegacyBridgeACK16)) {
+	if !bytes.Equal(reply, []byte(bridgeACK16)) {
 		t.Fatalf("expected ACK for handshake, got %x", reply)
 	}
 
@@ -429,7 +429,7 @@ func TestNetworkTransportACKAfterPersist(t *testing.T) {
 	if _, err := io.ReadFull(conn, reply); err != nil {
 		t.Fatalf("read booking reply: %v", err)
 	}
-	if !bytes.Equal(reply, []byte(LegacyBridgeNAK16)) {
+	if !bytes.Equal(reply, []byte(bridgeNAK16)) {
 		t.Fatalf("expected NAK when persistence fails, got %x", reply)
 	}
 }
@@ -445,7 +445,7 @@ func TestConfigInvalidTimezone(t *testing.T) {
 
 func TestLoadConfigEnvSQLDSNOverride(t *testing.T) {
 	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "TimeAccess.json")
+	cfgPath := filepath.Join(tmp, "timeaccess.json")
 	cfg := DefaultConfig(ModeNetwork)
 	cfg.SQLDSN = "sqlserver://placeholder"
 	raw, err := json.Marshal(cfg)

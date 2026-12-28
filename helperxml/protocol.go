@@ -1,5 +1,5 @@
 // Package helperxml implements the Helper TCP (:3001) XML protocol used
-// by TimeAccess LegacyBridge, dispatching parsed commands to small in-process
+// by Legacy Bridge, dispatching parsed commands to small in-process
 // [StreamController] and [OrderController] interfaces.
 package helperxml
 
@@ -479,7 +479,7 @@ func parseTermProtoID(name, raw string, allowWildcard bool) (int, error) {
 }
 
 // parseOrderRequest extracts File, OrderType, Subcommand, Data, GID, and DID using
-// strict precedence: nested <Order .../> element (native TimeAccess LegacyBridge format)
+// strict precedence: nested <Order .../> element (native Legacy Bridge format)
 // > attributes on <HelperCommand> > legacy INI-style key=value lines in the body.
 // Malformed or out-of-range GID/DID values return an error rather than silently
 // degrading to a wildcard broadcast.

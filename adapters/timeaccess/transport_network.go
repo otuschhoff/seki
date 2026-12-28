@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"bufio"
@@ -23,11 +23,11 @@ import (
 )
 
 const (
-	// LegacyBridgeACK16 is the exact 16-byte UTF-16BE "<ACK>\r\n\0" reply expected by terminal push client.
-	LegacyBridgeACK16 = "\x00<\x00A\x00C\x00K\x00>\x00\r\x00\n\x00\x00"
-	// LegacyBridgeNAK16 is the UTF-16BE "<NAK>\r\n\0" reply signaling a transient downstream error
+	// bridgeACK16 is the exact 16-byte UTF-16BE "<ACK>\r\n\0" reply expected by terminal push client.
+	bridgeACK16 = "\x00<\x00A\x00C\x00K\x00>\x00\r\x00\n\x00\x00"
+	// bridgeNAK16 is the UTF-16BE "<NAK>\r\n\0" reply signaling a transient downstream error
 	// so Seki retains the booking in its spool and retries.
-	LegacyBridgeNAK16 = "\x00<\x00N\x00A\x00K\x00>\x00\r\x00\n\x00\x00"
+	bridgeNAK16 = "\x00<\x00N\x00A\x00K\x00>\x00\r\x00\n\x00\x00"
 
 	netDialTimeout        = 5 * time.Second
 	netIOTimeout          = 15 * time.Second
@@ -193,14 +193,14 @@ func (t *NetworkTransport) writeBookingAck(conn net.Conn, frame string) error {
 // returns true if the connection should continue reading subsequent lines.
 func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn, trimmed string) bool {
 	if trimmed == "" || strings.Contains(trimmed, handshakeMarker) || strings.Contains(trimmed, statusKeepaliveMarker) {
-		if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+		if err := t.writeBookingAck(conn, bridgeACK16); err != nil {
 			t.logger.WarnContext(ctx, "booking handshake ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 			return false
 		}
 		return true
 	}
 	if strings.Contains(trimmed, disconnectMarker) {
-		if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+		if err := t.writeBookingAck(conn, bridgeACK16); err != nil {
 			t.logger.DebugContext(ctx, "booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 		}
 		return false
@@ -211,13 +211,13 @@ func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn,
 		if err := t.onBook(ctx, trimmed); err != nil {
 			t.logger.ErrorContext(ctx, "booking handler error; returning <NAK>",
 				"prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
-			if werr := t.writeBookingAck(conn, LegacyBridgeNAK16); werr != nil {
+			if werr := t.writeBookingAck(conn, bridgeNAK16); werr != nil {
 				t.logger.WarnContext(ctx, "booking NAK write error", "remote", conn.RemoteAddr().String(), "err", werr)
 			}
 			return false
 		}
 	}
-	if err := t.writeBookingAck(conn, LegacyBridgeACK16); err != nil {
+	if err := t.writeBookingAck(conn, bridgeACK16); err != nil {
 		t.logger.WarnContext(ctx, "booking ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 		return false
 	}

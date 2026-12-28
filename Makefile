@@ -14,7 +14,7 @@ test:
 FUZZ_TIME ?= 5s
 
 fuzz:
-	go test -fuzz=FuzzDecodeAndRoundTrip -fuzztime=$(FUZZ_TIME) ./TermProto
+	go test -fuzz=FuzzDecodeAndRoundTrip -fuzztime=$(FUZZ_TIME) ./termproto
 	go test -fuzz=FuzzHandleXMLAndFraming -fuzztime=$(FUZZ_TIME) ./helperxml
 	go test -fuzz=FuzzVerifyAndDecodeBytes -fuzztime=$(FUZZ_TIME) ./pcapverify
 	go test -fuzz=FuzzParseBookingAndNormalizeArchive -fuzztime=$(FUZZ_TIME) ./adapters/timeaccess

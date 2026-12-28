@@ -45,7 +45,7 @@ func canonicalNumericID(raw string) string {
 
 // formatBadgeGroupLabel formats an employee's TimeAccess access group ID and name
 // as "<id> (<name>)" while trimming SQL whitespace padding.
-func formatBadgeGroupLabel(e TimeAccess.BadgeDirectoryEntry) string {
+func formatBadgeGroupLabel(e timeaccess.BadgeDirectoryEntry) string {
 	id := strings.TrimSpace(e.AccessGroup)
 	name := strings.TrimSpace(e.AccessGroupName)
 	switch {
@@ -58,7 +58,7 @@ func formatBadgeGroupLabel(e TimeAccess.BadgeDirectoryEntry) string {
 	}
 }
 
-func matchesBadgeGroup(e TimeAccess.BadgeDirectoryEntry, wantGroup, wantGroupCanon string, wantGroupNumeric bool) bool {
+func matchesBadgeGroup(e timeaccess.BadgeDirectoryEntry, wantGroup, wantGroupCanon string, wantGroupNumeric bool) bool {
 	if wantGroup == "" {
 		return true
 	}
@@ -74,7 +74,7 @@ func matchesBadgeGroup(e TimeAccess.BadgeDirectoryEntry, wantGroup, wantGroupCan
 	return strings.Contains(strings.ToLower(strings.TrimSpace(e.AccessGroupName)), wantGroup)
 }
 
-func matchesBadgeSearch(e TimeAccess.BadgeDirectoryEntry, company, groupLabel, wantSearch string) bool {
+func matchesBadgeSearch(e timeaccess.BadgeDirectoryEntry, company, groupLabel, wantSearch string) bool {
 	if wantSearch == "" {
 		return true
 	}
@@ -132,7 +132,7 @@ func badgeDirectoryColumns(wide, includeGroup bool) []tblx.Column {
 //   - Inactive employees (or rows muted by an inactive parent group) are muted.
 //   - Active assigned badges without a correlated AD sAMAccountName are
 //     highlighted with [tblx.ToneWarning] so operators spot unmatched accounts.
-func buildBadgeDirectoryRow(e TimeAccess.BadgeDirectoryEntry, company, groupLabel string, includeGroup, forceMute bool) tblx.Row {
+func buildBadgeDirectoryRow(e timeaccess.BadgeDirectoryEntry, company, groupLabel string, includeGroup, forceMute bool) tblx.Row {
 	row := make(tblx.Row, 0, badgeTableMaxCols)
 	row = append(row,
 		displayBadgeID(e.BadgeID),
@@ -163,7 +163,7 @@ func buildBadgeDirectoryRow(e TimeAccess.BadgeDirectoryEntry, company, groupLabe
 // Employees without an assigned badge (empty or all-zero BadgeID) are excluded
 // by default unless opts.showAll is set. When opts.activeOnly is set, only
 // active entries with an assigned badge are included (matching --active-only).
-func filterBadgeRows(entries []TimeAccess.BadgeDirectoryEntry, opts badgeFilterOpts) []tblx.Row {
+func filterBadgeRows(entries []timeaccess.BadgeDirectoryEntry, opts badgeFilterOpts) []tblx.Row {
 	trimmedBadge := strings.TrimSpace(opts.badge)
 	hasBadgeFilter := trimmedBadge != ""
 	wantBadge := canonicalNumericID(trimmedBadge)
@@ -215,7 +215,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 		Short:   "List badges and associated employee/user mappings from TimeAccess SQL",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]TimeAccess.BadgeDirectoryEntry, error) {
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]timeaccess.BadgeDirectoryEntry, error) {
 				return r.ListBadges(cmd.Context())
 			})
 			if err != nil {

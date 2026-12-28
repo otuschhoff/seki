@@ -14,15 +14,15 @@ import (
 func TestCompareSendRecExactAndDiff(t *testing.T) {
 	t.Parallel()
 
-	terms := []TimeAccess.Terminal{
+	terms := []timeaccess.Terminal{
 		{Index: 0, Name: "SiteA", Line: "@", Number: "@", Type: "Tuer", Active: true, AccessEnabled: true},
 	}
-	emps := []TimeAccess.Employee{
+	emps := []timeaccess.Employee{
 		{CompanyID: 1, EmployeeNo: 100, BadgeID: "113", SequenceNo: "01", AccessGroup: "12", Active: true},
 		{CompanyID: 1, EmployeeNo: 101, BadgeID: "402", SequenceNo: "00", AccessGroup: "0", Active: false},
 	}
 
-	raw, err := TimeAccess.BuildSendRec(emps, terms)
+	raw, err := timeaccess.BuildSendRec(emps, terms)
 	if err != nil {
 		t.Fatalf("BuildSendRec: %v", err)
 	}
@@ -58,14 +58,14 @@ func TestCompareSendRecExactAndDiff(t *testing.T) {
 func TestCompareZutrittDir(t *testing.T) {
 	t.Parallel()
 
-	terms := []TimeAccess.Terminal{
+	terms := []timeaccess.Terminal{
 		{Index: 257, Name: "Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 	}
-	rules := []TimeAccess.AccessRule{
+	rules := []timeaccess.AccessRule{
 		{RuleID: 1, GroupID: 12, GroupCode: "12", TerminalIdx: 257, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111"},
 	}
 
-	generated := TimeAccess.BuildZutrittFiles(rules, terms)
+	generated := timeaccess.BuildZutrittFiles(rules, terms)
 	tmp := t.TempDir()
 	for idx, payload := range generated {
 		p := filepath.Join(tmp, "ZUTRITT.257")
@@ -107,7 +107,7 @@ func TestReplayBookingFiles(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rep, err := replayBookingFiles([]string{bookingFile}, TimeAccess.DefaultBookingLayout(), time.UTC)
+	rep, err := replayBookingFiles([]string{bookingFile}, timeaccess.DefaultBookingLayout(), time.UTC)
 	if err != nil {
 		t.Fatalf("replayBookingFiles: %v", err)
 	}

@@ -57,7 +57,7 @@ func TestParseDSTExtendedFlagConformity(t *testing.T) {
 
 func TestFilterBadgeRowsAndReplayEncodings(t *testing.T) {
 	t.Parallel()
-	entries := []TimeAccess.BadgeDirectoryEntry{
+	entries := []timeaccess.BadgeDirectoryEntry{
 		{BadgeID: "00113", CompanyID: 1, EmployeeNo: 42, DisplayName: "Alice", ADUsername: "alice", AccessGroup: "1", AccessGroupName: "Eng", Active: true},
 		{BadgeID: "00402", CompanyID: 1, EmployeeNo: 43, DisplayName: "Bob", ADUsername: "", AccessGroup: "2", AccessGroupName: "Ops", Active: true},
 		{BadgeID: "0", CompanyID: 1, EmployeeNo: 44, DisplayName: "NoBadge", Active: false},
@@ -82,7 +82,7 @@ func TestFilterBadgeRowsAndReplayEncodings(t *testing.T) {
 	if err := os.WriteFile(utf16Path, charset.EncodeUTF16LEWithBOM(line), 0o600); err != nil {
 		t.Fatalf("write utf16.dat: %v", err)
 	}
-	rep, err := replayBookingFiles([]string{utf8Path, utf16Path}, TimeAccess.DefaultBookingLayout(), time.UTC)
+	rep, err := replayBookingFiles([]string{utf8Path, utf16Path}, timeaccess.DefaultBookingLayout(), time.UTC)
 	if err != nil {
 		t.Fatalf("replayBookingFiles: %v", err)
 	}

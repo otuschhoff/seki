@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -49,16 +49,16 @@ type coalesceKey struct {
 // ErrManagerStopped is returned when SubmitOrder is called after Manager.Stop.
 var ErrManagerStopped = errors.New("orders: manager stopped")
 
-// RecordSender abstracts TermProto.Engine for clean dependency injection and testing.
+// RecordSender abstracts termproto.Engine for clean dependency injection and testing.
 //
-//nolint:interfacebloat // 6-method cohesive abstraction of TermProto.Engine capabilities required by Manager
+//nolint:interfacebloat // 6-method cohesive abstraction of termproto.Engine capabilities required by Manager
 type RecordSender interface {
-	SendRecord(ctx context.Context, TermProtoAddr string, record string) (uint16, string, error)
+	SendRecord(ctx context.Context, termprotoAddr string, record string) (uint16, string, error)
 	SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error)
 	Addresses() []string
-	ControllerKey(TermProtoAddr string) string
-	IsDSTExtended(TermProtoAddr string) bool
-	Health() []TermProto.TerminalHealth
+	ControllerKey(termprotoAddr string) string
+	IsDSTExtended(termprotoAddr string) bool
+	Health() []termproto.TerminalHealth
 }
 
 // OrderRequest is submitted by helperxml.Server (in-process order submission)
@@ -312,7 +312,7 @@ func (m *Manager) rollbackUnqueuedOrder(ctx context.Context, id string) {
 }
 
 func (m *Manager) nextOrderID(now time.Time) string {
-	// TimeAccess LegacyBridge hard-truncates SectionName to 23 characters
+	// Legacy Bridge hard-truncates SectionName to 23 characters
 	// ("ORDER_" + YYYYMMDDHHMMSSmmm = 23 chars) before calling ReadOrderStatus.
 	ms := now.UnixMilli()
 	for {
@@ -359,7 +359,7 @@ func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid
 }
 
 // StreamHealth returns runtime health snapshots for all configured terminals.
-func (m *Manager) StreamHealth() []TermProto.TerminalHealth {
+func (m *Manager) StreamHealth() []termproto.TerminalHealth {
 	return m.sender.Health()
 }
 

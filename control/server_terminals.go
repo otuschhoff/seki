@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -21,11 +21,11 @@ const (
 
 // TerminalInfoFromConfig maps a static TerminalConfig and optional live
 // TerminalHealth snapshot into a TerminalInfo DTO.
-func TerminalInfoFromConfig(tc config.TerminalConfig, h *TermProto.TerminalHealth) TerminalInfo {
+func TerminalInfoFromConfig(tc config.TerminalConfig, h *termproto.TerminalHealth) TerminalInfo {
 	ti := TerminalInfo{
 		Name:             tc.Name,
 		TerminalID:       tc.TerminalID(),
-		Address:          tc.TermProtoAddress(),
+		Address:          tc.TerminalAddress(),
 		IP:               tc.IP,
 		Port:             tc.Port,
 		GID:              tc.GID,
@@ -75,13 +75,13 @@ func MatchTerminal(ti TerminalInfo, query string) bool {
 
 func (s *Server) collectTerminals() []TerminalInfo {
 	cfg := s.daemon.Config()
-	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
+	healthByTID := make(map[string]termproto.TerminalHealth, len(cfg.Terminals))
 	for _, h := range s.daemon.Health() {
 		healthByTID[h.TerminalID] = h
 	}
 	out := make([]TerminalInfo, 0, len(cfg.Terminals))
 	for _, tc := range cfg.Terminals {
-		var hp *TermProto.TerminalHealth
+		var hp *termproto.TerminalHealth
 		if h, ok := healthByTID[tc.TerminalID()]; ok {
 			hp = &h
 		}
@@ -234,7 +234,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, targets []config.TerminalConfig) []TerminalProbeResult {
-	healthByTID := make(map[string]TermProto.TerminalHealth, len(cfg.Terminals))
+	healthByTID := make(map[string]termproto.TerminalHealth, len(cfg.Terminals))
 	for _, h := range s.daemon.Health() {
 		healthByTID[h.TerminalID] = h
 	}
@@ -273,14 +273,14 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 	return results
 }
 
-func initialProbeResult(tc config.TerminalConfig, h TermProto.TerminalHealth, readOnly bool) TerminalProbeResult {
+func initialProbeResult(tc config.TerminalConfig, h termproto.TerminalHealth, readOnly bool) TerminalProbeResult {
 	prog := tc.ProgramNumber
 	if h.ObservedProgram != "" {
 		prog = h.ObservedProgram
 	}
 	return TerminalProbeResult{
 		TerminalID:    tc.TerminalID(),
-		Address:       tc.TermProtoAddress(),
+		Address:       tc.TerminalAddress(),
 		Name:          tc.Name,
 		IP:            tc.IP,
 		Disabled:      tc.Disabled,
@@ -296,7 +296,7 @@ func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc
 		if rec := recover(); rec != nil {
 			s.logger.ErrorContext(ctx, "panic recovered during terminal probe",
 				"terminal", tc.Name,
-				"addr", tc.TermProtoAddress(),
+				"addr", tc.TerminalAddress(),
 				"panic", rec,
 				"stack", string(debug.Stack()),
 			)
@@ -306,13 +306,13 @@ func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc
 	pCtx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
 	defer cancel()
 	start := time.Now()
-	ack, err := prober.ProbeTerminal(pCtx, tc.TermProtoAddress())
+	ack, err := prober.ProbeTerminal(pCtx, tc.TerminalAddress())
 	res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 	res.AckStatus = ack
 	switch {
 	case err != nil:
 		res.Error = err.Error()
-	case !TermProto.IsAckOK(ack):
+	case !termproto.IsAckOK(ack):
 		res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
 	default:
 		res.Reachable = true

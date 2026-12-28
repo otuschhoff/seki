@@ -23,7 +23,7 @@ $$\text{Addr}[0] = \text{ASCII}(64 + \text{GID}), \qquad \text{Addr}[1] = \text{
 
 ---
 
-## 2. `UDP :30464` — TermProto `DataBlock` Transport (`package TermProto`)
+## 2. `UDP :30464` — TermProto `DataBlock` Transport (`package termproto`)
 
 All multi-byte integers are **big-endian** (`network byte order`). Sequence numbers are unsigned 16-bit integers that increment per packet and wrap **`65535 → 1`** (`0xFFFF → 0x0001`; `0` is used only for stateless `ConfigRequest`/`ConfigData`). Maximum datagram length is **512 bytes**.
 
@@ -39,12 +39,12 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 | `0x0009` | `DataEightAck` | Server → Terminal | `4 B` | `[0..1] Seq` (echoes `DataEight.Seq`), `[2..3] 0x0009` |
 | `0x0011` | `DataEleven` | Server → Terminal | `11..512 B` | `[0..1] Seq`, `[2..3] 0x0011`, `[4..5] LastRecvSeq`, `[6..7] 0x0000`, `[8..9] ControllerDID` (`0` for RS-485 master controllers even when payload addresses `@A..@H` / `AA..AP`), `[10..len-2]` TermProto command (max `501 B`; `>= 502 B` is rejected with `ErrPayloadTooLarge` rather than omitting the NUL terminator) + `[len-1] 0x00` NUL |
 | `0x0012` | `DataTwelve` | Server → Terminal | `7..512 B` | `[0..1] Seq`, `[2..3] 0x0012`, `[4..5] ControllerDID`, `[6..len-2]` TermProto command (max `505 B`) + `[len-1] 0x00` NUL |
-| `0x0013` | `DataAck` | Terminal → Server | `≥ 6 B` | `[0..1] Seq` (echoes `DataEleven.Seq`), `[2..3] 0x0013`, `[4..5] AckStatus` (`0x0003` = **ACK OK**, `0x0004` = **NACK**), optional `[6..]` `DialogAnswer` (often `0x00`). On `0x0004` NACK, `TermProto` retries the same `Seq` up to `max_retries` times before returning `AckStatusNACK` so subsequent batch records (such as trailing `>9` commits) still execute. |
+| `0x0013` | `DataAck` | Terminal → Server | `≥ 6 B` | `[0..1] Seq` (echoes `DataEleven.Seq`), `[2..3] 0x0013`, `[4..5] AckStatus` (`0x0003` = **ACK OK**, `0x0004` = **NACK**), optional `[6..]` `DialogAnswer` (often `0x00`). On `0x0004` NACK, `termproto` retries the same `Seq` up to `max_retries` times before returning `AckStatusNACK` so subsequent batch records (such as trailing `>9` commits) still execute. |
 
 #### `ConfigData` (`0x0002`) Wire Field Encodings
 - **`BPS` (`uint32`, bytes `[20..23]`):** Wire baud-rate enum code (`0..7`), **not** literal bits-per-second:
-  `0 = 38400`, `1 = 19200`, `2 = 9600`, `3 = 4800`, `4 = 2400`, `5 = 1200`, `6 = 600`, `7 = 300` (`TermProto.EncodeConfigBPS` / `DecodeConfigBPS`; pre-encoded `0..7` values pass through unchanged).
-- **`Mode` (`uint32`, bytes `[24..27]`):** Bitmask with mandatory base bits `0x03` (`ModeBase = 3`) OR'd with data bits (`7 → 8`, `8 → 12`), parity (`None → 0`, `Odd → 16`, `Even → 48`), and stop bits (`1 → 64`, `2 → 192`). For `7E1`, wire value is `3 | 8 | 48 | 64 = 123` (`0x7B`; `TermProto.EncodeConfigMode` upgrades legacy `120` configs transparently).
+  `0 = 38400`, `1 = 19200`, `2 = 9600`, `3 = 4800`, `4 = 2400`, `5 = 1200`, `6 = 600`, `7 = 300` (`termproto.EncodeConfigBPS` / `DecodeConfigBPS`; pre-encoded `0..7` values pass through unchanged).
+- **`Mode` (`uint32`, bytes `[24..27]`):** Bitmask with mandatory base bits `0x03` (`ModeBase = 3`) OR'd with data bits (`7 → 8`, `8 → 12`), parity (`None → 0`, `Odd → 16`, `Even → 48`), and stop bits (`1 → 64`, `2 → 192`). For `7E1`, wire value is `3 | 8 | 48 | 64 = 123` (`0x7B`; `termproto.EncodeConfigMode` upgrades legacy `120` configs transparently).
 - **`InterfaceType` (`[28..31]`):** `0 = RS-232`, `1 = RS-485 4-wire`, `3 = RS-485 2-wire`.
 - **`Flags` (`[32..35]`):** `2 = IgnoreURecord`, `4 = ContentionMode`, `8 = DisableStatus`, `16 = SubterminalSupport`.
 
@@ -72,15 +72,15 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 - **Terminal → Server (`DataEight` payload):** `<2-byte Addr><StatusDigit><RecordType><Body...>` (`'0'` at index `2`, **record type at index `3`**):
   - `<addr>0A0...` / `<addr>0B1...` / `<addr>0B2...` — Live 30-byte door access (`A0`/`a0`) and time-attendance (`B0..B6`, `BA`, `BB`) badge swipes (`YYMMDDHHMM` at 1-based pos `7..16`, `ErrorByte` at pos `17` where `'0'` = granted and non-`'0'` such as `'9'`/`'2'`/`'A'` = denied, 5-digit `BadgeID` at pos `26..30`); durably spooled and pushed to `LegacyBridge` `:3005`.
   - `<addr>0b0...` — Lowercase `b0` door-contact / release feedback emitted after a granted `A0` access event; classified as non-booking status (`BookingKindStatus`).
-  - `<addr>0U8` — Terminal clock-loss time request; intercepted internally by `TermProto` (ACKed via `DataEightAck` and answered with `<addr> U1YYMMDDHHMMSS`, never forwarded as a booking).
+  - `<addr>0U8` — Terminal clock-loss time request; intercepted internally by `termproto` (ACKed via `DataEightAck` and answered with `<addr> U1YYMMDDHHMMSS`, never forwarded as a booking).
   - `<addr>0SV1...`, `<addr>0>3E...`, `<addr>0>9`, `<addr>0X...`, and wildcard adapter status lines (`A* sa...` / `A* sb...`) — Terminal/controller status and diagnostic responses; classified as `BookingKindStatus` and filtered at index `3` against `Blacklist` (`X;S;s;O;>;Y;G;i;f`).
-  - *Archive note (`bookings_*.dat`):* When `LegacyBridge` archives processed bookings to `bookings_*.dat`, it shifts the hour-tens digit at index `12` (`'0'/'1'/'2'` → `'X'/'Y'/'Z'` for uppercase booking codes, `'A'/'B'/'C'` for lowercase/status codes). `TimeAccess.NormalizeArchivedBooking` reverses this shift for offline replay (`sekictl debug diff-sync --bookings`), while live UDP/TCP frames always use plain digits.
+  - *Archive note (`bookings_*.dat`):* When `LegacyBridge` archives processed bookings to `bookings_*.dat`, it shifts the hour-tens digit at index `12` (`'0'/'1'/'2'` → `'X'/'Y'/'Z'` for uppercase booking codes, `'A'/'B'/'C'` for lowercase/status codes). `timeaccess.NormalizeArchivedBooking` reverses this shift for offline replay (`sekictl debug diff-sync --bookings`), while live UDP/TCP frames always use plain digits.
 
 ---
 
 ## 3. `TCP :3001` — Helper XML Protocol (`package helperxml`)
 
-TimeAccess `LegacyBridge` (`legacy-xml-client`) connects to `TCP :3001` using **UTF-16 Big-Endian without BOM** (`.NET Encoding.BigEndianUnicode`; `helperxml.Server` auto-detects UTF-16BE — with or without a `0xFE 0xFF` BOM, including leading UTF-16BE whitespace — vs single-byte UTF-8/ISO-8859-1 on the first 2 bytes of each connection and replies in the same encoding).
+TimeAccess `LegacyBridge` (`legacy XML client`) connects to `TCP :3001` using **UTF-16 Big-Endian without BOM** (`.NET Encoding.BigEndianUnicode`; `helperxml.Server` auto-detects UTF-16BE — with or without a `0xFE 0xFF` BOM, including leading UTF-16BE whitespace — vs single-byte UTF-8/ISO-8859-1 on the first 2 bytes of each connection and replies in the same encoding).
 
 ### Wire Framing, Encoding & Validation Rules
 - **Frame termination:** Each request is framed by `</HelperCommand>` or a self-closing `<HelperCommand .../>` start tag. Nested self-closing child elements (such as `<Order .../>`) do not terminate the frame early, and literal `>` characters inside quoted XML 1.0 attribute values (e.g. `Record="@@ >9"`) are scanned quote-aware.
@@ -130,14 +130,14 @@ TimeAccess `LegacyBridge` (`legacy-xml-client`) connects to `TCP :3001` using **
 
 ## 4. `TCP :3005` — Live Booking Push Protocol (`package apppush`)
 
-`seki` connects as a TCP client to `LegacyBridge` (`legacy-booking-client`, port `3005`) using **UTF-16 Big-Endian without BOM** (`UnicodeBigUnmarked`) and `\r\n` line terminators:
+`seki` connects as a TCP client to `LegacyBridge` (`legacy TCP booking client`, port `3005`) using **UTF-16 Big-Endian without BOM** (`UnicodeBigUnmarked`) and `\r\n` line terminators:
 
 1. **Connect Handshake:** Immediately after TCP connect, `seki` sends:
    ```text
    <-c EXAMPLE -s STREAM01>\r\n
    ```
    and awaits `<ACK>` before streaming spooled bookings.
-2. **Booking Delivery:** Each non-blacklisted booking line from the durable spool (`stream01.booking`) is sent as `<30-char TermProto record>\r\n`. `LegacyBridge` replies with its 16-byte UTF-16BE `LegacyBridgeACK` (`"<ACK>\r\n\0"` = `00 3C 00 41 00 43 00 4B 00 3E 00 0D 00 0A 00 00`). Only after `<ACK>` does `seki` advance `<spool>.offset`.
+2. **Booking Delivery:** Each non-blacklisted booking line from the durable spool (`stream01.booking`) is sent as `<30-char TermProto record>\r\n`. `LegacyBridge` replies with its 16-byte UTF-16BE `bridgeACK` (`"<ACK>\r\n\0"` = `00 3C 00 41 00 43 00 4B 00 3E 00 0D 00 0A 00 00`). Only after `<ACK>` does `seki` advance `<spool>.offset`.
 3. **Graceful Disconnect:** Before closing the socket on shutdown, `seki` sends:
    ```text
    <-e>\r\n

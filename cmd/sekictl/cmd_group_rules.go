@@ -223,7 +223,7 @@ func newGroupRuleShowCmd(opts *rootOpts) *cobra.Command {
 					{"Group Name", g.Name},
 					{"Group State", g.State},
 					{"Door ID", ruleDoorID(dr)},
-					{labelTermProtoAddress, dr.Address},
+					{labelTerminalAddress, dr.Address},
 					{"TimeAccess TEINDEX", dr.TerminalIdx},
 					{"Door Name", dr.DoorName},
 					{"Controller", formatRuleController(dr)},

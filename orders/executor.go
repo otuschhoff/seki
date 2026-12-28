@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 func (m *Manager) worker(ctx context.Context) {
@@ -181,12 +181,12 @@ func (m *Manager) targetAddresses(o *Order) (targetScope, error) {
 		return targetScope{addrs: allAddrs}, nil
 	}
 	if o.GID > config.MaxTermProtoID || o.DID > config.MaxTermProtoID {
-		return targetScope{}, fmt.Errorf("%w: gid=%d did=%d", TermProto.ErrInvalidAddress, o.GID, o.DID)
+		return targetScope{}, fmt.Errorf("%w: gid=%d did=%d", termproto.ErrInvalidAddress, o.GID, o.DID)
 	}
 	matched := make([]string, 0, len(allAddrs))
 	allowed := make(map[string]struct{}, len(allAddrs))
 	for _, addr := range allAddrs {
-		gid, did, ok := TermProto.ParseAddress(addr)
+		gid, did, ok := termproto.ParseAddress(addr)
 		if !ok || (o.GID >= 0 && gid != o.GID) || (o.DID >= 0 && did != o.DID) {
 			continue
 		}
@@ -203,14 +203,14 @@ func (m *Manager) runOrder(ctx context.Context, o *Order) error {
 	case orderTypeDateTimeWrite:
 		now := time.Now().In(m.loc)
 		return m.runBroadcastCommand(ctx, o, func(addr string) string {
-			return addr + TermProto.DateTimeWritePrefix + now.Format(TermProto.DateTimeWriteLayout)
+			return addr + termproto.DateTimeWritePrefix + now.Format(termproto.DateTimeWriteLayout)
 		})
 	case orderTypeDaylightSavingTime:
 		return m.runDaylightSavingTime(ctx, o)
 	case orderTypeOperatingModeWrite, orderTypeOperatingModeOnlineWrite,
 		orderTypeOperatingModeOfflineWrite, orderTypeOperatingModeAutonomousWrite:
 		mode := resolveOperatingMode(o.OrderType, o.Subcommand)
-		cmdSuffix, ok := TermProto.OperatingModeCommand(mode)
+		cmdSuffix, ok := termproto.OperatingModeCommand(mode)
 		if !ok {
 			return fmt.Errorf("unsupported operating mode %q", mode)
 		}
@@ -242,7 +242,7 @@ func resolveOperatingMode(orderType, subcommand string) string {
 }
 
 // runDaylightSavingTime executes DST synchronization per targeted terminal
-// using TermProto.BuildDSTFollowupRecords (3 steps on [666]/[751], 4 steps with
+// using termproto.BuildDSTFollowupRecords (3 steps on [666]/[751], 4 steps with
 // >8E01 readback on legacy [660] controllers).
 func (m *Manager) runDaylightSavingTime(ctx context.Context, o *Order) error {
 	scope, err := m.targetAddresses(o)
@@ -336,7 +336,7 @@ func buildFileOrderBatches(
 		recs := lines
 		if isTransparent && split.HasResetHeader {
 			recs = make([]string, 0, len(lines)+1)
-			recs = append(recs, addr+TermProto.BufferResetCmd)
+			recs = append(recs, addr+termproto.BufferResetCmd)
 			recs = append(recs, lines...)
 		}
 		o.RecordsTotal += len(recs)
@@ -359,11 +359,11 @@ func buildTransparentBroadcastBatches(o *Order, addrs []string, split SplitResul
 	for _, addr := range addrs {
 		recs := make([]string, 0, len(templateLines)+1)
 		if split.HasResetHeader {
-			recs = append(recs, addr+TermProto.BufferResetCmd)
+			recs = append(recs, addr+termproto.BufferResetCmd)
 		}
 		for _, l := range templateLines {
-			if len(l) >= TermProto.AddrLen {
-				recs = append(recs, addr+l[TermProto.AddrLen:])
+			if len(l) >= termproto.AddrLen {
+				recs = append(recs, addr+l[termproto.AddrLen:])
 			}
 		}
 		o.RecordsTotal += len(recs)
@@ -385,18 +385,18 @@ func appendSubterminalMasterCommits(
 		if _, explicit := byAddr[subAddr]; explicit {
 			continue
 		}
-		gid, did, ok := TermProto.ParseAddress(subAddr)
+		gid, did, ok := termproto.ParseAddress(subAddr)
 		if !ok || did == 0 {
 			continue
 		}
-		masterAddr, fmtErr := TermProto.FormatAddress(gid, 0)
+		masterAddr, fmtErr := termproto.FormatAddress(gid, 0)
 		if fmtErr != nil || len(byAddr[masterAddr]) == 0 {
 			continue
 		}
 		o.RecordsTotal++
 		batches = append(batches, termBatch{
 			addr:  subAddr,
-			lines: []string{subAddr + TermProto.MasterCommitCmd},
+			lines: []string{subAddr + termproto.MasterCommitCmd},
 		})
 	}
 	return batches
@@ -490,14 +490,14 @@ func (m *Manager) runControllerBatches(
 	sendLine := func(addr, rec string) bool {
 		status, _, err := m.sender.SendRecord(ctx, addr, rec)
 		if err != nil {
-			if errors.Is(err, TermProto.ErrUnknownTerminal) {
+			if errors.Is(err, termproto.ErrUnknownTerminal) {
 				m.logger.DebugContext(ctx, "skipping record for unconfigured terminal", "addr", addr)
 				return true
 			}
 			errColl.add(fmt.Errorf("addr %q: %w", addr, err))
 			return true
 		}
-		if !TermProto.IsAckOK(status) {
+		if !termproto.IsAckOK(status) {
 			// Record the terminal NACK (e.g. 0x0004 on unsupported >3lk parameter)
 			// so the order finishes FinishedError, while continuing remaining records
 			// in the batch so trailing ">9" / "Y9" commit records are still delivered.
@@ -539,10 +539,10 @@ func (m *Manager) runDSTBatch(
 	// Step 1: T8 program-number read; IsDSTExtended is queried after T8 so a
 	// newly observed SV1 reply can refine legacy [660] vs extended [666]/[751].
 	dstTotal.Add(1)
-	if sendLine(batch.addr, batch.addr+TermProto.ProgramNumberReadCmd) {
+	if sendLine(batch.addr, batch.addr+termproto.ProgramNumberReadCmd) {
 		return
 	}
-	followups := TermProto.BuildDSTFollowupRecords(batch.addr, batch.dstTime, m.loc, m.sender.IsDSTExtended(batch.addr))
+	followups := termproto.BuildDSTFollowupRecords(batch.addr, batch.dstTime, m.loc, m.sender.IsDSTExtended(batch.addr))
 	dstTotal.Add(int64(len(followups)))
 	for _, rec := range followups {
 		if ctx.Err() != nil {

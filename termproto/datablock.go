@@ -1,4 +1,4 @@
-// Package TermProto implements the TermProto-compatible UDP DataBlock wire
+// Package termproto implements the TermProto-compatible UDP DataBlock wire
 // protocol (port 30464) and per-terminal actor state machine.
 //
 // Wire framing summary (all multi-byte integers are big-endian):
@@ -9,7 +9,7 @@
 //     0x0008 Status (68B, T->S) / DataEight (>68B + NUL, T->S),
 //     0x0009 DataEightAck (4B, S->T), 0x0011 DataEleven (10B hdr + payload + NUL, S->T),
 //     0x0012 DataTwelve (6B hdr + payload + NUL, S->T), 0x0013 DataAck (>=6B, T->S).
-package TermProto
+package termproto
 
 import (
 	"encoding/binary"
@@ -132,15 +132,15 @@ func IsAckOK(status uint16) bool {
 
 var (
 	// ErrPacketTooShort is returned when a UDP datagram is shorter than HeaderLen.
-	ErrPacketTooShort = errors.New("TermProto: packet shorter than 4-byte header")
+	ErrPacketTooShort = errors.New("termproto: packet shorter than 4-byte header")
 	// ErrInvalidLength is returned when a packet's length violates its BlockType framing.
-	ErrInvalidLength = errors.New("TermProto: invalid packet length for block type")
+	ErrInvalidLength = errors.New("termproto: invalid packet length for block type")
 	// ErrUnsupportedType is returned when an unknown or encrypted BlockType cannot be decoded/encoded.
-	ErrUnsupportedType = errors.New("TermProto: unsupported block type")
+	ErrUnsupportedType = errors.New("termproto: unsupported block type")
 	// ErrPayloadTooLarge is returned when an encoded packet would exceed MaxPacketLen.
-	ErrPayloadTooLarge = errors.New("TermProto: payload exceeds 512-byte UDP block limit")
+	ErrPayloadTooLarge = errors.New("termproto: payload exceeds 512-byte UDP block limit")
 	// ErrInvalidAddress is returned when GID or DID falls outside TermProto's 0..63 range.
-	ErrInvalidAddress = errors.New("TermProto: GID/DID out of range 0..63")
+	ErrInvalidAddress = errors.New("termproto: GID/DID out of range 0..63")
 )
 
 // FormatAddress encodes numeric GID/DID (0..63) into a 2-byte TermProto ASCII address.
@@ -448,7 +448,7 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 
 	case BlockConfigData:
 		if pkt.Config == nil {
-			return nil, errors.New("TermProto: ConfigData packet missing Config struct")
+			return nil, errors.New("termproto: ConfigData packet missing Config struct")
 		}
 		buf := alloc(ConfigDataLen)
 		binary.BigEndian.PutUint16(buf[0:2], pkt.Seq)

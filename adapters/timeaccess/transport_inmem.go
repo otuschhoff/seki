@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/orders"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const inmemOrderPollInterval = 50 * time.Millisecond
@@ -65,7 +65,7 @@ func (t *InMemoryTransport) Start(ctx context.Context, onBooking BookingHandler)
 		opts = append(opts, seki.WithAppPush(false))
 	}
 	if onBooking != nil {
-		opts = append(opts, seki.WithBookingSink(func(cbCtx context.Context, ev TermProto.BookingEvent) error {
+		opts = append(opts, seki.WithBookingSink(func(cbCtx context.Context, ev termproto.BookingEvent) error {
 			return onBooking(cbCtx, ev.Record)
 		}))
 	}
@@ -103,16 +103,16 @@ func appendSubTerminalMasterCommits(byAddr map[string][]string, allAddrs []strin
 		if _, explicit := byAddr[subAddr]; explicit {
 			continue
 		}
-		gid, did, ok := TermProto.ParseAddress(subAddr)
+		gid, did, ok := termproto.ParseAddress(subAddr)
 		if !ok || did == 0 {
 			continue
 		}
-		masterAddr, err := TermProto.FormatAddress(gid, 0)
+		masterAddr, err := termproto.FormatAddress(gid, 0)
 		if err != nil {
 			continue
 		}
 		if len(byAddr[masterAddr]) > 0 {
-			byAddr[subAddr] = []string{subAddr + TermProto.MasterCommitCmd}
+			byAddr[subAddr] = []string{subAddr + termproto.MasterCommitCmd}
 		}
 	}
 }

@@ -332,7 +332,7 @@ func newDoorsShowCmd(opts *rootOpts) *cobra.Command {
 				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
 				Rows: []tblx.Row{
 					{"Door ID", d.DoorID},
-					{labelTermProtoAddress, d.Address},
+					{labelTerminalAddress, d.Address},
 					{"GID / DID", fmt.Sprintf("%d / %d", d.GID, d.DID)},
 					{"TimeAccess TEINDEX", d.Index},
 					{"Door Name", d.Name},

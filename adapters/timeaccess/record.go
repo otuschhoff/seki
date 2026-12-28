@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"errors"
@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 // BookingKind classifies a parsed terminal swipe.
@@ -25,8 +25,8 @@ const (
 
 	// allTerminalsIndex is TimeAccess's sentinel ZUTERMINAL value meaning "all access-enabled terminals".
 	allTerminalsIndex     = 32123
-	TermProtoGIDStride      = 256
-	TermProtoFileHeader     = "000-00"
+	termprotoGIDStride    = 256
+	termprotoFileHeader   = "000-00"
 	badgePadWidth         = 7 // 7-digit master-record badge field (MasterRecordIDLength=7)
 	groupPadWidth         = 2
 	defaultFromHHMM       = "0000"
@@ -43,7 +43,7 @@ const (
 	unusedReaderLabel     = "Raumnummer-------XXX"
 	readerSlotChars       = "12345678ABCDEFGH" // slots 1..8 use '1'..'8'; slots 9..16 use 'A'..'H' (no '9')
 	hr1ZeroPadLen         = 71                 // 55-char header/balances + 71 zeros + 48-char trailing balances = 174 chars
-	WIDENameWidth         = 55                 // 71-char prefix + 55-char name + 49-char trailing balances = 175 chars
+	wideNameWidth         = 55                 // 71-char prefix + 55-char name + 49-char trailing balances = 175 chars
 	archivedHourIdx       = 12                 // 0-based index of hour-tens char in 30/31-char bookings_*.dat archive lines
 	archivedMinTimestampL = 16
 
@@ -194,13 +194,13 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 		return ParsedBooking{}, fmt.Errorf("booking record too short (%d bytes): %q", len(line), line)
 	}
 	for _, pfx := range layout.StatusPrefixes {
-		if len(line) >= TermProto.AddrLen+len(pfx) && line[TermProto.AddrLen:TermProto.AddrLen+len(pfx)] == pfx {
-			return ParsedBooking{Kind: BookingKindStatus, Raw: line, Terminal: line[:TermProto.AddrLen]}, nil
+		if len(line) >= termproto.AddrLen+len(pfx) && line[termproto.AddrLen:termproto.AddrLen+len(pfx)] == pfx {
+			return ParsedBooking{Kind: BookingKindStatus, Raw: line, Terminal: line[:termproto.AddrLen]}, nil
 		}
 	}
 
 	termAddr := substr1(line, layout.TerminalPos, layout.TerminalLen)
-	gid, did, ok := TermProto.ParseAddress(termAddr)
+	gid, did, ok := termproto.ParseAddress(termAddr)
 	if !ok {
 		return ParsedBooking{}, fmt.Errorf("invalid TermProto terminal address %q in %q", termAddr, line)
 	}
@@ -219,7 +219,7 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 			Terminal:    termAddr,
 			GID:         gid,
 			DID:         did,
-			TerminalIdx: gid*TermProtoGIDStride + did,
+			TerminalIdx: gid*termprotoGIDStride + did,
 			Code:        code,
 		}, nil
 	}
@@ -249,7 +249,7 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 		Terminal:    termAddr,
 		GID:         gid,
 		DID:         did,
-		TerminalIdx: gid*TermProtoGIDStride + did,
+		TerminalIdx: gid*termprotoGIDStride + did,
 		Code:        code,
 		Timestamp:   ts,
 		CompanyID:   strings.TrimSpace(substr1(line, layout.CompanyPos, layout.CompanyLen)),
@@ -276,12 +276,40 @@ type Terminal struct {
 	Name          string // TEBEZ
 	Line          string // TELINIE (ASCII '@', 'A', ...)
 	Number        string // TENR (ASCII '@', 'A', ...)
-	Type          string // TEART (e.g. "9290", "9340BN", "WIDE-TERM", "9120/9290", "Gruppe")
+	Type          string // TEART (e.g. "9290", "9340BN", "9120/9290", "Gruppe")
 	Active        bool   // TEAKTIV <> 0
 	MasterRecords bool   // TESTAMM <> 0 (terminal receives Y0/Y1 master records)
 	AccessEnabled bool   // TEZUTRITT <> 0 (terminal receives >3p access profiles)
+	WideName      bool   // true when Type matches Config.WideNameTerminalTypes (175-char Y0 layout)
 	Com           string // TECOM ("Netz", "COM0", ...)
 	GroupMembers  string // TEGRUPPE (comma-separated member TEINDEX list for Gruppe rows, or "1".."15" sub-reader slot for COM0 rows)
+}
+
+// ApplyWideNameTypes marks terminals whose Type matches any configured
+// case-insensitive substring in patterns so [FormatMasterRecord] emits the
+// 175-char wide-name Y0 layout.
+func ApplyWideNameTypes(terminals []Terminal, patterns []string) {
+	if len(patterns) == 0 {
+		return
+	}
+	norm := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if s := strings.ToUpper(strings.TrimSpace(p)); s != "" {
+			norm = append(norm, s)
+		}
+	}
+	if len(norm) == 0 {
+		return
+	}
+	for i := range terminals {
+		art := strings.ToUpper(strings.TrimSpace(terminals[i].Type))
+		for _, p := range norm {
+			if strings.Contains(art, p) {
+				terminals[i].WideName = true
+				break
+			}
+		}
+	}
 }
 
 // IsNetworkMaster reports whether t is a physical network-attached master
@@ -294,17 +322,17 @@ func (t Terminal) IsNetworkMaster() bool {
 	if com != "" && !strings.EqualFold(com, "Netz") {
 		return false
 	}
-	_, _, _, ok := t.TermProtoAddress()
+	_, _, _, ok := t.TerminalAddress()
 	return ok
 }
 
-// TermProtoAddress returns the 2-byte TermProto address (TELINIE + TENR) and numeric GID/DID.
-func (t Terminal) TermProtoAddress() (string, int, int, bool) {
+// TerminalAddress returns the 2-byte TermProto address (TELINIE + TENR) and numeric GID/DID.
+func (t Terminal) TerminalAddress() (string, int, int, bool) {
 	if len(t.Line) != 1 || len(t.Number) != 1 {
 		return "", 0, 0, false
 	}
 	addr := t.Line + t.Number
-	gid, did, ok := TermProto.ParseAddress(addr)
+	gid, did, ok := termproto.ParseAddress(addr)
 	return addr, gid, did, ok
 }
 
@@ -411,9 +439,9 @@ func FormatMasterRecord(addr string, term Terminal, emp Employee, authorize bool
 		line.WriteString("400FFFF00    0:00     0.0    0:00    0:00")
 		line.WriteString(strings.Repeat("0", hr1ZeroPadLen))
 		line.WriteString("    0:00    0:00    0:00    0:00    0:00    0:00")
-	case strings.Contains(art, "WIDE-TERM"):
+	case term.WideName || strings.Contains(art, "WIDE-TERM"):
 		line.WriteString("00400FFFF00    0:00     0.0    0:00    0:000000000000      ")
-		writeFixedWidth(&line, strings.TrimSpace(emp.DisplayName), WIDENameWidth)
+		writeFixedWidth(&line, strings.TrimSpace(emp.DisplayName), wideNameWidth)
 		line.WriteString("    0:00    0:00    0:00    0:00    0:00    0:000")
 	case strings.Contains(art, "9340"):
 		line.WriteString("00400FFFF00    0:00     0.0    0:00    0:00")
@@ -460,7 +488,7 @@ func BuildMasterRecordBatches(employees []Employee, terminals []Terminal) (map[s
 	groupMap := parseTerminalGroupMap(terminals)
 	byAddr := make(map[string][]string, len(netTerms))
 	for _, t := range netTerms {
-		addr, _, _, _ := t.TermProtoAddress()
+		addr, _, _, _ := t.TerminalAddress()
 		recs := make([]string, 0, len(employees)+1)
 		for _, emp := range employees {
 			badge := strings.TrimSpace(emp.BadgeID)
@@ -470,7 +498,7 @@ func BuildMasterRecordBatches(employees []Employee, terminals []Terminal) (map[s
 			auth := employeeAllowedOnTerminal(emp, t.Index, groupMap)
 			recs = append(recs, FormatMasterRecord(addr, t, emp, auth))
 		}
-		recs = append(recs, addr+TermProto.MasterCommitCmd)
+		recs = append(recs, addr+termproto.MasterCommitCmd)
 		byAddr[addr] = recs
 	}
 	return byAddr, nil
@@ -590,13 +618,13 @@ func FormatReaderListRecords(addr string) []string {
 // findSubReadersBySlot maps 1-based reader slot (1..16) -> sub-reader Terminal
 // for active COM0 sub-readers belonging to master controller master.
 func findSubReadersBySlot(master Terminal, terminals []Terminal) map[int]Terminal {
-	masterGID := master.Index / TermProtoGIDStride
+	masterGID := master.Index / termprotoGIDStride
 	out := make(map[int]Terminal)
 	for _, sub := range terminals {
 		if !sub.Active || !strings.EqualFold(strings.TrimSpace(sub.Com), "COM0") {
 			continue
 		}
-		if sub.Index/TermProtoGIDStride != masterGID {
+		if sub.Index/termprotoGIDStride != masterGID {
 			continue
 		}
 		slot, err := strconv.Atoi(strings.TrimSpace(sub.GroupMembers))
@@ -624,7 +652,7 @@ func BuildAccessRuleBatches(rules []AccessRule, terminals []Terminal) map[string
 		if !t.IsNetworkMaster() || !t.AccessEnabled {
 			continue
 		}
-		addr, _, _, ok := t.TermProtoAddress()
+		addr, _, _, ok := t.TerminalAddress()
 		if !ok {
 			continue
 		}
@@ -648,7 +676,7 @@ func BuildAccessRuleBatches(rules []AccessRule, terminals []Terminal) map[string
 			}
 		}
 		recs = append(recs, FormatReaderListRecords(addr)...)
-		recs = append(recs, addr+TermProto.ParameterCommitCmd)
+		recs = append(recs, addr+termproto.ParameterCommitCmd)
 		byAddr[addr] = recs
 	}
 	return byAddr
@@ -670,8 +698,8 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 	slices.Sort(addrs)
 
 	var out strings.Builder
-	out.Grow(len(TermProtoFileHeader) + 2 + totalLines*24)
-	out.WriteString(TermProtoFileHeader + "\r\n")
+	out.Grow(len(termprotoFileHeader) + 2 + totalLines*24)
+	out.WriteString(termprotoFileHeader + "\r\n")
 	for _, addr := range addrs {
 		for _, rec := range byAddr[addr] {
 			out.WriteString(rec)
@@ -684,7 +712,7 @@ func BuildSendRec(employees []Employee, terminals []Terminal) ([]byte, error) {
 // BuildParaRec generates the standard TermProto PARA.rec commit payload (UTF-16LE with BOM,
 // matching LegacyBridge's output and seki's TransparentDataDownload broadcast template).
 func BuildParaRec() []byte {
-	return charset.EncodeUTF16LEWithBOM(TermProtoFileHeader + "\r\n@@ >9\r\n")
+	return charset.EncodeUTF16LEWithBOM(termprotoFileHeader + "\r\n@@ >9\r\n")
 }
 
 // BuildZutrittFiles generates per-terminal ZUTRITT.<TEINDEX> payloads (UTF-16LE with BOM)
@@ -693,7 +721,7 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 	byAddr := BuildAccessRuleBatches(rules, terminals)
 	result := make(map[int][]byte, len(byAddr))
 	for _, t := range terminals {
-		addr, _, _, ok := t.TermProtoAddress()
+		addr, _, _, ok := t.TerminalAddress()
 		if !ok {
 			continue
 		}
@@ -702,8 +730,8 @@ func BuildZutrittFiles(rules []AccessRule, terminals []Terminal) map[int][]byte 
 			continue
 		}
 		var b strings.Builder
-		b.Grow(len(TermProtoFileHeader) + 2 + len(recs)*28)
-		b.WriteString(TermProtoFileHeader + "\r\n")
+		b.Grow(len(termprotoFileHeader) + 2 + len(recs)*28)
+		b.WriteString(termprotoFileHeader + "\r\n")
 		for _, rec := range recs {
 			b.WriteString(rec)
 			b.WriteString("\r\n")

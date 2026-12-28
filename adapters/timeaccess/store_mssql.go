@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"context"
@@ -66,7 +66,7 @@ func OpenMSSQLStore(ctx context.Context, dsn string) (*MSSQLStore, error) {
 // to be reachable at startup (ideal when paired with BufferedStore for offline catch-up).
 func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 	if strings.TrimSpace(dsn) == "" {
-		return nil, errors.New("TimeAccess: sql_dsn is required")
+		return nil, errors.New("timeaccess: sql_dsn is required")
 	}
 	db, err := sql.Open("sqlserver", dsn)
 	if err != nil {
@@ -84,7 +84,7 @@ func OpenMSSQLStoreLazy(dsn string) (*MSSQLStore, error) {
 
 func (s *MSSQLStore) queryCtx(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if s.db == nil {
-		return nil, func() {}, errors.New("TimeAccess: sql.DB is nil")
+		return nil, func() {}, errors.New("timeaccess: sql.DB is nil")
 	}
 	if _, hasDeadline := ctx.Deadline(); hasDeadline {
 		return ctx, func() {}, nil
@@ -96,7 +96,7 @@ func (s *MSSQLStore) queryCtx(ctx context.Context) (context.Context, context.Can
 // Ping verifies live SQL Server connectivity within sqlPingTimeout.
 func (s *MSSQLStore) Ping(ctx context.Context) error {
 	if s.db == nil {
-		return errors.New("TimeAccess: sql.DB is nil")
+		return errors.New("timeaccess: sql.DB is nil")
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
@@ -176,7 +176,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	}
 	defer cancel()
 
-	// Latest valid-from record per employee matching LegacyBridge's active-employee-query.
+	// Latest valid-from record per employee matching LegacyBridge's active-employee query.
 	// Joins dbo.ZUTRITTSGRUPPEN so AccessGroup holds ZGBEZGR (2-digit hardware profile code)
 	// rather than internal ZGLNR, and loads PEAKTIV / PETERMINAL / PETARIF for per-controller Y0/Y1 routing.
 	q := `SELECT P1.PEFINR, P1.PENR, COALESCE(CONVERT(varchar(32), CAST(P1.PEAUSWEIS AS bigint)), ''),

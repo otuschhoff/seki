@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 // TestSpoolRecordSanitizationPreventsInjection verifies that CR, LF, and TAB
@@ -35,7 +35,7 @@ func TestSpoolRecordSanitizationPreventsInjection(t *testing.T) {
 	defer c.Stop()
 
 	malicious := "@@0B112612210800\r\n2026-12-21 08:01:00\tFORGED_LINE"
-	if err := c.HandleBooking(t.Context(), TermProto.BookingEvent{
+	if err := c.HandleBooking(t.Context(), termproto.BookingEvent{
 		ReceivedAt: time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC),
 		Record:     malicious,
 	}); err != nil {
@@ -137,10 +137,10 @@ func TestSpoolOversizedSkipAndTruncationRecovery(t *testing.T) {
 				return
 			}
 			if line == disconnectFrame {
-				_, _ = conn.Write(LegacyBridgeACK)
+				_, _ = conn.Write(bridgeACK)
 				return
 			}
-			_, _ = conn.Write(LegacyBridgeACK)
+			_, _ = conn.Write(bridgeACK)
 			gotCh <- line
 		}
 	}()

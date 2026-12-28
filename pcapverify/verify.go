@@ -11,8 +11,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -73,19 +73,19 @@ type Report struct {
 	RoundTripExact int
 	DecodeErrors   []string
 	Mismatches     []string
-	ByBlockType    map[TermProto.BlockType]int
+	ByBlockType    map[termproto.BlockType]int
 }
 
 // DecodedFrame represents one TermProto UDP frame extracted from a .pcap/.pcapng capture.
 type DecodedFrame struct {
-	FrameIndex int               `json:"frame"`
-	Seq        uint16            `json:"seq"`
-	BlockType  TermProto.BlockType `json:"block_type"`
-	AckStatus  uint16            `json:"ack_status,omitempty"`
-	PayloadLen int               `json:"payload_len"`
-	Payload    string            `json:"payload,omitempty"`
-	RawHex     string            `json:"raw_hex"`
-	Error      string            `json:"error,omitempty"`
+	FrameIndex int                 `json:"frame"`
+	Seq        uint16              `json:"seq"`
+	BlockType  termproto.BlockType `json:"block_type"`
+	AckStatus  uint16              `json:"ack_status,omitempty"`
+	PayloadLen int                 `json:"payload_len"`
+	Payload    string              `json:"payload,omitempty"`
+	RawHex     string              `json:"raw_hex"`
+	Error      string              `json:"error,omitempty"`
 }
 
 // readCaptureFile reads path bounded by maxCaptureFileBytes without a Stat/Read
@@ -111,7 +111,7 @@ func readCaptureFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-func buildDecodedFrame(frameIndex int, payload []byte, pkt TermProto.Packet, decodeErr error) DecodedFrame {
+func buildDecodedFrame(frameIndex int, payload []byte, pkt termproto.Packet, decodeErr error) DecodedFrame {
 	df := DecodedFrame{
 		FrameIndex: frameIndex,
 		PayloadLen: len(payload),
@@ -147,14 +147,14 @@ func DecodeBytes(raw []byte, targetPort uint16, limit int) ([]DecodedFrame, erro
 	}
 	var (
 		out   []DecodedFrame
-		rxBuf [TermProto.MaxPacketLen]byte
+		rxBuf [termproto.MaxPacketLen]byte
 	)
 	for i, frame := range frames {
 		payload, ok := extractUDPPayloadWithLinkType(frame.data, frame.linkType, targetPort)
 		if !ok {
 			continue
 		}
-		pkt, derr := TermProto.DecodeTo(rxBuf[:], payload)
+		pkt, derr := termproto.DecodeTo(rxBuf[:], payload)
 		out = append(out, buildDecodedFrame(i+1, payload, pkt, derr))
 		if limit > 0 && len(out) >= limit {
 			break
@@ -212,7 +212,7 @@ func VerifyAndDecodeBytes(raw []byte, targetPort uint16) (Report, []DecodedFrame
 }
 
 func verifyAndDecode(raw []byte, targetPort uint16, collectFrames bool) (Report, []DecodedFrame, error) {
-	rep := Report{ByBlockType: make(map[TermProto.BlockType]int)}
+	rep := Report{ByBlockType: make(map[termproto.BlockType]int)}
 	frames, err := readCaptureFrames(raw)
 	if err != nil {
 		return rep, nil, err
@@ -220,8 +220,8 @@ func verifyAndDecode(raw []byte, targetPort uint16, collectFrames bool) (Report,
 
 	var (
 		decoded []DecodedFrame
-		rxBuf   [TermProto.MaxPacketLen]byte
-		txBuf   [TermProto.MaxPacketLen]byte
+		rxBuf   [termproto.MaxPacketLen]byte
+		txBuf   [termproto.MaxPacketLen]byte
 	)
 	if collectFrames {
 		decoded = make([]DecodedFrame, 0, len(frames))
@@ -233,7 +233,7 @@ func verifyAndDecode(raw []byte, targetPort uint16, collectFrames bool) (Report,
 			continue
 		}
 		rep.UDPMatched++
-		pkt, derr := TermProto.DecodeTo(rxBuf[:], payload)
+		pkt, derr := termproto.DecodeTo(rxBuf[:], payload)
 		if collectFrames {
 			decoded = append(decoded, buildDecodedFrame(i+1, payload, pkt, derr))
 		}
@@ -244,7 +244,7 @@ func verifyAndDecode(raw []byte, targetPort uint16, collectFrames bool) (Report,
 		rep.DecodedOK++
 		rep.ByBlockType[pkt.Type]++
 
-		reencoded, eerr := TermProto.EncodeTo(txBuf[:], pkt)
+		reencoded, eerr := termproto.EncodeTo(txBuf[:], pkt)
 		if eerr != nil {
 			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("frame %d: re-encode failed: %v", i+1, eerr))
 			continue

@@ -12,21 +12,21 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type fakeDaemon struct {
 	cfg    config.Config
-	health []TermProto.TerminalHealth
+	health []termproto.TerminalHealth
 	ords   []orders.Order
 }
 
-func (f *fakeDaemon) Config() config.Config            { return f.cfg }
-func (f *fakeDaemon) Health() []TermProto.TerminalHealth { return f.health }
-func (f *fakeDaemon) ListOrders() []orders.Order       { return f.ords }
-func (f *fakeDaemon) DroppedPackets() uint64           { return 2 }
+func (f *fakeDaemon) Config() config.Config              { return f.cfg }
+func (f *fakeDaemon) Health() []termproto.TerminalHealth { return f.health }
+func (f *fakeDaemon) ListOrders() []orders.Order         { return f.ords }
+func (f *fakeDaemon) DroppedPackets() uint64             { return 2 }
 
 type fakeDB struct {
 	synced bool
@@ -40,9 +40,9 @@ func (f *fakeDB) DBConfig() DBConfigResponse {
 		Server:      "sql01.corp.example.com",
 		Port:        "1433",
 		Database:    "TimeAccess",
-		Username:    "TimeAccess",
+		Username:    "timeaccess",
 		Encrypt:     "true",
-		RedactedDSN: "sqlserver://TimeAccess:***@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
+		RedactedDSN: "sqlserver://timeaccess:***@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true",
 	}
 }
 
@@ -71,7 +71,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 	cfg := config.DefaultConfig()
 	fd := &fakeDaemon{
 		cfg: cfg,
-		health: []TermProto.TerminalHealth{
+		health: []termproto.TerminalHealth{
 			{
 				Name:          cfg.Terminals[0].Name,
 				TerminalID:    cfg.Terminals[0].TerminalID(),
@@ -133,7 +133,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 
 	// Stream events: publish one historical event via LogHandler, then one live event.
 	hub := srv.EventHub()
-	evLogger := slog.New(hub.LogHandler(slog.LevelDebug)).With("component", "TermProto")
+	evLogger := slog.New(hub.LogHandler(slog.LevelDebug)).With("component", "termproto")
 	evLogger.Debug("ignored debug event")
 	evLogger.Info("terminal connected", "tid", "0100")
 
@@ -144,7 +144,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 		errCh <- cli.StreamEvents(streamCtx, EventStreamOptions{
 			History:   10,
 			MinLevel:  "info",
-			Component: "TermProto",
+			Component: "termproto",
 		}, func(ev Event) error {
 			gotEvents = append(gotEvents, ev)
 			if len(gotEvents) == 1 {
@@ -163,7 +163,7 @@ func TestControlServerAndClientRoundTrip(t *testing.T) {
 	if len(gotEvents) != 2 {
 		t.Fatalf("expected 2 filtered events, got %d: %+v", len(gotEvents), gotEvents)
 	}
-	if gotEvents[0].Message != "terminal connected" || gotEvents[0].Component != "TermProto" || gotEvents[1].Message != "booking retry" {
+	if gotEvents[0].Message != "terminal connected" || gotEvents[0].Component != "termproto" || gotEvents[1].Message != "booking retry" {
 		t.Fatalf("unexpected streamed events: %+v", gotEvents)
 	}
 }
@@ -197,7 +197,7 @@ func (p *probeDaemon) ProbeTerminal(ctx context.Context, _ string) (uint16, erro
 	p.calls.Add(1)
 	select {
 	case <-p.gate:
-		return TermProto.AckStatusOK, nil
+		return termproto.AckStatusOK, nil
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
@@ -216,7 +216,7 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 	}
 	pd := &probeDaemon{gate: make(chan struct{})}
 	pd.cfg = cfg
-	pd.health = []TermProto.TerminalHealth{
+	pd.health = []termproto.TerminalHealth{
 		{TerminalID: "0100", ObservedProgram: "751-LIVE", Online: true},
 		{TerminalID: "3300", ObservedProgram: "660-LIVE", Online: true},
 	}
@@ -275,7 +275,7 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 func TestBuildDoorMappingsBidirectional(t *testing.T) {
 	t.Parallel()
 	cfg := config.DefaultConfig()
-	sqlTerms := []TimeAccess.Terminal{
+	sqlTerms := []timeaccess.Terminal{
 		{Index: 1, Name: "Haupteingang", Line: "@", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 257, Name: "Serverraum", Line: "A", Number: "A", Type: "Tuer", Active: true, AccessEnabled: true},
 		{Index: 900, Name: "Group Row", Line: "Z", Number: "A", Type: "Gruppe", Active: true, AccessEnabled: true},

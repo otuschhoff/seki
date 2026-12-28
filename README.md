@@ -6,11 +6,11 @@ See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :
 
 ## Architecture (Composable Library + `sekid` Service + `sekictl` CLI)
 
-- **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `TermProto.Engine`).
+- **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `termproto.Engine`).
 - **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`badge`, `group`, `terminal`, `door`, `orders`, `db`, `config`, `check [preflight|daemon|terminal|db|influx]`, `audit`, `monitor`, `debug [pcap|record|simulate]`). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
 - **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
-  - `TermProto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
+  - `termproto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
   - `adapters/timeaccess` — Adapter for TimeAccess `TimeAccess`: SQL store, crash-safe local `BufferedStore` catch-up spool, direct native `InMemoryTransport` (`DirectProvisioner`), and LegacyBridge-compatible `NetworkTransport` (TCP `:3001`/`:3005` + `SEND.REC`/`PARA.rec`/`ZUTRITT.*`).
   - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows) + live NDJSON event streaming (`sekictl monitor`).
   - `recorder`, `audit` — Rotating, storage-bounded raw UDP I/O recording and persistent daily UTC audit trails (`config-YYYY-MM-DD.ndjson`, `terminal-YYYY-MM-DD.ndjson`).
@@ -29,7 +29,7 @@ daemon, err := seki.New(cfg,
     seki.WithAppPush(false),       // direct Go BookingSink without TCP :3005 or stream*.booking spool
     seki.WithHelperServer(false),  // direct Go SendBatches/SyncDateTime/SyncDST without TCP :3001
     seki.WithInfluxDB(false),      // optional InfluxDB v2 metrics push (controlled via cfg.InfluxDB)
-    seki.WithBookingSink(func(ctx context.Context, ev TermProto.BookingEvent) error {
+    seki.WithBookingSink(func(ctx context.Context, ev termproto.BookingEvent) error {
         // Persist live terminal swipes in-process before DataEightAck
         return myStore.SaveBooking(ctx, ev)
     }),
@@ -57,7 +57,7 @@ make build
 ./bin/sekictl debug pcap re-encode --file capture.pcapng --port 30464
 
 # Run daemon standalone in foreground (no systemd / Windows Service required)
-./bin/sekid -f --config seki.json --bridge-config TimeAccess.json --read-only-terminals
+./bin/sekid -f --config seki.json --bridge-config timeaccess.json --read-only-terminals
 
 # Inspect live daemon, terminals, TimeAccess DB health, and real-time events via sekictl
 ./bin/sekictl check daemon
@@ -166,5 +166,5 @@ GRANT INSERT ON dbo.EREIGNIS             TO [CORP\svc_seki];
   - `seki_terminal`: `online`, `configured`, `packets_in`, `packets_out`, `retransmits`, `bookings_total`, `nacks` (`0x0004`), `config_requests` (reboots), `consecutive_timeouts`, `last_ack_rtt_ms`, and `last_seen_age_s`.
   - `seki_daemon`: `udp_dropped_packets`, `orders_total`, `orders_failed`, `bookings_spooled`, `bookings_pushed`, `bookings_filtered`, `bookings_push_errors`, `buffer_pending_bookings`, and `buffer_replayed_total`.
   - Recommended alerts: active terminal `last_seen_age_s > 2 * alive_timeout` (critical); `buffer_pending_bookings > 0` sustained `> 5m` (critical); `udp_dropped_packets` delta `> 0` (critical); `nacks`, `consecutive_timeouts`, or `config_requests` bursts (warning).
-- **Fuzzing & Differential Verification:** Run `make fuzz` (override duration with `make fuzz FUZZ_TIME=30s`) to fuzz all 6 wire and file parsers (`TermProto`, `helperxml`, `pcapverify`, `adapters/timeaccess`, `charset`, `config`). See [docs/differential-fuzzing.md](docs/differential-fuzzing.md) for the sidecar oracle protocol and documented intentional safety divergences when fuzzing against an external reference implementation.
+- **Fuzzing & Differential Verification:** Run `make fuzz` (override duration with `make fuzz FUZZ_TIME=30s`) to fuzz all 6 wire and file parsers (`termproto`, `helperxml`, `pcapverify`, `adapters/timeaccess`, `charset`, `config`). See [docs/differential-fuzzing.md](docs/differential-fuzzing.md) for the sidecar oracle protocol and documented intentional safety divergences when fuzzing against an external reference implementation.
 - **Windows Production Cutover:** See [docs/windows-cutover.md](docs/windows-cutover.md) for Windows Service SCM setup, `pktmon` passive shadow validation, single-terminal canary cutover checklist, and <60-second rollback steps.

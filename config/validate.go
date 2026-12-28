@@ -157,7 +157,7 @@ func validateOneTerminal(i int, t TerminalConfig, seenIP map[netip.Addr]struct{}
 	}
 	seenIP[canonIP] = struct{}{}
 
-	primaryAddr := t.TermProtoAddress()
+	primaryAddr := t.TerminalAddress()
 	if _, dup := seenAddr[primaryAddr]; dup {
 		return fmt.Errorf("duplicate TermProto address %q (GID=%d DID=%d)", primaryAddr, t.GID, t.DID)
 	}
@@ -181,7 +181,7 @@ func (c Config) validateAccessEntries() error {
 		if d.GID < 0 || d.GID > MaxTermProtoID || d.DID < 0 || d.DID > MaxTermProtoID {
 			return fmt.Errorf("door[%d] (%s) GID/DID out of TermProto range 0..%d: %d/%d", i, d.Name, MaxTermProtoID, d.GID, d.DID)
 		}
-		addr := d.TermProtoAddress()
+		addr := d.TerminalAddress()
 		if _, dup := seenDoorAddr[addr]; dup {
 			return fmt.Errorf("duplicate door TermProto address %q (GID=%d DID=%d)", addr, d.GID, d.DID)
 		}

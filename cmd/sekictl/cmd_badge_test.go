@@ -20,13 +20,13 @@ func TestFormatBadgeGroupLabelTrimming(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
-		entry TimeAccess.BadgeDirectoryEntry
+		entry timeaccess.BadgeDirectoryEntry
 		want  string
 	}{
-		{"id-and-name", TimeAccess.BadgeDirectoryEntry{AccessGroup: " 1 ", AccessGroupName: " Engineering "}, "1 (Engineering)"},
-		{"id-only", TimeAccess.BadgeDirectoryEntry{AccessGroup: " 02 ", AccessGroupName: "   "}, "02"},
-		{"name-only", TimeAccess.BadgeDirectoryEntry{AccessGroup: " ", AccessGroupName: "Visitors"}, "Visitors"},
-		{"both-empty", TimeAccess.BadgeDirectoryEntry{}, ""},
+		{"id-and-name", timeaccess.BadgeDirectoryEntry{AccessGroup: " 1 ", AccessGroupName: " Engineering "}, "1 (Engineering)"},
+		{"id-only", timeaccess.BadgeDirectoryEntry{AccessGroup: " 02 ", AccessGroupName: "   "}, "02"},
+		{"name-only", timeaccess.BadgeDirectoryEntry{AccessGroup: " ", AccessGroupName: "Visitors"}, "Visitors"},
+		{"both-empty", timeaccess.BadgeDirectoryEntry{}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,7 +43,7 @@ func TestFormatBadgeGroupLabelTrimming(t *testing.T) {
 // row toning semantics.
 func TestFilterBadgeRowsConformity(t *testing.T) {
 	t.Parallel()
-	entries := []TimeAccess.BadgeDirectoryEntry{
+	entries := []timeaccess.BadgeDirectoryEntry{
 		{
 			BadgeID: " 00113 ", CompanyID: 1, CompanyName: "Example GmbH", EmployeeNo: 10042,
 			DisplayName: "Müller", FirstName: "Alice", ADUsername: "amuller",
@@ -164,7 +164,7 @@ func TestBadgeDirectoryColumnsWideToggle(t *testing.T) {
 }
 
 type badgeTestDB struct {
-	badges []TimeAccess.BadgeDirectoryEntry
+	badges []timeaccess.BadgeDirectoryEntry
 }
 
 func (b *badgeTestDB) DBConfig() control.DBConfigResponse {
@@ -175,11 +175,13 @@ func (b *badgeTestDB) DBHealth(context.Context) control.DBHealthResponse {
 	return control.DBHealthResponse{Configured: true, Reachable: true}
 }
 func (b *badgeTestDB) TriggerSync(context.Context) error { return nil }
-func (b *badgeTestDB) ListBadges(context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+func (b *badgeTestDB) ListBadges(context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
 	return b.badges, nil
 }
 
-func (b *badgeTestDB) ListSQLTerminals(context.Context) ([]TimeAccess.Terminal, error) { return nil, nil }
+func (b *badgeTestDB) ListSQLTerminals(context.Context) ([]timeaccess.Terminal, error) {
+	return nil, nil
+}
 
 // TestBadgesListCmdEndToEndIPC verifies `sekictl badge list` end-to-end over
 // live control IPC, including -w/--wide column visibility, --search, and ANSI
@@ -190,7 +192,7 @@ func TestBadgesListCmdEndToEndIPC(t *testing.T) {
 	sock := filepath.Join(dir, "sekid.sock")
 	cfg := config.DefaultConfig()
 	srv := control.NewServer(sock, "0.5.25-test", &stubDaemon{cfg: cfg}, &badgeTestDB{
-		badges: []TimeAccess.BadgeDirectoryEntry{
+		badges: []timeaccess.BadgeDirectoryEntry{
 			{
 				BadgeID: "00113", CompanyID: 1, CompanyName: "Example", EmployeeNo: 42,
 				DisplayName: "Alice\x1b[31mEvil", FirstName: "A", ADUsername: "alice",
@@ -247,6 +249,6 @@ func TestBadgesListCmdEndToEndIPC(t *testing.T) {
 	rootErr.SetErr(io.Discard)
 	rootErr.SetArgs([]string{"--offline", "--config", filepath.Join(dir, "missing.yaml"), "badge", "list"})
 	if err := rootErr.Execute(); err == nil {
-		t.Fatal("expected error when offline badge list has no TimeAccess config")
+		t.Fatal("expected error when offline badge list has no timeaccess config")
 	}
 }

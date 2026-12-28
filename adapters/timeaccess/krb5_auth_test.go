@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"bytes"

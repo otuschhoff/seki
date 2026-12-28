@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"context"
@@ -43,7 +43,7 @@ func (e *Engine) runPerController(ctx context.Context, addrs []string, fn func(a
 		wg.Go(func() {
 			defer func() {
 				if r := recover(); r != nil {
-					e.logger.ErrorContext(ctx, "panic recovered in TermProto controller worker",
+					e.logger.ErrorContext(ctx, "panic recovered in termproto controller worker",
 						"controller", ctrlKey, "panic", r, "stack", string(debug.Stack()))
 					recordErr(fmt.Errorf("controller %q panic: %v", ctrlKey, r))
 				}

@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
-// LegacyBridgeACK is the exact 16-byte UTF-16BE "<ACK>\r\n\0" sent by TimeAccess LegacyBridge legacy-booking-client.
-var LegacyBridgeACK = []byte{
+// bridgeACK is the exact 16-byte UTF-16BE "<ACK>\r\n\0" sent by Legacy Bridge legacy TCP booking client.
+var bridgeACK = []byte{
 	0x00, '<', 0x00, 'A', 0x00, 'C', 0x00, 'K', 0x00, '>', 0x00, '\r', 0x00, '\n', 0x00, 0x00,
 }
 
@@ -61,7 +61,7 @@ func TestBlacklistAndDurableSpool(t *testing.T) {
 		"@@0>9",
 		"@@0U8",
 	} {
-		if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: nonBooking}); err != nil {
+		if err := c.HandleBooking(ctx, termproto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: nonBooking}); err != nil {
 			t.Fatalf("HandleBooking(%q): %v", nonBooking, err)
 		}
 	}
@@ -70,7 +70,7 @@ func TestBlacklistAndDurableSpool(t *testing.T) {
 		"AN0A01261218083000200100113",
 		"CC0B11261218083100200100113",
 	} {
-		if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: booking}); err != nil {
+		if err := c.HandleBooking(ctx, termproto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: booking}); err != nil {
 			t.Fatalf("HandleBooking(%q): %v", booking, err)
 		}
 	}
@@ -122,12 +122,12 @@ func TestReplayPendingSpoolOnRestart(t *testing.T) {
 				return
 			}
 			if line == disconnectFrame {
-				_, _ = conn.Write(LegacyBridgeACK)
+				_, _ = conn.Write(bridgeACK)
 				eofCh <- struct{}{}
 				return
 			}
 			gotCh <- line
-			_, _ = conn.Write(LegacyBridgeACK)
+			_, _ = conn.Write(bridgeACK)
 		}
 	}()
 
@@ -229,7 +229,7 @@ func TestASCIIWireEncodingMode(t *testing.T) {
 	c.Start(ctx)
 	defer c.Stop()
 
-	if err := c.HandleBooking(ctx, TermProto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ B100001"}); err != nil {
+	if err := c.HandleBooking(ctx, termproto.BookingEvent{ReceivedAt: time.Now().UTC(), Record: "@@ B100001"}); err != nil {
 		t.Fatalf("HandleBooking: %v", err)
 	}
 	select {

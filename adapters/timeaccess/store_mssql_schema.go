@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"context"
@@ -23,13 +23,13 @@ const (
 	sqlPermDelete = "DELETE"
 )
 
-type TimeAccessTableSpec struct {
+type timeaccessTableSpec struct {
 	table string
 	perms []string
 }
 
-func requiredTimeAccessTableSpecs() []TimeAccessTableSpec {
-	return []TimeAccessTableSpec{
+func requiredTimeAccessTableSpecs() []timeaccessTableSpec {
+	return []timeaccessTableSpec{
 		{"dbo.TERMINALS", []string{sqlPermSelect}},
 		{"dbo.PERSONAL", []string{sqlPermSelect}},
 		{"dbo.ZUTRITT", []string{sqlPermSelect}},
@@ -74,7 +74,7 @@ FROM (VALUES
 
 	rows, err := s.db.QueryContext(checkCtx, q)
 	if err != nil {
-		return nil, fmt.Errorf("verify TimeAccess schema: %w", err)
+		return nil, fmt.Errorf("verify timeaccess schema: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 

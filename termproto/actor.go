@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"context"
@@ -453,7 +453,7 @@ func (a *terminalActor) processNewDataEight(ctx context.Context, pkt Packet) boo
 	// Handle terminal U8 time-sync request internally: acknowledge DataEight
 	// immediately and enqueue "<addr> U1YYMMDDHHMMSS" without forwarding U8 as a booking.
 	if len(rec) >= timeRequestMinLen && strings.TrimSpace(rec[recordTypeIdx:]) == TimeRequestSuffix {
-		reqAddr := a.cfg.TermProtoAddress()
+		reqAddr := a.cfg.TerminalAddress()
 		if ok {
 			reqAddr = rec[:AddrLen]
 		}
@@ -690,11 +690,11 @@ func (a *terminalActor) SendRecord(ctx context.Context, record string) (uint16, 
 
 var (
 	// ErrUnknownTerminal is returned when a record targets an unconfigured terminal.
-	ErrUnknownTerminal = errors.New("TermProto: unknown terminal")
+	ErrUnknownTerminal = errors.New("termproto: unknown terminal")
 	// ErrEngineStarted is returned when Engine.Start is called more than once.
-	ErrEngineStarted = errors.New("TermProto: engine already started")
+	ErrEngineStarted = errors.New("termproto: engine already started")
 	// ErrEngineStopped is returned when operations target a stopped engine or actor.
-	ErrEngineStopped = errors.New("TermProto: engine stopped")
+	ErrEngineStopped = errors.New("termproto: engine stopped")
 	// ErrEngineNotStarted is returned when UDP transmission is attempted before Engine.Start.
-	ErrEngineNotStarted = errors.New("TermProto: UDP socket not started")
+	ErrEngineNotStarted = errors.New("termproto: UDP socket not started")
 )

@@ -151,11 +151,11 @@ func buildSyntheticPCAP(t *testing.T, udpPayloads [][]byte, port uint16) []byte 
 
 func TestVerifyBytes(t *testing.T) {
 	t.Parallel()
-	p1, _ := TermProto.Encode(TermProto.Packet{Seq: 1, Type: TermProto.BlockConfigRequest, ConfigVersion: 1})
-	p2, _ := TermProto.Encode(TermProto.Packet{Seq: 2, Type: TermProto.BlockDataEight, HasPayload: true, RawPayload: []byte("@@ B0000113")})
-	p3, _ := TermProto.Encode(TermProto.Packet{Seq: 2, Type: TermProto.BlockDataEightAck})
-	p4, _ := TermProto.Encode(TermProto.Packet{Seq: 3, Type: TermProto.BlockDataEleven, LastRecvSeq: 2, DeviceID: 0, HasPayload: true, RawPayload: []byte("@@ Y00000113")})
-	p5, _ := TermProto.Encode(TermProto.Packet{Seq: 3, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
+	p1, _ := termproto.Encode(termproto.Packet{Seq: 1, Type: termproto.BlockConfigRequest, ConfigVersion: 1})
+	p2, _ := termproto.Encode(termproto.Packet{Seq: 2, Type: termproto.BlockDataEight, HasPayload: true, RawPayload: []byte("@@ B0000113")})
+	p3, _ := termproto.Encode(termproto.Packet{Seq: 2, Type: termproto.BlockDataEightAck})
+	p4, _ := termproto.Encode(termproto.Packet{Seq: 3, Type: termproto.BlockDataEleven, LastRecvSeq: 2, DeviceID: 0, HasPayload: true, RawPayload: []byte("@@ Y00000113")})
+	p5, _ := termproto.Encode(termproto.Packet{Seq: 3, Type: termproto.BlockDataAck, AckStatus: termproto.AckStatusOK})
 
 	pcapBytes := buildSyntheticPCAP(t, [][]byte{p1, p2, p3, p4, p5}, 30464)
 	rep, err := VerifyBytes(pcapBytes, 30464)
@@ -173,11 +173,11 @@ func TestVerifyBytes(t *testing.T) {
 func TestPCAPAndPCAPNGFormatsAndLinkTypesConformity(t *testing.T) {
 	t.Parallel()
 	const port uint16 = 30464
-	p1, err := TermProto.Encode(TermProto.Packet{Seq: 1, Type: TermProto.BlockDataEight, HasPayload: true, RawPayload: []byte("@@ B0000113")})
+	p1, err := termproto.Encode(termproto.Packet{Seq: 1, Type: termproto.BlockDataEight, HasPayload: true, RawPayload: []byte("@@ B0000113")})
 	if err != nil {
 		t.Fatalf("Encode p1: %v", err)
 	}
-	p2, err := TermProto.Encode(TermProto.Packet{Seq: 2, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
+	p2, err := termproto.Encode(termproto.Packet{Seq: 2, Type: termproto.BlockDataAck, AckStatus: termproto.AckStatusOK})
 	if err != nil {
 		t.Fatalf("Encode p2: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestPCAPAndPCAPNGFormatsAndLinkTypesConformity(t *testing.T) {
 	if rep.TotalFrames != 5 || rep.UDPMatched != 3 || rep.DecodedOK != 2 || rep.RoundTripExact != 2 || len(rep.DecodeErrors) != 1 {
 		t.Fatalf("unexpected BE PCAP report: %+v", rep)
 	}
-	if len(decoded) != 3 || decoded[0].Payload != "@@ B0000113" || decoded[1].AckStatus != TermProto.AckStatusOK || decoded[2].Error == "" {
+	if len(decoded) != 3 || decoded[0].Payload != "@@ B0000113" || decoded[1].AckStatus != termproto.AckStatusOK || decoded[2].Error == "" {
 		t.Fatalf("unexpected decoded frames: %+v", decoded)
 	}
 

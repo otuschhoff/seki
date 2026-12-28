@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"context"
@@ -15,9 +15,9 @@ import (
 
 func TestSanitizeDSN(t *testing.T) {
 	t.Parallel()
-	dsn := "sqlserver://TimeAccess:SuperSecret123!@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true"
+	dsn := "sqlserver://timeaccess:SuperSecret123!@sql01.corp.example.com:1433?database=TimeAccess&encrypt=true"
 	info := SanitizeDSN(dsn)
-	if info.Server != "sql01.corp.example.com" || info.Port != "1433" || info.Database != "TimeAccess" || info.Username != "TimeAccess" || info.Encrypt != "true" {
+	if info.Server != "sql01.corp.example.com" || info.Port != "1433" || info.Database != "TimeAccess" || info.Username != "timeaccess" || info.Encrypt != "true" {
 		t.Fatalf("unexpected DSNInfo: %+v", info)
 	}
 	if info.RedactedDSN == "" || info.RedactedDSN == dsn {

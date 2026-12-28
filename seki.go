@@ -16,12 +16,12 @@ import (
 
 	"github.com/otuschhoff/seki/apppush"
 	"github.com/otuschhoff/seki/audit"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/helperxml"
 	"github.com/otuschhoff/seki/influx"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -43,7 +43,7 @@ type daemonOpts struct {
 	logger          *slog.Logger
 	readOnlySet     bool
 	readOnly        bool
-	extraSinks      []TermProto.BookingSink
+	extraSinks      []termproto.BookingSink
 	appPushEnabled  *bool
 	helperEnabled   *bool
 	influxEnabled   *bool
@@ -72,7 +72,7 @@ func WithReadOnly(readOnly bool) Option {
 // terminal booking BEFORE DataEightAck is sent back to the hardware terminal.
 // Returning a non-nil error withholds the ACK so the terminal retries.
 // Multiple WithBookingSink options may be supplied and run in registration order.
-func WithBookingSink(sink TermProto.BookingSink) Option {
+func WithBookingSink(sink termproto.BookingSink) Option {
 	return func(o *daemonOpts) {
 		if sink != nil {
 			o.extraSinks = append(o.extraSinks, sink)
@@ -124,7 +124,7 @@ type Daemon struct {
 	helperEnabled   bool
 
 	pushClient   *apppush.Client
-	engine       *TermProto.Engine
+	engine       *termproto.Engine
 	manager      *orders.Manager
 	rec          *recorder.Recorder
 	auditTrail   *audit.Trail
@@ -193,7 +193,7 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		}
 	}()
 
-	var baseSink TermProto.BookingSink
+	var baseSink termproto.BookingSink
 	if appPushEnabled {
 		if cfg.AppPush.ClientName == "" {
 			cfg.AppPush.ClientName = cfg.ClientName
@@ -220,7 +220,7 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 	return d, nil
 }
 
-func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink TermProto.BookingSink) error {
+func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink termproto.BookingSink) error {
 	var err error
 	d.rec, err = recorder.New(cfg.RecordingDir(), cfg.Recording.Enabled, cfg.Recording.MaxBytes, cfg.Recording.SegmentBytes, o.logger)
 	if err != nil {
@@ -235,9 +235,9 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink Te
 		return fmt.Errorf("init audit trail: %w", err)
 	}
 	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, d.auditTrail)
-	d.engine, err = TermProto.NewEngine(cfg, sink, o.logger)
+	d.engine, err = termproto.NewEngine(cfg, sink, o.logger)
 	if err != nil {
-		return fmt.Errorf("init TermProto engine: %w", err)
+		return fmt.Errorf("init termproto engine: %w", err)
 	}
 	d.engine.SetRawIOHook(d.rec.Record)
 	d.engine.SetConfigAuditHook(d.auditTrail.RecordConfigChange)
@@ -268,8 +268,8 @@ func (d *Daemon) initOptionalServers(cfg config.Config, logger *slog.Logger, hel
 	return nil
 }
 
-func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, extras []TermProto.BookingSink, auditTrail *audit.Trail) TermProto.BookingSink {
-	return func(ctx context.Context, ev TermProto.BookingEvent) error {
+func composeBookingSinks(logger *slog.Logger, primary termproto.BookingSink, extras []termproto.BookingSink, auditTrail *audit.Trail) termproto.BookingSink {
+	return func(ctx context.Context, ev termproto.BookingEvent) error {
 		if auditTrail != nil {
 			auditTrail.RecordTerminalEvent(ev.ReceivedAt, ev.TerminalID, ev.TerminalIP, ev.Seq, ev.Record)
 		}
@@ -287,7 +287,7 @@ func composeBookingSinks(logger *slog.Logger, primary TermProto.BookingSink, ext
 	}
 }
 
-func callBookingSinkSafely(ctx context.Context, logger *slog.Logger, fn TermProto.BookingSink, ev TermProto.BookingEvent) error {
+func callBookingSinkSafely(ctx context.Context, logger *slog.Logger, fn termproto.BookingSink, ev termproto.BookingEvent) error {
 	var err error
 	func() {
 		defer func() {
@@ -319,7 +319,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := d.engine.Start(ctx); err != nil {
 		_ = d.closeStorage()
 		d.stopped = true
-		return fmt.Errorf("start TermProto engine: %w", err)
+		return fmt.Errorf("start termproto engine: %w", err)
 	}
 	d.manager.Start(ctx)
 
@@ -396,7 +396,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 	d.manager.Stop()
 	if err := d.engine.Stop(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("TermProto stop: %w", err))
+		errs = append(errs, fmt.Errorf("termproto stop: %w", err))
 	}
 	if err := d.closeStorage(); err != nil {
 		errs = append(errs, err)
@@ -442,7 +442,7 @@ func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) er
 // ProbeTerminal sends a non-destructive TermProto T8 (program-number read) probe
 // to the terminal at addr and returns its DataAck status code.
 func (d *Daemon) ProbeTerminal(ctx context.Context, addr string) (uint16, error) {
-	ack, _, err := d.engine.SendRecord(ctx, addr, addr+TermProto.ProgramNumberReadCmd)
+	ack, _, err := d.engine.SendRecord(ctx, addr, addr+termproto.ProgramNumberReadCmd)
 	if err != nil {
 		return 0, fmt.Errorf("probe terminal %q: %w", addr, err)
 	}
@@ -568,7 +568,7 @@ func diffConfigSlice[K comparable, V any](oldSlice, newSlice []V, keyFn func(V) 
 func (d *Daemon) ReloadDoors(doors []config.DoorConfig) (int, int, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	added, updated, removed := diffConfigSlice(d.cfg.Doors, doors, config.DoorConfig.TermProtoAddress, doorConfigEqual)
+	added, updated, removed := diffConfigSlice(d.cfg.Doors, doors, config.DoorConfig.TerminalAddress, doorConfigEqual)
 	d.cfg.Doors = append([]config.DoorConfig(nil), doors...)
 	return added, updated, removed
 }
@@ -633,7 +633,7 @@ func (d *Daemon) SetBufferMetrics(src influx.BufferMetricsSource) {
 }
 
 // Health returns a point-in-time snapshot of all configured TermProto terminals.
-func (d *Daemon) Health() []TermProto.TerminalHealth {
+func (d *Daemon) Health() []termproto.TerminalHealth {
 	return d.engine.Health()
 }
 

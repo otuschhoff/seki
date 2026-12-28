@@ -117,10 +117,7 @@ func parseINITerminal(sec string, kv map[string]string, sections map[string]map[
 	if subEnabled {
 		flags |= FlagSubtermSupport
 	}
-	enc := charset.ISO88591
-	if strings.Contains(kv["CharacterSet"], string(charset.DIN66003)) {
-		enc = charset.DIN66003
-	}
+	enc := parseINICharset(kv["CharacterSet"])
 	name := kv["Name"]
 	if name == "" {
 		name = sec
@@ -173,6 +170,13 @@ func parseINISubRange(kv, adapterKV map[string]string, did int) (bool, int) {
 		}
 	}
 	return subEnabled, rangeEnd
+}
+
+func parseINICharset(raw string) charset.Encoding {
+	if strings.Contains(raw, "SpecialEncoding") || strings.Contains(raw, string(charset.DIN66003)) {
+		return charset.DIN66003
+	}
+	return charset.ISO88591
 }
 
 // ImportStreamINI parses a stream*.ini stream configuration file (supporting UTF-16BE,

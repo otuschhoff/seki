@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type fakeHealth struct {
-	items   []TermProto.TerminalHealth
+	items   []termproto.TerminalHealth
 	dropped uint64
 }
 
-func (f fakeHealth) StreamHealth() []TermProto.TerminalHealth { return f.items }
-func (f fakeHealth) DroppedPackets() uint64                 { return f.dropped }
+func (f fakeHealth) StreamHealth() []termproto.TerminalHealth { return f.items }
+func (f fakeHealth) DroppedPackets() uint64                   { return f.dropped }
 
 type fakeOrders struct{ total, failed uint64 }
 
@@ -67,7 +67,7 @@ func TestSenderWriteAndLineProtocol(t *testing.T) {
 		"EXAMPLE",
 		"STREAM01",
 		fakeHealth{
-			items: []TermProto.TerminalHealth{
+			items: []termproto.TerminalHealth{
 				{
 					Name:                "SiteA AC 0000",
 					TerminalID:          "0000",

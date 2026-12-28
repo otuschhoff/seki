@@ -21,8 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -42,7 +42,7 @@ const (
 
 // HealthSource supplies per-terminal runtime health snapshots.
 type HealthSource interface {
-	StreamHealth() []TermProto.TerminalHealth
+	StreamHealth() []termproto.TerminalHealth
 }
 
 // OrderMetrics supplies order queue counters.
@@ -348,7 +348,7 @@ func (s *Sender) appendLineProtocol(b []byte, ts time.Time) []byte {
 	return s.appendDaemonMetrics(b, ns)
 }
 
-func (s *Sender) appendTerminalMetrics(b []byte, health []TermProto.TerminalHealth, ts time.Time, ns int64) []byte {
+func (s *Sender) appendTerminalMetrics(b []byte, health []termproto.TerminalHealth, ts time.Time, ns int64) []byte {
 	for _, h := range health {
 		online := int64(0)
 		if h.Online {

@@ -34,13 +34,13 @@ type fullFakeDB struct {
 	badgeCalls atomic.Int32
 	panicNext  atomic.Bool
 	gate       chan struct{}
-	badges     []TimeAccess.BadgeDirectoryEntry
-	sqlTerms   []TimeAccess.Terminal
-	groups     []TimeAccess.AccessGroup
-	rules      []TimeAccess.AccessRule
+	badges     []timeaccess.BadgeDirectoryEntry
+	sqlTerms   []timeaccess.Terminal
+	groups     []timeaccess.AccessGroup
+	rules      []timeaccess.AccessRule
 }
 
-func (f *fullFakeDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+func (f *fullFakeDB) ListBadges(_ context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
 	if f.panicNext.Swap(false) {
 		panic("simulated DB panic")
 	}
@@ -51,15 +51,15 @@ func (f *fullFakeDB) ListBadges(_ context.Context) ([]TimeAccess.BadgeDirectoryE
 	return f.badges, nil
 }
 
-func (f *fullFakeDB) ListSQLTerminals(_ context.Context) ([]TimeAccess.Terminal, error) {
+func (f *fullFakeDB) ListSQLTerminals(_ context.Context) ([]timeaccess.Terminal, error) {
 	return f.sqlTerms, nil
 }
 
-func (f *fullFakeDB) ListAccessGroups(_ context.Context) ([]TimeAccess.AccessGroup, error) {
+func (f *fullFakeDB) ListAccessGroups(_ context.Context) ([]timeaccess.AccessGroup, error) {
 	return f.groups, nil
 }
 
-func (f *fullFakeDB) ListAccessRules(_ context.Context) ([]TimeAccess.AccessRule, error) {
+func (f *fullFakeDB) ListAccessRules(_ context.Context) ([]timeaccess.AccessRule, error) {
 	return f.rules, nil
 }
 
@@ -96,16 +96,16 @@ func TestControlIPCFullSurfaceAndCoalescing(t *testing.T) {
 	fd.ords = []orders.Order{{ID: "ORDER_20261227210000001", State: orders.StateFinishedOK}}
 	fdb := &fullFakeDB{
 		gate: make(chan struct{}),
-		badges: []TimeAccess.BadgeDirectoryEntry{
+		badges: []timeaccess.BadgeDirectoryEntry{
 			{BadgeID: "00113", DisplayName: "Alice", AccessGroup: "1", Active: true},
 		},
-		sqlTerms: []TimeAccess.Terminal{
+		sqlTerms: []timeaccess.Terminal{
 			{Index: 1, Name: "Main Entry", Type: "Sub", Active: true, AccessEnabled: true},
 		},
-		groups: []TimeAccess.AccessGroup{
+		groups: []timeaccess.AccessGroup{
 			{ID: 1, Code: "01", Name: "Engineering"},
 		},
-		rules: []TimeAccess.AccessRule{
+		rules: []timeaccess.AccessRule{
 			{RuleID: 10, GroupID: 1, TerminalIdx: 0, SubReader: "1000000000000000", FromHHMM: "00:00", ToHHMM: "23:59", DayMask: config.DayMaskAll},
 		},
 	}

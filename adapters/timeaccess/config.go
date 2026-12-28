@@ -1,8 +1,8 @@
-// Package TimeAccess implements an adapter for TimeAccess TimeAccess as a composable
+// Package timeaccess implements an adapter for SQL TimeAccess as a composable
 // Go library that can run either in-memory (embedding seki.Daemon directly with
 // zero TCP :3001/:3005 or file staging) or over file + TCP network against an
 // external TermProto-compatible terminal service.
-package TimeAccess
+package timeaccess
 
 import (
 	"errors"
@@ -30,7 +30,7 @@ const (
 	ModeNetwork TransportMode = "network"
 )
 
-// Config configures the TimeAccess LegacyBridge bridge.
+// Config configures the Legacy Bridge bridge.
 type Config struct {
 	Mode TransportMode `json:"mode"` // "inmem" (default) or "network"
 
@@ -49,17 +49,20 @@ type Config struct {
 	Streams       []string `json:"streams,omitempty"`        // e.g. ["STREAM01"] (empty = auto-discover via ReadStreams)
 
 	// Scheduling & polling intervals:
-	Timezone             string          `json:"timezone,omitempty"`               // IANA timezone for booking timestamps & sync_times (default "Europe/Berlin")
-	SyncTimes            []string        `json:"sync_times"`                       // daily HH:MM list, default 04:00..19:00 every 3h
-	PollFlagsInterval    config.Duration `json:"poll_flags_interval"`              // default 10s (FLAGS 5555/5556)
-	BadgeQueueInterval   config.Duration `json:"badge_queue_interval"`             // default 1m (AUSWEISWARTESCHLANGE)
-	OrderPollTimeout     config.Duration `json:"order_poll_timeout"`               // default 60s
-	SendDateTime         bool            `json:"send_date_time"`                   // send DateTimeWrite on sync
-	SendDST              bool            `json:"send_dst"`                         // send DaylightSavingTime on sync
-	WriteAuditLog        bool            `json:"write_audit_log"`                  // append bookings_*.dat locally
-	AuditDir             string          `json:"audit_dir,omitempty"`              // directory for bookings_*.dat & fallback spool
-	BufferFile           string          `json:"buffer_file,omitempty"`            // durable booking catch-up spool path when SQL is down
-	BufferReplayInterval config.Duration `json:"buffer_replay_interval,omitempty"` // default 10s
+	Timezone              string          `json:"timezone,omitempty"`                 // IANA timezone for booking timestamps & sync_times (default "Europe/Berlin")
+	SyncTimes             []string        `json:"sync_times"`                         // daily HH:MM list, default 04:00..19:00 every 3h
+	PollFlagsInterval     config.Duration `json:"poll_flags_interval"`                // default 10s (FLAGS 5555/5556)
+	BadgeQueueInterval    config.Duration `json:"badge_queue_interval"`               // default 1m (AUSWEISWARTESCHLANGE)
+	OrderPollTimeout      config.Duration `json:"order_poll_timeout"`                 // default 60s
+	SendDateTime          bool            `json:"send_date_time"`                     // send DateTimeWrite on sync
+	SendDST               bool            `json:"send_dst"`                           // send DaylightSavingTime on sync
+	WriteAuditLog         bool            `json:"write_audit_log"`                    // append <audit_file_prefix>_YYYYMMDD.dat locally
+	AuditDir              string          `json:"audit_dir,omitempty"`                // directory for daily audit log & fallback spool
+	AuditFilePrefix       string          `json:"audit_file_prefix,omitempty"`        // filename prefix for daily booking audit log (default "bookings")
+	WideNameTerminalTypes []string        `json:"wide_name_terminal_types,omitempty"` // TEART substrings formatted with 175-char Y0 wide-name master records
+	ConflictProcesses     []string        `json:"conflict_processes,omitempty"`       // local service/process name substrings refused at sekid startup
+	BufferFile            string          `json:"buffer_file,omitempty"`              // durable booking catch-up spool path when SQL is down
+	BufferReplayInterval  config.Duration `json:"buffer_replay_interval,omitempty"`   // default 10s
 
 	// Layout describes the fixed-width TerminalDefinition record positions.
 	Layout BookingLayout `json:"booking_layout"`
@@ -101,6 +104,7 @@ func DefaultConfig(mode TransportMode) Config {
 		SendDST:            true,
 		WriteAuditLog:      true,
 		AuditDir:           "./data",
+		AuditFilePrefix:    DefaultAuditFilePrefix,
 		Layout:             DefaultBookingLayout(),
 	}
 	if mode == ModeInMemory {
@@ -113,6 +117,10 @@ const (
 	defaultPollFlagsInterval  = 10 * time.Second
 	defaultBadgeQueueInterval = 1 * time.Minute
 	defaultOrderPollTimeout   = 60 * time.Second
+	// DefaultAuditFilePrefix is the default filename prefix for daily booking
+	// audit logs (<prefix>_YYYYMMDD.dat). Operators needing legacy filenames
+	// may override this via audit_file_prefix in bridge.yaml.
+	DefaultAuditFilePrefix = "bookings"
 )
 
 // EnvSQLDSN is an optional environment variable that overrides Config.SQLDSN
@@ -130,14 +138,14 @@ func LoadConfig(path string) (Config, error) {
 // of fallbackSeki (when non-nil) is injected before validation so standalone
 // `bridge.yaml` files work seamlessly alongside `-c seki.yaml`.
 func LoadConfigWithSeki(path string, fallbackSeki *config.Config) (Config, error) {
-	//nolint:gosec // G304: path is an operator-supplied TimeAccess configuration file path
+	//nolint:gosec // G304: path is an operator-supplied timeaccess configuration file path
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("read TimeAccess config %q: %w", path, err)
+		return Config{}, fmt.Errorf("read timeaccess config %q: %w", path, err)
 	}
 	var cfg Config
 	if err := config.UnmarshalConfig(path, raw, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parse TimeAccess config %q: %w", path, err)
+		return Config{}, fmt.Errorf("parse timeaccess config %q: %w", path, err)
 	}
 	if envDSN := strings.TrimSpace(os.Getenv(EnvSQLDSN)); envDSN != "" {
 		cfg.SQLDSN = envDSN
@@ -148,7 +156,7 @@ func LoadConfigWithSeki(path string, fallbackSeki *config.Config) (Config, error
 		cfg.Seki = &sekiCopy
 	}
 	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("validate TimeAccess config %q: %w", path, err)
+		return Config{}, fmt.Errorf("validate timeaccess config %q: %w", path, err)
 	}
 	return cfg, nil
 }
@@ -169,6 +177,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.AuditDir == "" {
 		c.AuditDir = "./data"
+	}
+	if strings.TrimSpace(c.AuditFilePrefix) == "" {
+		c.AuditFilePrefix = DefaultAuditFilePrefix
 	}
 	if c.ClientName == "" {
 		c.ClientName = "EXAMPLE"
@@ -235,6 +246,9 @@ func (c Config) Validate() error {
 	}
 	if c.OrderPollTimeout <= 0 {
 		return errors.New("order_poll_timeout must be > 0")
+	}
+	if strings.ContainsAny(c.AuditFilePrefix, `/\`) || strings.Contains(c.AuditFilePrefix, "..") {
+		return fmt.Errorf("invalid audit_file_prefix %q: must not contain path separators", c.AuditFilePrefix)
 	}
 	return nil
 }

@@ -15,9 +15,9 @@ import (
 
 // TermProto protocol and serial-adapter configuration constants (56-byte ConfigData block).
 const (
-	TermProtoAddrBase  = '@' // ASCII 64; 2-byte address is (64+GID, 64+DID)
-	MaxTermProtoID     = 63
-	BackupTimeLayout = "15:04"
+	TermProtoAddrBase = '@' // ASCII 64; 2-byte address is (64+GID, 64+DID)
+	MaxTermProtoID    = 63
+	BackupTimeLayout  = "15:04"
 
 	DefaultUDPPort         = 30464
 	DefaultBPS             = 9600
@@ -215,7 +215,7 @@ func (c Config) Location() *time.Location {
 
 // Wire encoding constants for AppPushConfig.WireEncoding.
 const (
-	// WireEncodingUTF16BE matches TimeAccess LegacyBridge legacy-booking-client (Encoding.BigEndianUnicode).
+	// WireEncodingUTF16BE matches Legacy Bridge legacy TCP booking client (Encoding.BigEndianUnicode).
 	WireEncodingUTF16BE = "utf16be"
 	// WireEncodingASCII sends plain UTF-8/ASCII lines (for debugging or non-TimeAccess receivers).
 	WireEncodingASCII = "ascii"
@@ -274,15 +274,16 @@ func (t TerminalConfig) IsDSTExtended() bool {
 	if strings.HasPrefix(strings.TrimSpace(t.ProgramNumber), "660") {
 		return false
 	}
-	if strings.Contains(strings.ToLower(t.Model), "AccessCtrl-9290") {
+	modelLow := strings.ToLower(t.Model)
+	if (strings.Contains(modelLow, "92 90") || strings.Contains(modelLow, "9290")) && !strings.Contains(modelLow, "ac3") {
 		return false
 	}
 	return true
 }
 
-// TermProtoAddress returns the 2-byte TermProto ASCII terminal address prefix
+// TerminalAddress returns the 2-byte TermProto ASCII terminal address prefix
 // (byte(64+GID), byte(64+DID)), e.g. "@@" for 0/0, "A@" for 1/0, "CA" for 3/1.
-func (t TerminalConfig) TermProtoAddress() string {
+func (t TerminalConfig) TerminalAddress() string {
 	return formatTermProtoAddrBytes(t.GID, t.DID)
 }
 

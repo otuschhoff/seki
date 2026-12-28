@@ -22,7 +22,7 @@ func findDoorConfigIndex(doors []config.DoorConfig, query string) (int, error) {
 	for i, d := range doors {
 		teindex := strconv.Itoa(d.GID*config.TEIndexStride + d.DID)
 		if strings.EqualFold(d.DoorID(), q) ||
-			d.TermProtoAddress() == q ||
+			d.TerminalAddress() == q ||
 			teindex == q ||
 			strings.EqualFold(d.Name, q) {
 			matches = append(matches, i)
@@ -125,7 +125,7 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 			})
 			added := cfg.Doors[len(cfg.Doors)-1]
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadDoors,
-				fmt.Sprintf("Added door %s (%s, addr %s) to %s", added.DoorID(), added.Name, added.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Added door %s (%s, addr %s) to %s", added.DoorID(), added.Name, added.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Door display name (required)")
@@ -247,7 +247,7 @@ func newDoorsModifyCmd(opts *rootOpts) *cobra.Command {
 			}
 			updated := cfg.Doors[idx]
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, f.noReload, (*control.Client).ReloadDoors,
-				fmt.Sprintf("Modified door %s (%s, addr %s) in %s", updated.DoorID(), updated.Name, updated.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Modified door %s (%s, addr %s) in %s", updated.DoorID(), updated.Name, updated.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "New door display name")
@@ -283,7 +283,7 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 			removed := cfg.Doors[idx]
 			cfg.Doors = append(cfg.Doors[:idx], cfg.Doors[idx+1:]...)
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadDoors,
-				fmt.Sprintf("Deleted door %s (%s, addr %s) from %s", removed.DoorID(), removed.Name, removed.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Deleted door %s (%s, addr %s) from %s", removed.DoorID(), removed.Name, removed.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")

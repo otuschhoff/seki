@@ -78,7 +78,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&history, "history", defaultMonitorHistory, "Number of recent buffered events to replay on connect")
 	cmd.Flags().StringVar(&level, "level", "info", "Minimum event level: debug, info, warn, error")
-	cmd.Flags().StringVar(&component, "component", "", "Filter by component substring (e.g. TermProto, TimeAccess-bridge, control-ipc)")
+	cmd.Flags().StringVar(&component, "component", "", "Filter by component substring (e.g. termproto, timeaccess-bridge, control-ipc)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit raw NDJSON event lines")
 	_ = cmd.RegisterFlagCompletionFunc("level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		return []string{cmdDebug, "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp

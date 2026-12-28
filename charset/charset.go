@@ -140,7 +140,7 @@ func isASCIIString(s string) bool {
 }
 
 // EncodeUTF16BE encodes a UTF-8 Go string into UTF-16 Big-Endian bytes without a BOM,
-// matching .NET's Encoding.BigEndianUnicode used by TimeAccess LegacyBridge on TCP :3001 and :3005.
+// matching .NET's Encoding.BigEndianUnicode used by Legacy Bridge on TCP :3001 and :3005.
 func EncodeUTF16BE(s string) []byte {
 	return AppendUTF16BE(make([]byte, 0, len(s)*2), s)
 }

@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"bufio"
@@ -131,10 +131,10 @@ type BufferedStore struct {
 // are counted immediately and drained once StartReplay runs.
 func NewBufferedStore(inner Store, bufferPath string, replayInterval time.Duration, logger *slog.Logger) (*BufferedStore, error) {
 	if inner == nil {
-		return nil, errors.New("TimeAccess: inner store is required")
+		return nil, errors.New("timeaccess: inner store is required")
 	}
 	if strings.TrimSpace(bufferPath) == "" {
-		return nil, errors.New("TimeAccess: bufferPath is required")
+		return nil, errors.New("timeaccess: bufferPath is required")
 	}
 	if replayInterval <= 0 {
 		replayInterval = defaultBufferReplayInterval
@@ -151,7 +151,7 @@ func NewBufferedStore(inner Store, bufferPath string, replayInterval time.Durati
 		bufferPath:     bufferPath,
 		offsetPath:     bufferPath + ".offset",
 		replayInterval: replayInterval,
-		logger:         logger.With("component", "TimeAccess-buffer"),
+		logger:         logger.With("component", "timeaccess-buffer"),
 		wakeCh:         make(chan struct{}, 1),
 	}
 	bs.offset = bs.loadOffset()
@@ -225,7 +225,7 @@ func (s *BufferedStore) BufferMetrics() (int64, uint64) {
 func (s *BufferedStore) Ping(ctx context.Context) error {
 	if p, ok := s.inner.(Pinger); ok {
 		if err := p.Ping(ctx); err != nil {
-			return fmt.Errorf("ping TimeAccess store: %w", err)
+			return fmt.Errorf("ping timeaccess store: %w", err)
 		}
 	}
 	return nil
@@ -308,7 +308,7 @@ func (s *BufferedStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, e
 // WriteEvent delegates EREIGNIS logging to the underlying [Store].
 func (s *BufferedStore) WriteEvent(ctx context.Context, level int, msg string) error {
 	if err := s.inner.WriteEvent(ctx, level, msg); err != nil {
-		return fmt.Errorf("write TimeAccess event: %w", err)
+		return fmt.Errorf("write timeaccess event: %w", err)
 	}
 	return nil
 }

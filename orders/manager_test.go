@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type fakeSender struct {
@@ -41,7 +41,7 @@ func (f *fakeSender) IsDSTExtended(addr string) bool {
 	return true
 }
 
-func (f *fakeSender) Health() []TermProto.TerminalHealth {
+func (f *fakeSender) Health() []termproto.TerminalHealth {
 	return nil
 }
 
@@ -50,14 +50,14 @@ func (f *fakeSender) SendRecord(_ context.Context, _ string, record string) (uin
 	f.sent = append(f.sent, record)
 	st := f.status
 	if f.nackMatch != "" && strings.Contains(record, f.nackMatch) {
-		st = TermProto.AckStatusNACK
+		st = termproto.AckStatusNACK
 	}
 	f.mu.Unlock()
 	return st, "", nil
 }
 
 func (f *fakeSender) SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error) {
-	addr, err := TermProto.FormatAddress(gid, did)
+	addr, err := termproto.FormatAddress(gid, did)
 	if err != nil {
 		return 0, "", err
 	}
@@ -93,7 +93,7 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 	}
 	sender := &fakeSender{
 		addrs:  []string{"@@", "@A"},
-		status: TermProto.AckStatusOK, // 0x0003 real hardware ACK
+		status: termproto.AckStatusOK, // 0x0003 real hardware ACK
 	}
 	mgr := NewManager(cfg, store, sender, logger)
 	ctx := t.Context()
@@ -164,7 +164,7 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 	// commit while marking the order FinishedError (matching capture.pcapng seq=15967..15968).
 	sender.mu.Lock()
 	sender.sent = nil
-	sender.status = TermProto.AckStatusOK
+	sender.status = termproto.AckStatusOK
 	sender.nackMatch = ">3lk4"
 	sender.mu.Unlock()
 	zutritt0 := encodeUTF16LEWithBOM("000-00\r\n@@ >3p0100002359\r\n@@ >3lk404000000000000Nebentuer\r\n@@ >9\r\n")
@@ -211,7 +211,7 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 	symlinkPath := filepath.Join(tmpDir, "escape.rec")
 	if err := os.Symlink(outsideFile, symlinkPath); err == nil {
 		sender.mu.Lock()
-		sender.status = TermProto.AckStatusOK
+		sender.status = termproto.AckStatusOK
 		sender.mu.Unlock()
 		o6, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "MasterRecordDownload", File: symlinkPath, GID: -1, DID: -1})
 		if err != nil {

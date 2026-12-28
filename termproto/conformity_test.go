@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"bytes"
@@ -168,7 +168,7 @@ func TestConfigDataWireModeNormalization(t *testing.T) {
 }
 
 // TestConfigDataLiveCaptureGoldenFrame verifies that sending a 6-byte
-// ConfigRequest (000000010309) to TermProto.Engine produces the exact 56-byte
+// ConfigRequest (000000010309) to termproto.Engine produces the exact 56-byte
 // ConfigData payload observed on live controller reconnects (including wire
 // baud code 2 for 9600 bps and wire mode 0x7B = 123 for 7E1) and increments
 // TerminalHealth.ConfigRequests.

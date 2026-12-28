@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -25,7 +25,7 @@ func findDoorController(terminals []config.TerminalConfig, ref string, gid, did 
 	if q := strings.TrimSpace(ref); q != "" {
 		for i := range terminals {
 			tc := &terminals[i]
-			if tc.TerminalID() == q || tc.TermProtoAddress() == q || tc.IP == q || strings.EqualFold(tc.Name, q) {
+			if tc.TerminalID() == q || tc.TerminalAddress() == q || tc.IP == q || strings.EqualFold(tc.Name, q) {
 				return tc
 			}
 		}
@@ -45,7 +45,7 @@ func findDoorController(terminals []config.TerminalConfig, ref string, gid, did 
 func applyControllerMeta(di *DoorInfo, ctrl *config.TerminalConfig) {
 	di.Active = di.Active && !ctrl.Disabled
 	di.ControllerID = ctrl.TerminalID()
-	di.ControllerAddr = ctrl.TermProtoAddress()
+	di.ControllerAddr = ctrl.TerminalAddress()
 	di.ControllerName = ctrl.Name
 	di.ControllerIP = ctrl.IP
 	di.ControllerModel = ctrl.Model
@@ -69,7 +69,7 @@ func applyDoorOverride(di *DoorInfo, dc config.DoorConfig) {
 
 func appendSQLDoorMappings(
 	out []DoorInfo,
-	sqlTerms []TimeAccess.Terminal,
+	sqlTerms []timeaccess.Terminal,
 	doorOverrides map[string]config.DoorConfig,
 	terminals []config.TerminalConfig,
 	seenAddr map[string]struct{},
@@ -78,7 +78,7 @@ func appendSQLDoorMappings(
 		if strings.EqualFold(strings.TrimSpace(st.Type), "Gruppe") {
 			continue
 		}
-		addr, gid, did, ok := st.TermProtoAddress()
+		addr, gid, did, ok := st.TerminalAddress()
 		if !ok {
 			continue
 		}
@@ -119,7 +119,7 @@ func appendConfigDoorMappings(
 	seenAddr map[string]struct{},
 ) []DoorInfo {
 	for _, dc := range doors {
-		addr, err := TermProto.FormatAddress(dc.GID, dc.DID)
+		addr, err := termproto.FormatAddress(dc.GID, dc.DID)
 		if err != nil {
 			continue
 		}
@@ -179,9 +179,10 @@ func appendControllerSlotDoors(
 ) []DoorInfo {
 	for _, tc := range terminals {
 		modelLow := strings.ToLower(tc.Model)
-		modelAccess := strings.Contains(modelLow, "ac3") || strings.Contains(modelLow, "accessctrl")
+		modelAccess := strings.Contains(modelLow, "ac3") || strings.Contains(modelLow, "accessctrl") ||
+			strings.Contains(modelLow, "92 90") || strings.Contains(modelLow, "9290")
 		for _, did := range controllerDoorDIDs(tc) {
-			addr, err := TermProto.FormatAddress(tc.GID, did)
+			addr, err := termproto.FormatAddress(tc.GID, did)
 			if err != nil {
 				continue
 			}
@@ -218,10 +219,10 @@ func appendControllerSlotDoors(
 // When sqlTerms is nil/empty (e.g. without --bridge-config), all configured
 // RS-485 sub-terminal slots from cfg.Terminals are still emitted as config-only
 // entries so door-to-terminal topology remains inspectable offline.
-func BuildDoorMappings(cfg config.Config, sqlTerms []TimeAccess.Terminal) []DoorInfo {
+func BuildDoorMappings(cfg config.Config, sqlTerms []timeaccess.Terminal) []DoorInfo {
 	doorOverrides := make(map[string]config.DoorConfig, len(cfg.Doors))
 	for _, dc := range cfg.Doors {
-		doorOverrides[dc.TermProtoAddress()] = dc
+		doorOverrides[dc.TerminalAddress()] = dc
 	}
 
 	seenAddr := make(map[string]struct{}, len(sqlTerms)+len(cfg.Doors))

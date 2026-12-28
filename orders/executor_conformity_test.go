@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 // flexSender is a configurable RecordSender for testing panics, timeouts,
@@ -48,7 +48,7 @@ func (f *flexSender) IsDSTExtended(addr string) bool {
 	return true
 }
 
-func (f *flexSender) Health() []TermProto.TerminalHealth { return nil }
+func (f *flexSender) Health() []termproto.TerminalHealth { return nil }
 
 func (f *flexSender) SendRecord(ctx context.Context, addr, record string) (uint16, string, error) {
 	f.mu.Lock()
@@ -58,11 +58,11 @@ func (f *flexSender) SendRecord(ctx context.Context, addr, record string) (uint1
 	if cb != nil {
 		return cb(ctx, addr, record)
 	}
-	return TermProto.AckStatusOK, "", nil
+	return termproto.AckStatusOK, "", nil
 }
 
 func (f *flexSender) SendToGIDDID(ctx context.Context, gid, did int, record string) (uint16, string, error) {
-	addr, err := TermProto.FormatAddress(gid, did)
+	addr, err := termproto.FormatAddress(gid, did)
 	if err != nil {
 		return 0, "", err
 	}
@@ -254,9 +254,9 @@ func TestCappedNACKErrorReporting(t *testing.T) {
 		addrs: []string{"@@"},
 		onSend: func(_ context.Context, _, rec string) (uint16, string, error) {
 			if strings.Contains(rec, ">3lk") {
-				return TermProto.AckStatusNACK, "", nil
+				return termproto.AckStatusNACK, "", nil
 			}
-			return TermProto.AckStatusOK, "", nil
+			return termproto.AckStatusOK, "", nil
 		},
 	}
 	mgr, _ := newTestManager(t, sender)
@@ -304,12 +304,12 @@ func TestDynamicDSTRecordsTotalAfterT8(t *testing.T) {
 		addrs:       []string{"@@"},
 		dstExtended: map[string]bool{"@@": true}, // cold start before T8
 		onSend: func(_ context.Context, addr, rec string) (uint16, string, error) {
-			if strings.HasSuffix(rec, TermProto.ProgramNumberReadCmd) {
+			if strings.HasSuffix(rec, termproto.ProgramNumberReadCmd) {
 				sender.mu.Lock()
 				sender.dstExtended[addr] = false // SV1 revealed legacy [660]
 				sender.mu.Unlock()
 			}
-			return TermProto.AckStatusOK, "", nil
+			return termproto.AckStatusOK, "", nil
 		},
 	}
 	mgr, _ := newTestManager(t, sender)
@@ -322,7 +322,7 @@ func TestDynamicDSTRecordsTotalAfterT8(t *testing.T) {
 		t.Fatalf("SubmitOrder DST: %v", err)
 	}
 	got := waitOrderDone(t, mgr, o.ID)
-	if got.State != StateFinishedOK || got.RecordsSent != TermProto.DSTStepsLegacy || got.RecordsTotal != TermProto.DSTStepsLegacy {
+	if got.State != StateFinishedOK || got.RecordsSent != termproto.DSTStepsLegacy || got.RecordsTotal != termproto.DSTStepsLegacy {
 		t.Fatalf("expected 4/4 legacy DST records after dynamic T8 flip, got %+v", got)
 	}
 	recs := sender.sentRecords()
@@ -346,7 +346,7 @@ func TestWorkerSurvivesPanicAndTimeout(t *testing.T) {
 				<-ctx.Done()
 				return 0, "", ctx.Err()
 			default:
-				return TermProto.AckStatusOK, "", nil
+				return termproto.AckStatusOK, "", nil
 			}
 		},
 	}
@@ -403,7 +403,7 @@ func TestPendingFilelessSyncCoalescing(t *testing.T) {
 			if strings.Contains(rec, " U1") {
 				dtCalls.Add(1)
 			}
-			return TermProto.AckStatusOK, "", nil
+			return termproto.AckStatusOK, "", nil
 		},
 	}
 	mgr, _ := newTestManager(t, sender)

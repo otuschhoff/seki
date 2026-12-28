@@ -29,20 +29,20 @@ func TestFormatDayMask(t *testing.T) {
 
 func TestBuildAccessGroups(t *testing.T) {
 	t.Parallel()
-	groups := []TimeAccess.AccessGroup{
+	groups := []timeaccess.AccessGroup{
 		{ID: 1, Code: "1", Name: "All Access"},
 		{ID: 12, Code: "12", Name: "IT Server Room"},
 		{ID: 13, Code: "22", Name: "XDisabled"},
 		{ID: 66, Code: "89", Name: "Deleted Group", Deleted: true},
 		{ID: 99, Code: "99", Name: "Empty Group"},
 	}
-	rules := []TimeAccess.AccessRule{
+	rules := []timeaccess.AccessRule{
 		{GroupID: 1, GroupCode: "1", TerminalIdx: 32123, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2020-01-01"},
 		{GroupID: 12, GroupCode: "12", TerminalIdx: 1, FromHHMM: "00:00", ToHHMM: "23:59", DayMask: "1111111", ValidFrom: "2025-03-13"},
 		{GroupID: 12, GroupCode: "12", TerminalIdx: 256, FromHHMM: "06:00", ToHHMM: "20:00", DayMask: "1111100", ValidFrom: "2025-03-13"},
 		{GroupID: 13, GroupCode: "22", TerminalIdx: 1, FromHHMM: "10:00", ToHHMM: "10:01", DayMask: "0000000", ValidFrom: "2018-07-17"},
 	}
-	badges := []TimeAccess.BadgeDirectoryEntry{
+	badges := []timeaccess.BadgeDirectoryEntry{
 		{BadgeID: "00113", DisplayName: "Mustermann", AccessGroup: "12", Active: true},
 		{BadgeID: "0", DisplayName: "Inactive", AccessGroup: "12", Active: false},
 	}
@@ -115,8 +115,8 @@ func TestDoorMatchesRule(t *testing.T) {
 
 func TestBuildAccessGroupsExpandsSubReaderMask(t *testing.T) {
 	t.Parallel()
-	groups := []TimeAccess.AccessGroup{{ID: 7, Code: "20", Name: "Guests"}}
-	rules := []TimeAccess.AccessRule{
+	groups := []timeaccess.AccessGroup{{ID: 7, Code: "20", Name: "Guests"}}
+	rules := []timeaccess.AccessRule{
 		{GroupID: 7, GroupCode: "20", TerminalIdx: 256, FromHHMM: "06:00", ToHHMM: "21:00", DayMask: "1111100", SubReader: "0011000000000000", ValidFrom: "2026-12-10"},
 		{GroupID: 7, GroupCode: "20", TerminalIdx: 1290, FromHHMM: "06:00", ToHHMM: "21:00", DayMask: "1111100", SubReader: "0001000000000000", ValidFrom: "2026-12-10"},
 	}

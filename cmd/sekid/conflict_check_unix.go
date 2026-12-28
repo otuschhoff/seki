@@ -9,9 +9,12 @@ import (
 	"strings"
 )
 
-// detectLocalLegacyBridgeProcesses scans /proc/*/comm on Linux/Unix hosts for
-// any running LegacyBridge process (e.g. under Wine or native wrapper).
-func detectLocalLegacyBridgeProcesses() []string {
+// detectLocalConflictingProcesses scans /proc/*/comm on Linux/Unix hosts for
+// any running process matching configured conflict_processes patterns.
+func detectLocalConflictingProcesses(patterns []string) []string {
+	if len(patterns) == 0 {
+		return nil
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
@@ -29,7 +32,7 @@ func detectLocalLegacyBridgeProcesses() []string {
 			continue
 		}
 		comm := strings.TrimSpace(string(raw))
-		if isLegacyBridgeProcessName(comm) {
+		if matchesConflictProcess(comm, patterns) {
 			found = append(found, comm+" (pid "+ent.Name()+")")
 		}
 	}

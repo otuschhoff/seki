@@ -27,7 +27,7 @@ jobs:
 
       - name: Fuzz Smoke Tests
         run: |
-          go test -fuzz=FuzzDecodeAndRoundTrip -fuzztime=3s ./TermProto
+          go test -fuzz=FuzzDecodeAndRoundTrip -fuzztime=3s ./termproto
           go test -fuzz=FuzzHandleXMLAndFraming -fuzztime=3s ./helperxml
           go test -fuzz=FuzzVerifyAndDecodeBytes -fuzztime=3s ./pcapverify
           go test -fuzz=FuzzParseBookingAndNormalizeArchive -fuzztime=3s ./adapters/timeaccess

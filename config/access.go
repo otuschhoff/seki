@@ -48,8 +48,8 @@ func formatTermProtoAddrBytes(gid, did int) string {
 	return string([]byte{byte(TermProtoAddrBase + g), byte(TermProtoAddrBase + d)})
 }
 
-// TermProtoAddress returns the 2-byte TermProto ASCII address for this door.
-func (d DoorConfig) TermProtoAddress() string {
+// TerminalAddress returns the 2-byte TermProto ASCII address for this door.
+func (d DoorConfig) TerminalAddress() string {
 	return formatTermProtoAddrBytes(d.GID, d.DID)
 }
 

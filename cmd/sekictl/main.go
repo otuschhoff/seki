@@ -37,9 +37,9 @@ const (
 	formatJSON = "json"
 	formatYAML = "yaml"
 
-	labelTermProtoAddress = "TermProto Address"
-	labelDisabled       = "Disabled"
-	labelConfigured     = "Configured"
+	labelTerminalAddress = "TermProto Address"
+	labelDisabled        = "Disabled"
+	labelConfigured      = "Configured"
 
 	simStartupDelay = 150 * time.Millisecond
 	isoDateTimeFmt  = "2006-01-02 15:04:05"
@@ -48,7 +48,7 @@ const (
 type rootOpts struct {
 	socket               string
 	configPath           string
-	TimeAccessConfigPath    string
+	timeaccessConfigPath string
 	offlineMode          bool
 	offlineFallbackNoted bool
 	offlineCache         *offlineReader
@@ -112,7 +112,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 
 	root.PersistentFlags().StringVarP(&opts.socket, "socket", "s", control.DefaultEndpoint(), "sekid control socket / Windows named pipe (env: SEKI_CONTROL_SOCKET)")
 	root.PersistentFlags().StringVarP(&opts.configPath, "config", "c", "", "Path to seki.yaml / seki.json (env: SEKI_CONFIG; auto-discovered when sekid is unreachable)")
-	root.PersistentFlags().StringVar(&opts.TimeAccessConfigPath, "TimeAccess-config", "", "Path to bridge.yaml / TimeAccess.json (env: SEKI_BRIDGE_CONFIG; auto-discovered when sekid is unreachable)")
+	root.PersistentFlags().StringVar(&opts.timeaccessConfigPath, "bridge-config", "", "Path to bridge.yaml / timeaccess.json (env: SEKI_BRIDGE_CONFIG; auto-discovered when sekid is unreachable)")
 	root.PersistentFlags().BoolVar(&opts.offlineMode, "offline", false, "Inspect local files/config/DB directly without contacting sekid")
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")

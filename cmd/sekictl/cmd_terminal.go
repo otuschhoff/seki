@@ -151,7 +151,7 @@ func terminalDetailRows(t control.TerminalInfo) []tblx.Row {
 	return []tblx.Row{
 		{"Name", t.Name},
 		{"Terminal ID", t.TerminalID},
-		{labelTermProtoAddress, t.Address},
+		{labelTerminalAddress, t.Address},
 		{"IP", t.IP},
 		{"Port", t.Port},
 		{"GID / DID", fmt.Sprintf("%d / %d", t.GID, t.DID)},

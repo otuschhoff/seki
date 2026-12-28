@@ -20,23 +20,24 @@ func TestCheckLocalLegacyBridgeConflict(t *testing.T) {
 	t.Parallel()
 	cfg := config.DefaultConfig()
 	cfg.HostIP = "192.0.2.10"
-	accCfg := TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+	accCfg := timeaccess.DefaultConfig(timeaccess.ModeInMemory)
+	accCfg.ConflictProcesses = []string{"legacysync"}
 
 	// 1. Clean host: no processes, no listeners -> nil.
-	cleanDeps := LegacyBridgeProbeDeps{
-		detectProcesses: func() []string { return nil },
+	cleanDeps := conflictProbeDeps{
+		detectProcesses: func([]string) []string { return nil },
 		probeTCP:        func(context.Context, string) bool { return false },
 	}
 	if err := checkLocalLegacyBridgeConflict(t.Context(), cfg, accCfg, cleanDeps); err != nil {
 		t.Fatalf("expected nil on clean host, got %v", err)
 	}
 
-	// 2. Running LegacyBridge service/process -> ErrLegacyBridgeConflict.
-	procDeps := LegacyBridgeProbeDeps{
-		detectProcesses: func() []string { return []string{"windows-service:TimeAccessLegacyBridge"} },
+	// 2. Running conflicting service/process -> ErrLegacyBridgeConflict.
+	procDeps := conflictProbeDeps{
+		detectProcesses: func([]string) []string { return []string{"windows-service:LegacySyncSvc"} },
 		probeTCP:        func(context.Context, string) bool { return false },
 	}
-	if err := checkLocalLegacyBridgeConflict(t.Context(), cfg, accCfg, procDeps); err == nil || !errors.Is(err, ErrLegacyBridgeConflict) || !strings.Contains(err.Error(), "TimeAccessLegacyBridge") {
+	if err := checkLocalLegacyBridgeConflict(t.Context(), cfg, accCfg, procDeps); err == nil || !errors.Is(err, ErrLegacyBridgeConflict) || !strings.Contains(err.Error(), "LegacySyncSvc") {
 		t.Fatalf("expected ErrLegacyBridgeConflict for running service, got %v", err)
 	}
 
@@ -49,8 +50,8 @@ func TestCheckLocalLegacyBridgeConflict(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 
 	accCfg.BookingListen = ln.Addr().String()
-	tcpDeps := LegacyBridgeProbeDeps{
-		detectProcesses: func() []string { return nil },
+	tcpDeps := conflictProbeDeps{
+		detectProcesses: func([]string) []string { return nil },
 		probeTCP:        probeTCPListenerOpen,
 	}
 	if err := checkLocalLegacyBridgeConflict(t.Context(), cfg, accCfg, tcpDeps); err == nil || !errors.Is(err, ErrLegacyBridgeConflict) || !strings.Contains(err.Error(), ln.Addr().String()) {
@@ -59,19 +60,19 @@ func TestCheckLocalLegacyBridgeConflict(t *testing.T) {
 
 	// 4. End-to-end startTimeAccessBridge refuses startup when BookingListen is already occupied.
 	tmp := t.TempDir()
-	accCfg.Mode = TimeAccess.ModeNetwork
+	accCfg.Mode = timeaccess.ModeNetwork
 	accCfg.AuditDir = tmp
 	accCfg.StagingDir = tmp
 	rawAcc, err := json.Marshal(accCfg)
 	if err != nil {
 		t.Fatalf("marshal accCfg: %v", err)
 	}
-	accPath := filepath.Join(tmp, "TimeAccess.json")
+	accPath := filepath.Join(tmp, "timeaccess.json")
 	if err := os.WriteFile(accPath, rawAcc, 0o600); err != nil {
-		t.Fatalf("write TimeAccess.json: %v", err)
+		t.Fatalf("write timeaccess.json: %v", err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err = startTimeAccessBridge(t.Context(), cfg, daemonFlags{TimeAccessCfgPath: accPath}, logger)
+	_, err = startTimeAccessBridge(t.Context(), cfg, daemonFlags{bridgeCfgPath: accPath}, logger)
 	if !errors.Is(err, ErrLegacyBridgeConflict) {
 		t.Fatalf("expected startTimeAccessBridge to fail with ErrLegacyBridgeConflict, got %v", err)
 	}
@@ -79,18 +80,22 @@ func TestCheckLocalLegacyBridgeConflict(t *testing.T) {
 
 func TestLegacyBridgeHelpers(t *testing.T) {
 	t.Parallel()
-	if !isLegacyBridgeProcessName("TimeAccessLegacyBridge.exe") || !isLegacyBridgeProcessName("LegacySyncSvc") {
-		t.Fatal("expected LegacyBridge/legacysync names to match")
+	patterns := []string{"legacysync", "oldbridge"}
+	if !matchesConflictProcess("LegacySync.exe", patterns) || !matchesConflictProcess("OldBridgeSvc", patterns) {
+		t.Fatal("expected configured conflict process patterns to match")
 	}
-	if isLegacyBridgeProcessName("sekid.exe") || isLegacyBridgeProcessName("sqlservr") {
+	if matchesConflictProcess("sekid.exe", patterns) || matchesConflictProcess("sqlservr", patterns) {
 		t.Fatal("unexpected match on unrelated process name")
+	}
+	if matchesConflictProcess("LegacySync.exe", nil) {
+		t.Fatal("empty pattern list must not match")
 	}
 
 	cfg := config.DefaultConfig()
 	cfg.HostIP = "127.0.0.1"
-	accCfg := TimeAccess.DefaultConfig(TimeAccess.ModeNetwork)
+	accCfg := timeaccess.DefaultConfig(timeaccess.ModeNetwork)
 	accCfg.BookingListen = ":3005"
-	addrs := LegacyBridgeProbeAddrs(cfg, accCfg)
+	addrs := conflictProbeAddrs(cfg, accCfg)
 	if len(addrs) != 1 || addrs[0] != "127.0.0.1:3005" {
 		t.Fatalf("expected deduplicated [127.0.0.1:3005], got %v", addrs)
 	}

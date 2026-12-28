@@ -1,4 +1,4 @@
-package TimeAccess
+package timeaccess
 
 import (
 	"context"
@@ -21,17 +21,17 @@ import (
 )
 
 const (
-	// flagRegenerateAndSend (5555) and flagSendOnly (5556) are TimeAccess LegacyBridge's
+	// flagRegenerateAndSend (5555) and flagSendOnly (5556) are Legacy Bridge's
 	// dbo.FLAGS.FLNR trigger codes for on-demand terminal provisioning.
-	flagRegenerateAndSend  = 5555
-	flagSendOnly           = 5556
-	eventLevelInfo         = 3
-	schedTickInterval      = 30 * time.Second
-	logPrefixRunes         = 4
-	bookingAuditDateLayout = "20060102"
+	flagRegenerateAndSend = 5555
+	flagSendOnly          = 5556
+	eventLevelInfo        = 3
+	schedTickInterval     = 30 * time.Second
+	logPrefixRunes        = 4
+	auditFileDateLayout   = "20060102"
 )
 
-// Bridge synchronizes TimeAccess TimeAccess with TermProto-compatible terminals:
+// Bridge synchronizes SQL TimeAccess with TermProto-compatible terminals:
 //   - Receives live bookings from Seki (in-memory or via TCP :3005) and inserts
 //     them into TimeAccess (BUCHUNGSDATEI / ZUTRITTSDATEN) with optional bookings_*.dat audit log.
 //   - Runs the scheduled provisioning push (SEND.REC, PARA.rec, DateTimeWrite, DST, ZUTRITT.*),
@@ -67,7 +67,7 @@ func NewBridge(cfg Config, store Store, transport Transport, logger *slog.Logger
 		return nil, err
 	}
 	if store == nil {
-		return nil, errors.New("TimeAccess: store is required")
+		return nil, errors.New("timeaccess: store is required")
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -85,7 +85,7 @@ func NewBridge(cfg Config, store Store, transport Transport, logger *slog.Logger
 		loc:       cfg.Location(),
 		store:     store,
 		transport: transport,
-		logger:    logger.With("component", "TimeAccess-bridge", "mode", string(cfg.Mode)),
+		logger:    logger.With("component", "timeaccess-bridge", "mode", string(cfg.Mode)),
 	}, nil
 }
 
@@ -116,7 +116,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	if err := b.transport.Start(runCtx, b.HandleBooking); err != nil {
 		cancel()
-		return fmt.Errorf("start TimeAccess transport: %w", err)
+		return fmt.Errorf("start timeaccess transport: %w", err)
 	}
 	b.cancel = cancel
 	b.started = true
@@ -145,7 +145,7 @@ func (b *Bridge) Stop(ctx context.Context) error {
 	stopErr := b.transport.Stop(ctx)
 	b.closeAuditFile()
 	if stopErr != nil {
-		return fmt.Errorf("stop TimeAccess transport: %w", stopErr)
+		return fmt.Errorf("stop timeaccess transport: %w", stopErr)
 	}
 	return nil
 }
@@ -206,7 +206,11 @@ func (b *Bridge) ensureAuditFileLocked(day string) bool {
 		}
 		b.auditFile = nil
 	}
-	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("bookings_%s.dat", day))
+	prefix := strings.TrimSpace(b.cfg.AuditFilePrefix)
+	if prefix == "" {
+		prefix = DefaultAuditFilePrefix
+	}
+	fname := filepath.Join(b.cfg.AuditDir, fmt.Sprintf("%s_%s.dat", prefix, day))
 	//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational archive access
 	f, err := os.OpenFile(fname, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 	if err != nil {
@@ -221,7 +225,7 @@ func (b *Bridge) ensureAuditFileLocked(day string) bool {
 func (b *Bridge) appendAuditLine(line string) {
 	b.auditMu.Lock()
 	defer b.auditMu.Unlock()
-	day := time.Now().In(b.loc).Format(bookingAuditDateLayout)
+	day := time.Now().In(b.loc).Format(auditFileDateLayout)
 	if !b.ensureAuditFileLocked(day) {
 		return
 	}
@@ -254,6 +258,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 		b.syncsFailed.Add(1)
 		return fmt.Errorf("load terminals: %w", err)
 	}
+	ApplyWideNameTypes(terminals, b.cfg.WideNameTerminalTypes)
 	employees, err := b.store.LoadActiveEmployees(ctx, badgeFilter)
 	if err != nil {
 		b.syncsFailed.Add(1)
@@ -286,7 +291,7 @@ func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) erro
 	// Partial badge-queue pushes only send SEND.REC; full syncs also send PARA.rec, time/DST, and ZUTRITT.*.
 	if len(badgeFilter) > 0 {
 		b.syncsCompleted.Add(1)
-		if err = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
+		if err = b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("timeaccess-seki: partial badge push complete (%d employees)", len(employees))); err != nil {
 			b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 		}
 		return nil
@@ -349,7 +354,7 @@ func (b *Bridge) syncNetworkFullTail(ctx context.Context, employees []Employee, 
 
 	for _, idx := range indices {
 		term := termByIdx[idx]
-		_, gid, did, ok := term.TermProtoAddress()
+		_, gid, did, ok := term.TerminalAddress()
 		if !ok {
 			continue
 		}
@@ -366,7 +371,7 @@ func (b *Bridge) syncNetworkFullTail(ctx context.Context, employees []Employee, 
 		}
 	}
 	b.syncsCompleted.Add(1)
-	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("TimeAccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
+	if err := b.store.WriteEvent(ctx, eventLevelInfo, fmt.Sprintf("timeaccess-seki: full terminal sync complete (%d employees, %d ZUTRITT files)", len(employees), len(indices))); err != nil {
 		b.logger.WarnContext(ctx, "failed writing SQL EREIGNIS event", "err", err)
 	}
 	return nil

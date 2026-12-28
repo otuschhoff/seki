@@ -68,13 +68,13 @@ Windows Server 2019/2022/2025 includes `pktmon` (no third-party driver needed):
 # Filter strictly to TermProto UDP :30464
 pktmon filter remove
 pktmon filter add TermProtoUDP -t UDP -p 30464
-pktmon start --etw -f "C:\Temp\TermProto.etl"
+pktmon start --etw -f "C:\Temp\termproto.etl"
 
 # ... wait across a scheduled sync window (e.g. 04:00 or 10:00) + live swipes ...
 
 pktmon stop
 pktmon filter remove
-pktmon pcapng "C:\Temp\TermProto.etl" -o "C:\Temp\TermProto.pcapng"
+pktmon pcapng "C:\Temp\termproto.etl" -o "C:\Temp\termproto.pcapng"
 ```
 
 > **Kerberos & Windows SSPI:**
@@ -103,7 +103,7 @@ Verify 100% byte-for-byte UDP decode/re-encode parity and line-for-line staging
 
 ```powershell
 # 1. Verify every captured UDP :30464 frame round-trips byte-for-byte
-& "C:\Program Files\seki\sekictl.exe" debug pcap re-encode -f "C:\Temp\TermProto.pcapng"
+& "C:\Program Files\seki\sekictl.exe" debug pcap re-encode -f "C:\Temp\termproto.pcapng"
 
 # 2. Compare live SQL seki generation against legacy staging files & archived bookings
 & "C:\Program Files\seki\sekictl.exe" --offline `
@@ -112,7 +112,7 @@ Verify 100% byte-for-byte UDP decode/re-encode parity and line-for-line staging
   debug diff-sync `
   --send-rec "C:\Terminaldaten\SEND.REC" `
   --zutritt-dir "C:\Terminaldaten" `
-  --pcap "C:\Temp\TermProto.pcapng"
+  --pcap "C:\Temp\termproto.pcapng"
 ```
 
 ### 2.3 Optional Live Mirror Shadow Run (`--read-only-terminals`)
@@ -181,7 +181,7 @@ sc.exe create sekid `
   start= auto `
   DisplayName= "Seki TermProto Access-Control Daemon"
 
-sc.exe description sekid "Pure-Go TermProto UDP :30464 daemon and TimeAccess TimeAccess bridge"
+sc.exe description sekid "Pure-Go TermProto UDP :30464 daemon and SQL TimeAccess bridge"
 sc.exe failure sekid reset= 86400 actions= restart/5000/restart/15000/restart/30000
 ```
 

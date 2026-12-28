@@ -11,19 +11,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/internal/fsutil"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
-	TermProtoFileHeader = "000-00"
-	minRecordLineLen  = TermProto.AddrLen + 1
-	utf16BytesPerUnit = 2
-	crlfLen           = 2
-	scannerInitBuf    = 4096
-	scannerMaxBuf     = 64 * 1024
-	maxStagingFileSz  = 32 * 1024 * 1024 // 32 MiB safety cap for staging files
+	termprotoFileHeader = "000-00"
+	minRecordLineLen    = termproto.AddrLen + 1
+	utf16BytesPerUnit   = 2
+	crlfLen             = 2
+	scannerInitBuf      = 4096
+	scannerMaxBuf       = 64 * 1024
+	maxStagingFileSz    = 32 * 1024 * 1024 // 32 MiB safety cap for staging files
 
 	bomUTF16LE = "\xFF\xFE"
 	bomUTF16BE = "\xFE\xFF"
@@ -82,7 +82,7 @@ func SplitBytes(raw []byte) (SplitResult, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if strings.HasPrefix(line, TermProtoFileHeader) {
+		if strings.HasPrefix(line, termprotoFileHeader) {
 			res.HasResetHeader = true
 			res.Skipped++
 			continue
@@ -91,8 +91,8 @@ func SplitBytes(raw []byte) (SplitResult, error) {
 			res.Skipped++
 			continue
 		}
-		addr := line[:TermProto.AddrLen]
-		if _, _, ok := TermProto.ParseAddress(addr); !ok {
+		addr := line[:termproto.AddrLen]
+		if _, _, ok := termproto.ParseAddress(addr); !ok {
 			res.Skipped++
 			continue
 		}
@@ -172,7 +172,7 @@ func writeAuditFilesContained(dataDir, client, suffix string, byAddr map[string]
 		return fmt.Errorf("create audit dir %q: %w", relDir, err)
 	}
 	for addr, lines := range byAddr {
-		gid, did, ok := TermProto.ParseAddress(addr)
+		gid, did, ok := termproto.ParseAddress(addr)
 		if !ok {
 			continue
 		}
@@ -224,7 +224,7 @@ func WriteAuditFiles(dir, suffix string, byAddr map[string][]string) error {
 		return fmt.Errorf("create audit dir %q: %w", dir, err)
 	}
 	for addr, lines := range byAddr {
-		gid, did, ok := TermProto.ParseAddress(addr)
+		gid, did, ok := termproto.ParseAddress(addr)
 		if !ok {
 			continue
 		}

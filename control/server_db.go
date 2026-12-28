@@ -198,10 +198,10 @@ func (s *Server) handleDBDoors(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) loadDBGroups(ctx context.Context, grpProv DBAccessGroupProvider, cfg config.Config) ([]AccessGroupInfo, error) {
 	var (
-		sqlGroups []TimeAccess.AccessGroup
-		rules     []TimeAccess.AccessRule
-		badges    []TimeAccess.BadgeDirectoryEntry
-		sqlTerms  []TimeAccess.Terminal
+		sqlGroups []timeaccess.AccessGroup
+		rules     []timeaccess.AccessRule
+		badges    []timeaccess.BadgeDirectoryEntry
+		sqlTerms  []timeaccess.Terminal
 		gErr      error
 		rErr      error
 		bErr      error

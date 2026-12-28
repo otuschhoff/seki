@@ -82,19 +82,19 @@ func (a *groupRuleAccumulator) recordWindow(fromHHMM, toHHMM, days, validFrom st
 }
 
 func mergeAccessGroupCatalog(
-	groups []TimeAccess.AccessGroup,
+	groups []timeaccess.AccessGroup,
 	cfgGroupsByID map[int]config.AccessGroupConfig,
-	rulesByGroup map[int][]TimeAccess.AccessRule,
+	rulesByGroup map[int][]timeaccess.AccessRule,
 	cfgRulesByGroup map[int][]config.AccessRuleConfig,
-) map[int]TimeAccess.AccessGroup {
-	byID := make(map[int]TimeAccess.AccessGroup, len(groups)+len(cfgGroupsByID))
+) map[int]timeaccess.AccessGroup {
+	byID := make(map[int]timeaccess.AccessGroup, len(groups)+len(cfgGroupsByID))
 	for _, g := range groups {
 		byID[g.ID] = g
 	}
 	for gid, cg := range cfgGroupsByID {
 		existing, ok := byID[gid]
 		if !ok {
-			existing = TimeAccess.AccessGroup{ID: gid, Code: strconv.Itoa(gid)}
+			existing = timeaccess.AccessGroup{ID: gid, Code: strconv.Itoa(gid)}
 		}
 		if code := strings.TrimSpace(cg.Code); code != "" {
 			existing.Code = code
@@ -110,12 +110,12 @@ func mergeAccessGroupCatalog(
 			if len(rs) > 0 {
 				code = rs[0].GroupCode
 			}
-			byID[gid] = TimeAccess.AccessGroup{ID: gid, Code: code}
+			byID[gid] = timeaccess.AccessGroup{ID: gid, Code: code}
 		}
 	}
 	for gid := range cfgRulesByGroup {
 		if _, ok := byID[gid]; !ok {
-			byID[gid] = TimeAccess.AccessGroup{ID: gid, Name: fmt.Sprintf("Group %d", gid)}
+			byID[gid] = timeaccess.AccessGroup{ID: gid, Name: fmt.Sprintf("Group %d", gid)}
 		}
 	}
 	return byID
@@ -140,7 +140,7 @@ func resolveConfigDoorTarget(doors []DoorInfo, doorSpec string) (DoorInfo, bool)
 	return DoorInfo{}, false
 }
 
-func appendSQLGroupRules(acc *groupRuleAccumulator, grules []TimeAccess.AccessRule, doorByIdx map[int]DoorInfo) {
+func appendSQLGroupRules(acc *groupRuleAccumulator, grules []timeaccess.AccessRule, doorByIdx map[int]DoorInfo) {
 	for _, r := range grules {
 		days := FormatDayMask(r.DayMask)
 		acc.recordWindow(r.FromHHMM, r.ToHHMM, days, r.ValidFrom, true)
@@ -180,7 +180,7 @@ func appendSQLGroupRules(acc *groupRuleAccumulator, grules []TimeAccess.AccessRu
 }
 
 func (a *groupRuleAccumulator) appendResolvedSQLDoor(
-	r TimeAccess.AccessRule,
+	r timeaccess.AccessRule,
 	baseRuleID, days string,
 	targetIdx int,
 	subReader string,
@@ -260,7 +260,7 @@ func appendConfigGroupRules(acc *groupRuleAccumulator, cgrules []config.AccessRu
 	}
 }
 
-func resolveAccessGroupState(g TimeAccess.AccessGroup, cg config.AccessGroupConfig, hasCfgGroup bool, totalRules int, hasEnabledDays bool) string {
+func resolveAccessGroupState(g timeaccess.AccessGroup, cg config.AccessGroupConfig, hasCfgGroup bool, totalRules int, hasEnabledDays bool) string {
 	switch {
 	case hasCfgGroup && cg.Disabled != nil && *cg.Disabled:
 		return AccessGroupStateDisabled
@@ -276,10 +276,10 @@ func resolveAccessGroupState(g TimeAccess.AccessGroup, cg config.AccessGroupConf
 }
 
 func buildOneAccessGroup(
-	g TimeAccess.AccessGroup,
-	grules []TimeAccess.AccessRule,
+	g timeaccess.AccessGroup,
+	grules []timeaccess.AccessRule,
 	cgrules []config.AccessRuleConfig,
-	members []TimeAccess.BadgeDirectoryEntry,
+	members []timeaccess.BadgeDirectoryEntry,
 	doors []DoorInfo,
 	doorByIdx map[int]DoorInfo,
 	accessDoorsCount int,
@@ -337,9 +337,9 @@ func buildOneAccessGroup(
 // badge/user assignments, mapped doors, and optional config-managed access
 // groups/rules into rich AccessGroupInfo records.
 func BuildAccessGroups(
-	groups []TimeAccess.AccessGroup,
-	rules []TimeAccess.AccessRule,
-	badges []TimeAccess.BadgeDirectoryEntry,
+	groups []timeaccess.AccessGroup,
+	rules []timeaccess.AccessRule,
+	badges []timeaccess.BadgeDirectoryEntry,
 	doors []DoorInfo,
 	cfgGroups []config.AccessGroupConfig,
 	cfgRules []config.AccessRuleConfig,
@@ -353,7 +353,7 @@ func BuildAccessGroups(
 		}
 	}
 
-	rulesByGroup := make(map[int][]TimeAccess.AccessRule, len(groups))
+	rulesByGroup := make(map[int][]timeaccess.AccessRule, len(groups))
 	for _, r := range rules {
 		rulesByGroup[r.GroupID] = append(rulesByGroup[r.GroupID], r)
 	}
@@ -365,7 +365,7 @@ func BuildAccessGroups(
 	for _, cr := range cfgRules {
 		cfgRulesByGroup[cr.GroupID] = append(cfgRulesByGroup[cr.GroupID], cr)
 	}
-	membersByGroup := make(map[int][]TimeAccess.BadgeDirectoryEntry, len(groups))
+	membersByGroup := make(map[int][]timeaccess.BadgeDirectoryEntry, len(groups))
 	for _, b := range badges {
 		gStr := strings.TrimSpace(b.AccessGroup)
 		if gStr == "" || gStr == "0" {

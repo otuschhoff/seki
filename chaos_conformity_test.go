@@ -17,19 +17,19 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type flakyBookingStore struct {
-	TimeAccess.MemoryStore
+	timeaccess.MemoryStore
 	down     atomic.Bool
 	mu       sync.Mutex
-	inserted []TimeAccess.ParsedBooking
+	inserted []timeaccess.ParsedBooking
 }
 
-func (f *flakyBookingStore) InsertBooking(_ context.Context, b TimeAccess.ParsedBooking) error {
+func (f *flakyBookingStore) InsertBooking(_ context.Context, b timeaccess.ParsedBooking) error {
 	if f.down.Load() {
 		return errors.New("simulated SQL Server outage")
 	}
@@ -75,7 +75,7 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 	// Flaky SQL store wrapped in BufferedStore: starts DOWN (outage!).
 	innerStore := &flakyBookingStore{}
 	innerStore.down.Store(true)
-	bufStore, err := TimeAccess.NewBufferedStore(innerStore, filepath.Join(tmpDir, "bookings.spool"), time.Second, logger)
+	bufStore, err := timeaccess.NewBufferedStore(innerStore, filepath.Join(tmpDir, "bookings.spool"), time.Second, logger)
 	if err != nil {
 		t.Fatalf("NewBufferedStore: %v", err)
 	}
@@ -95,13 +95,13 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 		Timeout:  config.Duration(2 * time.Second),
 	}
 
-	layout := TimeAccess.DefaultBookingLayout()
+	layout := timeaccess.DefaultBookingLayout()
 	d, err := seki.New(
 		cfg,
 		seki.WithLogger(logger),
 		seki.WithAppPush(false),
-		seki.WithBookingSink(func(sctx context.Context, ev TermProto.BookingEvent) error {
-			parsed, perr := TimeAccess.ParseBooking(ev.Record, layout, time.UTC)
+		seki.WithBookingSink(func(sctx context.Context, ev termproto.BookingEvent) error {
+			parsed, perr := timeaccess.ParseBooking(ev.Record, layout, time.UTC)
 			if perr != nil {
 				return perr
 			}
@@ -130,22 +130,22 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 		t.Fatal("missing daemon UDPAddr")
 	}
 
-	sendAndExpect := func(pkt TermProto.Packet, wantType TermProto.BlockType) TermProto.Packet {
+	sendAndExpect := func(pkt termproto.Packet, wantType termproto.BlockType) termproto.Packet {
 		t.Helper()
-		raw, err := TermProto.Encode(pkt)
+		raw, err := termproto.Encode(pkt)
 		if err != nil {
 			t.Fatalf("Encode: %v", err)
 		}
 		if _, err := peerConn.WriteToUDP(raw, srvAddr); err != nil {
 			t.Fatalf("WriteToUDP: %v", err)
 		}
-		var buf [TermProto.MaxPacketLen]byte
+		var buf [termproto.MaxPacketLen]byte
 		_ = peerConn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, _, err := peerConn.ReadFromUDP(buf[:])
 		if err != nil {
 			t.Fatalf("ReadFromUDP want %v: %v", wantType, err)
 		}
-		reply, err := TermProto.Decode(buf[:n])
+		reply, err := termproto.Decode(buf[:n])
 		if err != nil || reply.Type != wantType {
 			t.Fatalf("got reply=(%+v, %v), want type=%v", reply, err, wantType)
 		}
@@ -153,18 +153,18 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 	}
 
 	// 1. Boot #1 + Seq=1 swipe during SQL outage -> spooled to BufferedStore and ACKed.
-	sendAndExpect(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigRequest, ConfigVersion: 1}, TermProto.BlockConfigData)
-	sendAndExpect(TermProto.Packet{
-		Seq: 1, Type: TermProto.BlockDataEight, HasPayload: true,
+	sendAndExpect(termproto.Packet{Seq: 0, Type: termproto.BlockConfigRequest, ConfigVersion: 1}, termproto.BlockConfigData)
+	sendAndExpect(termproto.Packet{
+		Seq: 1, Type: termproto.BlockDataEight, HasPayload: true,
 		RawPayload: charset.Encode("@@0A00261222083000000000010011", charset.ISO88591),
-	}, TermProto.BlockDataEightAck)
+	}, termproto.BlockDataEightAck)
 
 	// 2. Terminal REBOOT (ConfigRequest #2) + post-reboot Seq=1 swipe -> must NOT be dropped as dup!
-	sendAndExpect(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigRequest, ConfigVersion: 1}, TermProto.BlockConfigData)
-	sendAndExpect(TermProto.Packet{
-		Seq: 1, Type: TermProto.BlockDataEight, HasPayload: true,
+	sendAndExpect(termproto.Packet{Seq: 0, Type: termproto.BlockConfigRequest, ConfigVersion: 1}, termproto.BlockConfigData)
+	sendAndExpect(termproto.Packet{
+		Seq: 1, Type: termproto.BlockDataEight, HasPayload: true,
 		RawPayload: charset.Encode("@@0A00261222083100000000010022", charset.ISO88591),
-	}, TermProto.BlockDataEightAck)
+	}, termproto.BlockDataEightAck)
 
 	pending, _ := bufStore.BufferMetrics()
 	if pending != 2 {
@@ -174,7 +174,7 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 	// 3. Outbound DataEleven: peer replies NACK (0x0004) on attempt 1, OK (0x0003) on attempt 2.
 	responderDone := make(chan error, 1)
 	go func() {
-		var buf [TermProto.MaxPacketLen]byte
+		var buf [termproto.MaxPacketLen]byte
 		for attempt := range 2 {
 			_ = peerConn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			n, from, rerr := peerConn.ReadFromUDP(buf[:])
@@ -182,16 +182,16 @@ func TestChaosRebootNACKSQLOutageAndInfluxVisibility(t *testing.T) {
 				responderDone <- rerr
 				return
 			}
-			cmd, derr := TermProto.Decode(buf[:n])
-			if derr != nil || cmd.Type != TermProto.BlockDataEleven {
+			cmd, derr := termproto.Decode(buf[:n])
+			if derr != nil || cmd.Type != termproto.BlockDataEleven {
 				responderDone <- errors.New("expected DataEleven")
 				return
 			}
-			status := TermProto.AckStatusNACK
+			status := termproto.AckStatusNACK
 			if attempt == 1 {
-				status = TermProto.AckStatusOK
+				status = termproto.AckStatusOK
 			}
-			ack, _ := TermProto.Encode(TermProto.Packet{Seq: cmd.Seq, Type: TermProto.BlockDataAck, AckStatus: status})
+			ack, _ := termproto.Encode(termproto.Packet{Seq: cmd.Seq, Type: termproto.BlockDataAck, AckStatus: status})
 			_, _ = peerConn.WriteToUDP(ack, from)
 		}
 		responderDone <- nil

@@ -11,8 +11,8 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -112,7 +112,7 @@ func (t *Terminal) Stop() error {
 
 // SendConfigRequest sends a BlockConfigRequest to seki.
 func (t *Terminal) SendConfigRequest(version uint16) error {
-	raw, err := TermProto.Encode(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigRequest, ConfigVersion: version})
+	raw, err := termproto.Encode(termproto.Packet{Seq: 0, Type: termproto.BlockConfigRequest, ConfigVersion: version})
 	if err != nil {
 		return fmt.Errorf("encode ConfigRequest: %w", err)
 	}
@@ -125,10 +125,10 @@ func (t *Terminal) SendConfigRequest(version uint16) error {
 // SendStatus sends a 68-byte Status heartbeat (expects LivePulse).
 func (t *Terminal) SendStatus() error {
 	t.mu.Lock()
-	t.seq = TermProto.NextSeq(t.seq)
+	t.seq = termproto.NextSeq(t.seq)
 	seq := t.seq
 	t.mu.Unlock()
-	raw, err := TermProto.Encode(TermProto.Packet{Seq: seq, Type: TermProto.BlockDataEight, HasPayload: false})
+	raw, err := termproto.Encode(termproto.Packet{Seq: seq, Type: termproto.BlockDataEight, HasPayload: false})
 	if err != nil {
 		return fmt.Errorf("encode Status: %w", err)
 	}
@@ -141,12 +141,12 @@ func (t *Terminal) SendStatus() error {
 // SendBooking sends a DataEight booking record (expects DataEightAck).
 func (t *Terminal) SendBooking(record string) (uint16, error) {
 	t.mu.Lock()
-	t.seq = TermProto.NextSeq(t.seq)
+	t.seq = termproto.NextSeq(t.seq)
 	seq := t.seq
 	t.mu.Unlock()
-	raw, err := TermProto.Encode(TermProto.Packet{
+	raw, err := termproto.Encode(termproto.Packet{
 		Seq:        seq,
-		Type:       TermProto.BlockDataEight,
+		Type:       termproto.BlockDataEight,
 		HasPayload: true,
 		RawPayload: charset.Encode(record, t.enc),
 	})
@@ -202,37 +202,37 @@ func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
 			t.logger.Error("panic recovered in sim-terminal handler", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
-	pkt, err := TermProto.Decode(raw)
+	pkt, err := termproto.Decode(raw)
 	if err != nil {
 		t.logger.Warn("sim-terminal decode error", "err", err)
 		return
 	}
 	switch pkt.Type {
-	case TermProto.BlockConfigData:
+	case termproto.BlockConfigData:
 		t.mu.Lock()
 		t.configured = true
 		t.mu.Unlock()
-	case TermProto.BlockLivePulse:
+	case termproto.BlockLivePulse:
 		t.mu.Lock()
 		t.livePulses++
 		t.mu.Unlock()
-	case TermProto.BlockDataEightAck:
+	case termproto.BlockDataEightAck:
 		t.mu.Lock()
 		t.ackedSwipes = appendBounded(t.ackedSwipes, pkt.Seq, maxSimHistory)
 		t.mu.Unlock()
-	case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
+	case termproto.BlockDataEleven, termproto.BlockDataTwelve:
 		rec := pkt.PayloadString(t.enc)
 		t.mu.Lock()
 		t.receivedRecs = appendBounded(t.receivedRecs, rec, maxSimHistory)
 		t.mu.Unlock()
-		ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
+		ack, err := termproto.Encode(termproto.Packet{Seq: pkt.Seq, Type: termproto.BlockDataAck, AckStatus: termproto.AckStatusOK})
 		if err == nil {
 			if _, werr := t.conn.WriteToUDP(ack, from); werr != nil {
 				t.logger.Warn("sim-terminal ACK write failed", "peer", from.String(), "seq", pkt.Seq, "err", werr)
 			}
 		}
-	case TermProto.BlockConfigRequest, TermProto.BlockReset, TermProto.BlockDataEight, TermProto.BlockDataAck,
-		TermProto.BlockEncConfigRequest, TermProto.BlockEncDataEight, TermProto.BlockEncDataAck:
+	case termproto.BlockConfigRequest, termproto.BlockReset, termproto.BlockDataEight, termproto.BlockDataAck,
+		termproto.BlockEncConfigRequest, termproto.BlockEncDataEight, termproto.BlockEncDataAck:
 		t.logger.Debug("sim-terminal unhandled block", "type", pkt.Type)
 	default:
 		t.logger.Debug("sim-terminal unknown block", "type", pkt.Type)

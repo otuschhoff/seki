@@ -27,7 +27,7 @@ When running a JVM-based oracle across multiple parallel Go fuzz workers, pass
 ## Recommended Verification Workflow
 
 1. **Deterministic corpus replay first:** Replay all frames from a local
-   `.pcap`/`.pcapng` capture through both `TermProto.DecodeTo` and the reference
+   `.pcap`/`.pcapng` capture through both `termproto.DecodeTo` and the reference
    oracle before starting random mutation.
 2. **Exhaustive boundary sweeps:** Verify all 65,536 `NextSeq` transitions, all
    `(bps, mode)` `ConfigData` combinations, and `DataEleven` payload sizes
@@ -42,15 +42,15 @@ When comparing `seki` against legacy reference implementations, the following
 differences are **intentional safety and correctness improvements** enforced by
 unit and conformity tests. In sustained differential fuzz sweeps, **assert the
 intended `seki` invariant explicitly and return** (for example, asserting
-`errors.Is(goErr, TermProto.ErrPayloadTooLarge)` when `len(payload) == 502`)
+`errors.Is(goErr, termproto.ErrPayloadTooLarge)` when `len(payload) == 502`)
 instead of stopping the sweep on the first known hit (which wastes the remaining
 fuzz budget minimizing an already-documented case) or silently skipping without
 verifying the invariant:
 
 | Area | Legacy / Unhardened Behavior | `seki` Behavior |
 | --- | --- | --- |
-| 5-byte `ConfigRequest` (`0x0001`) | Reads zero-padded `raw[4:6]` past packet end, producing a corrupted `ConfigVersion` | Rejects truncated 5-byte frames with `TermProto.ErrInvalidLength` (only 4 bytes or `>= 6` bytes accepted) |
-| `DataEleven` (`0x0011`) length `>= 502` | Silently omits trailing NUL at 502 bytes and throws out-of-bounds at 503 | Rejects `> 501` payload bytes with `TermProto.ErrPayloadTooLarge` so every frame is NUL-terminated within 512 bytes |
+| 5-byte `ConfigRequest` (`0x0001`) | Reads zero-padded `raw[4:6]` past packet end, producing a corrupted `ConfigVersion` | Rejects truncated 5-byte frames with `termproto.ErrInvalidLength` (only 4 bytes or `>= 6` bytes accepted) |
+| `DataEleven` (`0x0011`) length `>= 502` | Silently omits trailing NUL at 502 bytes and throws out-of-bounds at 503 | Rejects `> 501` payload bytes with `termproto.ErrPayloadTooLarge` so every frame is NUL-terminated within 512 bytes |
 | `DataTwelve` (`0x0012`) trailing padding | Leaves 2 stale trailing `0x00` bytes after shifting header left and crashes at `len >= 496` | Encodes clean `6 + len(payload) + 1` bytes with exact round-trip through `DecodeTo` |
 | `DataAck` (`0x0013`) `DialogAnswer` bytes `>= 0x80` | Decodes using host default charset (corrupting high bytes to `'?'` on UTF-8 Linux) | Preserves exact raw bytes in `Packet.DialogAnswer` and decodes using the terminal's configured encoding |
 | `DataEight` (`0x0008`) without trailing NUL | Unconditionally trims `len - 1`, dropping the final data character | Trims only trailing `0x00` bytes via `copyTrimNULTo`, preserving non-NUL-terminated payloads |

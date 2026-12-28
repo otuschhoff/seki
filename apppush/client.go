@@ -1,5 +1,5 @@
 // Package apppush implements the outbound TCP (:3005) live booking push client
-// to TimeAccess LegacyBridge over the TCP :3005 booking stream protocol,
+// to Legacy Bridge over the TCP :3005 booking stream protocol,
 // with index-3 TermProto blacklist filtering, crash-safe local spooling, UTF-16BE
 // framing, "<-c <Client> -s <Stream>>" connect handshake, 16-byte "<ACK>\r\n\0"
 // acknowledgement handling, and "<-e>" disconnect framing.
@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/internal/fsutil"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const (
@@ -195,7 +195,7 @@ func (c *Client) IsBlacklisted(record string) bool {
 	if len(record) < recordTypeIdx {
 		return false
 	}
-	if len(record) >= 5 && strings.TrimSpace(record[recordTypeIdx:]) == TermProto.TimeRequestSuffix {
+	if len(record) >= 5 && strings.TrimSpace(record[recordTypeIdx:]) == termproto.TimeRequestSuffix {
 		return true
 	}
 	idx := recordTypeIdx
@@ -206,10 +206,10 @@ func (c *Client) IsBlacklisted(record string) bool {
 	return blocked
 }
 
-// HandleBooking implements TermProto.BookingSink. It durably appends the booking
+// HandleBooking implements termproto.BookingSink. It durably appends the booking
 // to the local spool file BEFORE returning nil so the TermProto engine only sends
 // DataEightAck after the swipe is safely persisted.
-func (c *Client) HandleBooking(ctx context.Context, ev TermProto.BookingEvent) error {
+func (c *Client) HandleBooking(ctx context.Context, ev termproto.BookingEvent) error {
 	if c.IsBlacklisted(ev.Record) {
 		c.filteredTotal.Add(1)
 		return nil
@@ -335,7 +335,7 @@ func (c *Client) encodeFrame(payload string) []byte {
 }
 
 // closeConnGracefully sends the legacy protocol's "<-e>" session-end frame before closing
-// the TCP socket so LegacyBridge legacy-booking-client exits cleanly without logging a socket error.
+// the TCP socket so LegacyBridge legacy TCP booking client exits cleanly without logging a socket error.
 func (c *Client) closeConnGracefully(conn net.Conn) {
 	if conn == nil {
 		return
@@ -372,7 +372,7 @@ func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reade
 }
 
 // readReplyLine reads one line from LegacyBridge. In UTF-16BE mode it handles
-// LegacyBridge's 16-byte LegacyBridgeACK ("<ACK>\r\n\0" = 00 3C ... 00 0A 00 00) as well
+// LegacyBridge's 16-byte bridgeACK ("<ACK>\r\n\0" = 00 3C ... 00 0A 00 00) as well
 // as NUL-free "<ACK>\r\n" replies without leaving trailing NUL bytes in the stream.
 func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 	if !c.utf16be {
@@ -386,7 +386,7 @@ func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read UTF-16BE reply line: %w", err)
 	}
-	// Consume an immediately-buffered trailing UTF-16BE NUL (LegacyBridge's 16-byte LegacyBridgeACK).
+	// Consume an immediately-buffered trailing UTF-16BE NUL (LegacyBridge's 16-byte bridgeACK).
 	if reader.Buffered() >= utf16NULPairLen {
 		if peek, err := reader.Peek(utf16NULPairLen); err == nil && peek[0] == 0x00 && peek[1] == 0x00 {
 			_, _ = reader.Discard(utf16NULPairLen)

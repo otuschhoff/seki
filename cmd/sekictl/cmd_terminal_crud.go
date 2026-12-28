@@ -21,7 +21,7 @@ func findTerminalIndex(terminals []config.TerminalConfig, query string) (int, er
 	var matches []int
 	for i, t := range terminals {
 		if t.TerminalID() == q ||
-			t.TermProtoAddress() == q ||
+			t.TerminalAddress() == q ||
 			t.IP == q ||
 			strings.EqualFold(t.Name, q) {
 			matches = append(matches, i)
@@ -121,7 +121,7 @@ func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {
 			})
 			added := cfg.Terminals[len(cfg.Terminals)-1]
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, f.noReload, (*control.Client).ReloadTerminals,
-				fmt.Sprintf("Added terminal %s (%s, %s, addr %s) to %s", added.TerminalID(), added.Name, added.IP, added.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Added terminal %s (%s, %s, addr %s) to %s", added.TerminalID(), added.Name, added.IP, added.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "Terminal display name (required)")
@@ -237,7 +237,7 @@ func newTerminalsModifyCmd(opts *rootOpts) *cobra.Command {
 			cfg.Terminals[idx] = tc
 			updated := cfg.Terminals[idx]
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, f.noReload, (*control.Client).ReloadTerminals,
-				fmt.Sprintf("Modified terminal %s (%s, %s, addr %s) in %s", updated.TerminalID(), updated.Name, updated.IP, updated.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Modified terminal %s (%s, %s, addr %s) in %s", updated.TerminalID(), updated.Name, updated.IP, updated.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "New terminal display name")
@@ -281,7 +281,7 @@ func newTerminalsDeleteCmd(opts *rootOpts) *cobra.Command {
 			removed := cfg.Terminals[idx]
 			cfg.Terminals = append(cfg.Terminals[:idx], cfg.Terminals[idx+1:]...)
 			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadTerminals,
-				fmt.Sprintf("Deleted terminal %s (%s, %s, addr %s) from %s", removed.TerminalID(), removed.Name, removed.IP, removed.TermProtoAddress(), cfgPath))
+				fmt.Sprintf("Deleted terminal %s (%s, %s, addr %s) from %s", removed.TerminalID(), removed.Name, removed.IP, removed.TerminalAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")

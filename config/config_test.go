@@ -15,11 +15,11 @@ func TestDefaultConfigValidates(t *testing.T) {
 	if len(cfg.Terminals) != 5 {
 		t.Fatalf("len(Terminals)=%d, want 5", len(cfg.Terminals))
 	}
-	if got := cfg.Terminals[0].TermProtoAddress(); got != "@@" {
-		t.Fatalf("Terminals[0].TermProtoAddress()=%q, want @@", got)
+	if got := cfg.Terminals[0].TerminalAddress(); got != "@@" {
+		t.Fatalf("Terminals[0].TerminalAddress()=%q, want @@", got)
 	}
-	if got := cfg.Terminals[2].TermProtoAddress(); got != "CA" {
-		t.Fatalf("Terminals[2].TermProtoAddress()=%q, want CA", got)
+	if got := cfg.Terminals[2].TerminalAddress(); got != "CA" {
+		t.Fatalf("Terminals[2].TerminalAddress()=%q, want CA", got)
 	}
 }
 

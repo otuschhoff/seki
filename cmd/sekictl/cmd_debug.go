@@ -13,11 +13,11 @@ import (
 	"github.com/otuschhoff/tblx"
 	"github.com/spf13/cobra"
 
-	"github.com/otuschhoff/seki/termproto"
 	"github.com/otuschhoff/seki/charset"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/pcapverify"
 	"github.com/otuschhoff/seki/sim"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 const defaultPCAPDecodeLimit = 100
@@ -135,16 +135,16 @@ func newDebugPCAPEncodeCmd() *cobra.Command {
 			} else if payload != "" {
 				rawPayload = charset.Encode(payload, charset.ISO88591)
 			}
-			pkt := TermProto.Packet{
+			pkt := termproto.Packet{
 				Seq:        seq,
 				Type:       bt,
 				AckStatus:  ackStatus,
 				HasPayload: len(rawPayload) > 0,
 				RawPayload: rawPayload,
 			}
-			wire, err := TermProto.Encode(pkt)
+			wire, err := termproto.Encode(pkt)
 			if err != nil {
-				return fmt.Errorf("encode TermProto packet: %w", err)
+				return fmt.Errorf("encode termproto packet: %w", err)
 			}
 			if _, err := fmt.Fprintln(cmd.OutOrStdout(), hex.EncodeToString(wire)); err != nil {
 				return fmt.Errorf("write encoded hex: %w", err)
@@ -156,28 +156,28 @@ func newDebugPCAPEncodeCmd() *cobra.Command {
 	cmd.Flags().Uint16Var(&seq, "seq", 1, "TermProto sequence number (uint16)")
 	cmd.Flags().StringVar(&payload, "payload", "", "ASCII/ISO-8859-1 record payload (e.g. '@@ T8')")
 	cmd.Flags().StringVar(&payloadHex, "payload-hex", "", "Raw hex payload bytes (overrides --payload)")
-	cmd.Flags().Uint16Var(&ackStatus, "ack-status", TermProto.AckStatusOK, "AckStatus for dataack packets (default 0x0003)")
+	cmd.Flags().Uint16Var(&ackStatus, "ack-status", termproto.AckStatusOK, "AckStatus for dataack packets (default 0x0003)")
 	return cmd
 }
 
-func parseTermProtoBlockType(name string) (TermProto.BlockType, error) {
+func parseTermProtoBlockType(name string) (termproto.BlockType, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "livepulse", "0x0000":
-		return TermProto.BlockLivePulse, nil
+		return termproto.BlockLivePulse, nil
 	case "configreq", "0x0001":
-		return TermProto.BlockConfigRequest, nil
+		return termproto.BlockConfigRequest, nil
 	case "reset", "0x0003":
-		return TermProto.BlockReset, nil
+		return termproto.BlockReset, nil
 	case "data8", "0x0008":
-		return TermProto.BlockDataEight, nil
+		return termproto.BlockDataEight, nil
 	case "data8ack", "0x0009":
-		return TermProto.BlockDataEightAck, nil
+		return termproto.BlockDataEightAck, nil
 	case "data11", "0x0011":
-		return TermProto.BlockDataEleven, nil
+		return termproto.BlockDataEleven, nil
 	case "data12", "0x0012":
-		return TermProto.BlockDataTwelve, nil
+		return termproto.BlockDataTwelve, nil
 	case "dataack", "0x0013":
-		return TermProto.BlockDataAck, nil
+		return termproto.BlockDataAck, nil
 	default:
 		return 0, fmt.Errorf("unknown TermProto block type %q", name)
 	}

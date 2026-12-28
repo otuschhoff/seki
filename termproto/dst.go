@@ -1,4 +1,4 @@
-package TermProto
+package termproto
 
 import (
 	"fmt"
@@ -86,24 +86,24 @@ func NextDSTTransition(now time.Time, loc *time.Location) (DSTTransition, bool) 
 }
 
 // FormatDSTRecord builds the TermProto E01 Daylight Saving Time parameter record
-// for TermProtoAddr in standard 14-char or extended 23-char TermProto DST format:
+// for termprotoAddr in standard 14-char or extended 23-char TermProto DST format:
 //   - Legacy 14-char format (DSTExtendedEnabled=N, e.g. [660] AccessCtrl-9290):
 //     "<addr> >3E01MMDD00" (e.g. "@@ >3E01032800")
 //   - Extended 23-char format (DSTExtendedEnabled=Y, e.g. [666] AccessCtrl-AC3, [751] TimeTerm-HR1):
 //     "<addr> >3E01MMDD00HHMM±HHMM" (e.g. "A@ >3E010328000200+0100")
 //
 // If loc has no upcoming DST transition, the disabled sentinel ("----------+0000" / "----00") is emitted.
-func FormatDSTRecord(TermProtoAddr string, now time.Time, loc *time.Location, extended bool) string {
+func FormatDSTRecord(termprotoAddr string, now time.Time, loc *time.Location, extended bool) string {
 	tr, ok := NextDSTTransition(now, loc)
 	if !ok {
 		if extended {
-			return TermProtoAddr + dstNoTransitionExtended
+			return termprotoAddr + dstNoTransitionExtended
 		}
-		return TermProtoAddr + dstNoTransitionLegacy
+		return termprotoAddr + dstNoTransitionLegacy
 	}
 	mmdd := tr.PreTransitionWall.Format("0102")
 	if !extended {
-		return fmt.Sprintf("%s >3E01%s00", TermProtoAddr, mmdd)
+		return fmt.Sprintf("%s >3E01%s00", termprotoAddr, mmdd)
 	}
 	hhmm := tr.PreTransitionWall.Format("1504")
 	sign := '+'
@@ -114,21 +114,21 @@ func FormatDSTRecord(TermProtoAddr string, now time.Time, loc *time.Location, ex
 	}
 	offHH := absMin / minutesPerHour
 	offMM := absMin % minutesPerHour
-	return fmt.Sprintf("%s >3E01%s00%s%c%02d%02d", TermProtoAddr, mmdd, hhmm, sign, offHH, offMM)
+	return fmt.Sprintf("%s >3E01%s00%s%c%02d%02d", termprotoAddr, mmdd, hhmm, sign, offHH, offMM)
 }
 
 // BuildDSTFollowupRecords returns the post-T8 TermProto DataEleven records for a
-// Daylight Saving Time synchronization sequence on TermProtoAddr:
+// Daylight Saving Time synchronization sequence on termprotoAddr:
 //   - Extended ([666]/[751]): [>3E01..., >9] (2 follow-up records; 3 total with T8).
 //   - Legacy ([660]):         [>8E01, >3E01..., >9] (3 follow-up records; 4 total with T8).
 //
-// Sharing this builder between TermProto.Engine.SyncDST and orders.Manager keeps
+// Sharing this builder between termproto.Engine.SyncDST and orders.Manager keeps
 // direct in-memory and Helper XML DST sequences strictly identical.
-func BuildDSTFollowupRecords(TermProtoAddr string, now time.Time, loc *time.Location, extended bool) []string {
-	dstRec := FormatDSTRecord(TermProtoAddr, now, loc, extended)
-	commitRec := TermProtoAddr + ParameterCommitCmd
+func BuildDSTFollowupRecords(termprotoAddr string, now time.Time, loc *time.Location, extended bool) []string {
+	dstRec := FormatDSTRecord(termprotoAddr, now, loc, extended)
+	commitRec := termprotoAddr + ParameterCommitCmd
 	if extended {
 		return []string{dstRec, commitRec}
 	}
-	return []string{TermProtoAddr + DSTReadCmd, dstRec, commitRec}
+	return []string{termprotoAddr + DSTReadCmd, dstRec, commitRec}
 }

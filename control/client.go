@@ -151,7 +151,7 @@ func (c *Client) TriggerDBSync(ctx context.Context) error {
 }
 
 // ListBadges returns badge-to-user mappings from TimeAccess.
-func (c *Client) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirectoryEntry, error) {
+func (c *Client) ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
 	var resp BadgesResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/db/badges", nil, &resp)
 	return resp.Badges, err

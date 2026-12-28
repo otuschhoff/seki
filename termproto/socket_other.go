@@ -1,6 +1,6 @@
 //go:build !windows
 
-package TermProto
+package termproto
 
 import "net"
 

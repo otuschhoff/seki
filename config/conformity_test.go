@@ -61,8 +61,8 @@ func TestValidateCanonicalIPv4MappedDuplicateAndAccessHelpers(t *testing.T) {
 
 	// DoorConfig, AccessRuleConfig, TerminalConfig, and Config path/timezone helpers.
 	dc := DoorConfig{GID: 1, DID: 3}
-	if dc.TermProtoAddress() != "AC" || dc.DoorID() != "0103" {
-		t.Fatalf("unexpected DoorConfig helpers: addr=%q id=%q", dc.TermProtoAddress(), dc.DoorID())
+	if dc.TerminalAddress() != "AC" || dc.DoorID() != "0103" {
+		t.Fatalf("unexpected DoorConfig helpers: addr=%q id=%q", dc.TerminalAddress(), dc.DoorID())
 	}
 	r := AccessRuleConfig{GroupID: 4, Door: "0103"}
 	if r.EffectiveID() != "cfg-4-0103" {
