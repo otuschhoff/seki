@@ -40,7 +40,12 @@ When running a JVM-based oracle across multiple parallel Go fuzz workers, pass
 
 When comparing `seki` against legacy reference implementations, the following
 differences are **intentional safety and correctness improvements** enforced by
-unit and conformity tests (allowlist these in any differential harness):
+unit and conformity tests. In sustained differential fuzz sweeps, **assert the
+intended `seki` invariant explicitly and return** (for example, asserting
+`errors.Is(goErr, TermProto.ErrPayloadTooLarge)` when `len(payload) == 502`)
+instead of stopping the sweep on the first known hit (which wastes the remaining
+fuzz budget minimizing an already-documented case) or silently skipping without
+verifying the invariant:
 
 | Area | Legacy / Unhardened Behavior | `seki` Behavior |
 | --- | --- | --- |

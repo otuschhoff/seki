@@ -473,6 +473,10 @@ func EncodeTo(dst []byte, pkt Packet) ([]byte, error) {
 		return buf, nil
 
 	case BlockDataEleven:
+		// Reserve 1 byte for the mandatory trailing 0x00 NUL terminator within
+		// the 512-byte UDP block limit (10B header + max 501B payload + 1B NUL).
+		// Payloads of 502 bytes are intentionally rejected with ErrPayloadTooLarge
+		// rather than emitting an unterminated 512-byte frame.
 		n := DataElevenHdr + len(pkt.RawPayload) + 1
 		if n > MaxPacketLen {
 			return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, n)

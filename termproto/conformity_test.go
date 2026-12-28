@@ -534,7 +534,10 @@ func TestDifferentialEdgeCaseConformity(t *testing.T) {
 
 	t.Run("MaxPayloadBoundaries", func(t *testing.T) {
 		t.Parallel()
-		// DataEleven: 10B header + 501B payload + 1B NUL = 512B.
+		// DataEleven: 10B header + max 501B payload + 1B mandatory NUL = 512B.
+		// A 502B payload would fill all 512B with no room for the trailing NUL
+		// terminator (unhardened implementations omit the NUL at 502B and crash at
+		// 503B), so seki intentionally rejects >= 502B with ErrPayloadTooLarge.
 		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr-1)}); err != nil || len(wire) != MaxPacketLen {
 			t.Fatalf("501B DataEleven = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
 		}

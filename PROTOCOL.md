@@ -37,8 +37,8 @@ All multi-byte integers are **big-endian** (`network byte order`). Sequence numb
 | `0x0003` | `Reset` | Server → Terminal | `4 B` | `[0..1] Seq`, `[2..3] 0x0003` |
 | `0x0008` | `Status` / `DataEight` | Terminal → Server | `68 B` or `>68 B` | `[0..1] Seq`, `[2..3] 0x0008`, `[4..67] StatusHeader[64]`. If `len == 68`: heartbeat (server replies `LivePulse`). If `len > 68`: `[68..len-2]` TermProto record (`ISO-8859-1` or `DIN66003`) + `[len-1] 0x00` NUL (server replies `DataEightAck` **only after** durable spooling) |
 | `0x0009` | `DataEightAck` | Server → Terminal | `4 B` | `[0..1] Seq` (echoes `DataEight.Seq`), `[2..3] 0x0009` |
-| `0x0011` | `DataEleven` | Server → Terminal | `11..512 B` | `[0..1] Seq`, `[2..3] 0x0011`, `[4..5] LastRecvSeq`, `[6..7] 0x0000`, `[8..9] ControllerDID` (`0` for RS-485 master controllers even when payload addresses `@A..@H` / `AA..AP`), `[10..len-2]` TermProto command + `[len-1] 0x00` NUL |
-| `0x0012` | `DataTwelve` | Server → Terminal | `7..512 B` | `[0..1] Seq`, `[2..3] 0x0012`, `[4..5] ControllerDID`, `[6..len-2]` TermProto command + `[len-1] 0x00` NUL |
+| `0x0011` | `DataEleven` | Server → Terminal | `11..512 B` | `[0..1] Seq`, `[2..3] 0x0011`, `[4..5] LastRecvSeq`, `[6..7] 0x0000`, `[8..9] ControllerDID` (`0` for RS-485 master controllers even when payload addresses `@A..@H` / `AA..AP`), `[10..len-2]` TermProto command (max `501 B`; `>= 502 B` is rejected with `ErrPayloadTooLarge` rather than omitting the NUL terminator) + `[len-1] 0x00` NUL |
+| `0x0012` | `DataTwelve` | Server → Terminal | `7..512 B` | `[0..1] Seq`, `[2..3] 0x0012`, `[4..5] ControllerDID`, `[6..len-2]` TermProto command (max `505 B`) + `[len-1] 0x00` NUL |
 | `0x0013` | `DataAck` | Terminal → Server | `≥ 6 B` | `[0..1] Seq` (echoes `DataEleven.Seq`), `[2..3] 0x0013`, `[4..5] AckStatus` (`0x0003` = **ACK OK**, `0x0004` = **NACK**), optional `[6..]` `DialogAnswer` (often `0x00`). On `0x0004` NACK, `TermProto` retries the same `Seq` up to `max_retries` times before returning `AckStatusNACK` so subsequent batch records (such as trailing `>9` commits) still execute. |
 
 #### `ConfigData` (`0x0002`) Wire Field Encodings
