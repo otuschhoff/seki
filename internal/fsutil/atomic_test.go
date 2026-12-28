@@ -3,6 +3,7 @@ package fsutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -22,7 +23,7 @@ func TestAtomicWriteFileCreateAndOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	if st.Mode().Perm() != FilePerm {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != FilePerm {
 		t.Fatalf("perm=%o, want %o", st.Mode().Perm(), FilePerm)
 	}
 

@@ -71,11 +71,16 @@ func TestBufferedStoreOutageAndCatchUp(t *testing.T) {
 		t.Fatalf("expected 0 SQL bookings during outage, got %d", len(mem.RecordedBookings()))
 	}
 
-	// Simulate restart: reopen BufferedStore on the same spool path and verify pending count is preserved.
+	// Simulate restart: close first store cleanly (releasing Windows file handle)
+	// before reopening BufferedStore on the same spool path.
+	if err := bs.Close(); err != nil {
+		t.Fatalf("close bs before restart: %v", err)
+	}
 	bs2, err := NewBufferedStore(mem, bufPath, 50*time.Millisecond, logger)
 	if err != nil {
 		t.Fatalf("reopen NewBufferedStore: %v", err)
 	}
+	defer func() { _ = bs2.Close() }()
 	if st := bs2.Stats(); st.PendingCount != 2 {
 		t.Fatalf("expected 2 pending after restart, got %+v", st)
 	}

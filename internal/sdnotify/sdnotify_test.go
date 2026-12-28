@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -24,6 +25,9 @@ func TestNotifyNoopWithoutEnv(t *testing.T) {
 }
 
 func TestReadyStoppingAndWatchdogOverUnixgram(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd unixgram notify sockets are unsupported on Windows")
+	}
 	sockPath := filepath.Join(t.TempDir(), "notify.sock")
 	ln, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sockPath, Net: "unixgram"})
 	if err != nil {
@@ -80,6 +84,9 @@ func TestReadyStoppingAndWatchdogOverUnixgram(t *testing.T) {
 }
 
 func TestStartWatchdogWithCheckWithholdsOnFailureOrPanic(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd unixgram notify sockets are unsupported on Windows")
+	}
 	sock := filepath.Join(t.TempDir(), "notify.sock")
 	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
 	if err != nil {

@@ -338,6 +338,8 @@ func validateReleaseLinks(releases []changelogRelease, links []changelogLinkDef,
 }
 
 func validateChangelogDocument(raw string) []string {
+	// Normalize CRLF from Windows git checkouts (core.autocrlf=true).
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
 	var errs []string
 	errs = append(errs, checkMarkdownHygiene(raw, lines)...)

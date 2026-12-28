@@ -115,6 +115,11 @@ func (m *Manager) stagingRelPath(filePath string) (string, error) {
 	}
 	targetAbs := cleanTarget
 	if !filepath.IsAbs(targetAbs) {
+		// On Windows, root-relative paths such as "/etc/passwd" or `\Windows\win.ini`
+		// report filepath.IsAbs == false; reject them instead of joining into staging_dir.
+		if strings.HasPrefix(filePath, "/") || strings.HasPrefix(filePath, `\`) {
+			return "", fmt.Errorf("order file %q escapes configured staging_dir %q", filePath, m.cfg.StagingDir)
+		}
 		targetAbs = filepath.Join(rootAbs, targetAbs)
 	}
 	rel, err := filepath.Rel(rootAbs, targetAbs)
