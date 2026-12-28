@@ -5,17 +5,17 @@ import (
 )
 
 const (
-	defaultTerminalModel         = "TermProto Terminal Type-B"
-	defaultProgramNumber       = "751-00-X-001"
+	defaultTerminalModel    = "TermProto Terminal Type-B"
+	defaultProgramNumber    = "751-00-X-001"
 	defaultSubRangeLegacy   = 8
 	defaultSubRangeExtended = 16
-	defaultSiteBGID        = 3
-	defaultSiteBSecondDID  = 2
-	defaultSiteBThirdDID   = 3
+	defaultSiteBGID         = 3
+	defaultSiteBSecondDID   = 2
+	defaultSiteBThirdDID    = 3
 )
 
-// DefaultConfig returns a ready-to-use configuration matching the
-// sample TermProto terminals.
+// DefaultConfig returns a ready-to-use sample configuration with
+// 5 active STREAM01 terminals.
 func DefaultConfig() Config {
 	return Config{
 		ClientName:   "EXAMPLE",

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **PCAP/PCAPNG format & link-layer conformity (`pcapverify`):** Added big-endian PCAPNG Section Header Block byte-order switching, 32-bit block-alignment and trailing-length validation, Interface Description Block (`0x00000001`) + Simple Packet Block (`0x00000003`) parsing, Linux SLL (`113`, `tcpdump -i any`) / SLL2 (`276`), BSD loopback (`DLT_NULL`), raw IPv4/IPv6, stacked 802.1Q/802.1ad QinQ VLANs, IPv6 UDP, and expanded `pcapverify/verify_test.go`.
+- **Simulator `LocalAddr` & lifecycle tests (`sim`):** Added `Terminal.LocalAddr()`, thread-safe idempotent `Start`/`Stop`, and expanded `sim/terminal_test.go`.
 - **GitHub Actions CI & zero-lint repository policy (`.github/workflows/ci.yml`, `.golangci.yml`):** Added automated CI running custom `golangci-lint-report` (with `nilaway`, `gocognit: 20`, `godoclint`, `godot`, `contextcheck`, `containedctx`, `noctx`, `dupl`, `goconst`, `mnd`, `gosec`, `sloglint`, and `wrapcheck`), race-checked tests (`-race -shuffle=on`), and cross-platform builds — achieving **0 lint issues across all 19 repository packages**.
 - **Order execution timeouts, coalescing & zero-copy splitting (`orders`):** Added `Manager.SetOrderTimeout` per-order deadlines, coalescing of redundant pending `DateTimeWrite`/`DaylightSavingTime` orders, NACK storm error capping (`maxBatchSampleErrors = 5`), and zero-copy `orders.SplitBytes`.
 - **Explicit lifecycle sentinel errors (`TermProto`, `helperxml`):** Exported `ErrEngineStarted`, `ErrEngineStopped`, `ErrEngineNotStarted`, `ErrServerStarted`, and `ErrServerStopped` to guard repeated start/stop transitions cleanly.
@@ -26,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Propagated shutdown contexts via `context.WithoutCancel(ctx)`, upgraded `NetworkTransport.handleBookingConn` shutdown to `conn.SetDeadline(time.Now())`, and decomposed high-complexity functions across `config`, `control`, `TermProto`, and `adapters/timeaccess` below cognitive complexity 20.
 
 ### Fixed
+- **Daemon lifecycle, reload race & PCAP/simulator correctness (`seki`, `pcapverify`, `sim`):**
+  - Closed recorder and audit trail file handles via `closeStorage()` on `Daemon.Start` UDP bind failures, serialized `Daemon.ReloadTerminals` with `reloadMu` to prevent engine-vs-config races, deep-copied `*bool` pointers in `Daemon.Config()`, and clarified `WithAppPush` documentation.
+  - Clamped IPv4 packet bounds to `Total Length` (ignoring trailing Ethernet padding), skipped non-initial IPv4 fragments in `pcapverify`, replaced `os.Stat`+`os.ReadFile` with TOCTOU-free `io.LimitReader`, and switched `verifyAndDecode` to stack-buffered `TermProto.DecodeTo`/`EncodeTo`.
+  - Synchronized `sim.Terminal` `Start`/`Stop` state transitions under `t.mu` and deduplicated bounded history shifting with `appendBounded[T]`.
 - **TermProto `ConfigData` (`0x0002`) wire encoding, `0x0004` NACK retries & 4-step legacy DST sync (`TermProto`, `config`, `orders`):**
   - Added `TermProto.EncodeConfigBPS` / `DecodeConfigBPS` (`38400..300` → wire enum `0..7`) and `TermProto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), and extended `config.ImportStreamINI` for serial and subterminal settings.
   - Retried `DataEleven` frames up to `max_retries` on `AckStatusNACK` (`0x0004`) while preserving trailing `>9` commits, and added `<addr> >8E01` DST readback for legacy 14-char `[660]` controllers.

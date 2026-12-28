@@ -28,6 +28,8 @@ type Terminal struct {
 	logger     *slog.Logger
 
 	mu           sync.Mutex
+	started      bool
+	stopped      bool
 	seq          uint16
 	configured   bool
 	receivedRecs []string
@@ -35,6 +37,11 @@ type Terminal struct {
 	livePulses   int
 	wg           sync.WaitGroup
 	cancel       context.CancelFunc
+}
+
+// LocalAddr returns the simulator's bound local UDP address.
+func (t *Terminal) LocalAddr() net.Addr {
+	return t.conn.LocalAddr()
 }
 
 // NewTerminal creates a simulated terminal bound to listenAddr (e.g. "127.0.0.1:0")
@@ -63,22 +70,43 @@ func NewTerminal(listenAddr, serverAddr string, logger *slog.Logger) (*Terminal,
 	}, nil
 }
 
-// Start runs the simulator receive loop.
+// Start runs the simulator receive loop until Stop is called. Calling Start
+// more than once or after Stop is a no-op.
 func (t *Terminal) Start(ctx context.Context) {
+	t.mu.Lock()
+	if t.started || t.stopped {
+		t.mu.Unlock()
+		return
+	}
+	t.started = true
 	runCtx, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
+	t.mu.Unlock()
 	t.wg.Go(func() {
 		t.loop(runCtx)
 	})
 }
 
-// Stop closes the simulated terminal socket.
+// Stop closes the simulated terminal socket and waits for its receive loop to
+// exit. Calling Stop multiple times is safe and idempotent.
 func (t *Terminal) Stop() error {
-	if t.cancel != nil {
-		t.cancel()
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		return nil
+	}
+	t.stopped = true
+	cancel := t.cancel
+	t.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	err := t.conn.Close()
 	t.wg.Wait()
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
 	return err
 }
 
@@ -159,6 +187,15 @@ func (t *Terminal) loop(ctx context.Context) {
 	}
 }
 
+func appendBounded[T any](s []T, val T, limit int) []T {
+	if len(s) >= limit {
+		copy(s, s[1:])
+		s[len(s)-1] = val
+		return s
+	}
+	return append(s, val)
+}
+
 func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -181,22 +218,12 @@ func (t *Terminal) safeHandlePacket(raw []byte, from *net.UDPAddr) {
 		t.mu.Unlock()
 	case TermProto.BlockDataEightAck:
 		t.mu.Lock()
-		if len(t.ackedSwipes) >= maxSimHistory {
-			copy(t.ackedSwipes, t.ackedSwipes[1:])
-			t.ackedSwipes[len(t.ackedSwipes)-1] = pkt.Seq
-		} else {
-			t.ackedSwipes = append(t.ackedSwipes, pkt.Seq)
-		}
+		t.ackedSwipes = appendBounded(t.ackedSwipes, pkt.Seq, maxSimHistory)
 		t.mu.Unlock()
 	case TermProto.BlockDataEleven, TermProto.BlockDataTwelve:
 		rec := pkt.PayloadString(t.enc)
 		t.mu.Lock()
-		if len(t.receivedRecs) >= maxSimHistory {
-			copy(t.receivedRecs, t.receivedRecs[1:])
-			t.receivedRecs[len(t.receivedRecs)-1] = rec
-		} else {
-			t.receivedRecs = append(t.receivedRecs, rec)
-		}
+		t.receivedRecs = appendBounded(t.receivedRecs, rec, maxSimHistory)
 		t.mu.Unlock()
 		ack, err := TermProto.Encode(TermProto.Packet{Seq: pkt.Seq, Type: TermProto.BlockDataAck, AckStatus: TermProto.AckStatusOK})
 		if err == nil {

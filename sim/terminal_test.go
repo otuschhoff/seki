@@ -70,3 +70,88 @@ func TestTerminalRoundTripAndAck(t *testing.T) {
 		t.Fatalf("Snapshot recs=%v, want [@@ T8]", recs)
 	}
 }
+
+func TestTerminalLifecycleBlocksAndBoundedHistory(t *testing.T) {
+	t.Parallel()
+	if _, err := NewTerminal("bad:addr:here", "127.0.0.1:30464", nil); err == nil {
+		t.Fatal("expected error for invalid listenAddr")
+	}
+	if _, err := NewTerminal("127.0.0.1:0", "bad:addr:here", nil); err == nil {
+		t.Fatal("expected error for invalid serverAddr")
+	}
+
+	srvConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer srvConn.Close()
+
+	term, err := NewTerminal("127.0.0.1:0", srvConn.LocalAddr().String(), nil)
+	if err != nil {
+		t.Fatalf("NewTerminal: %v", err)
+	}
+	if term.LocalAddr() == nil {
+		t.Fatal("expected non-nil LocalAddr")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	term.Start(ctx)
+	term.Start(ctx) // idempotent second Start
+
+	// Send Status and Booking and verify sequence increments.
+	if err := term.SendStatus(); err != nil {
+		t.Fatalf("SendStatus: %v", err)
+	}
+	seq, err := term.SendBooking("@@0B11261218083000200100113")
+	if err != nil || seq != 2 {
+		t.Fatalf("SendBooking seq=%d err=%v, want seq=2", seq, err)
+	}
+
+	// Deliver ConfigData, LivePulse, DataEightAck, DataTwelve, and corrupt packet directly.
+	peer := term.LocalAddr().(*net.UDPAddr)
+	sendPkt := func(pkt TermProto.Packet) {
+		t.Helper()
+		raw, err := TermProto.Encode(pkt)
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		if _, err := srvConn.WriteToUDP(raw, peer); err != nil {
+			t.Fatalf("WriteToUDP: %v", err)
+		}
+	}
+	sendPkt(TermProto.Packet{Seq: 0, Type: TermProto.BlockConfigData, Config: &TermProto.ConfigData{BPS: 2, Mode: 123}})
+	sendPkt(TermProto.Packet{Seq: 1, Type: TermProto.BlockLivePulse})
+	sendPkt(TermProto.Packet{Seq: 2, Type: TermProto.BlockDataEightAck})
+	sendPkt(TermProto.Packet{Seq: 3, Type: TermProto.BlockDataTwelve, HasPayload: true, RawPayload: []byte("@@ >9")})
+	_, _ = srvConn.WriteToUDP([]byte{0x01}, peer) // malformed packet must not crash loop
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cfg, recs, acks, pulses := term.Snapshot()
+		if cfg && len(recs) == 1 && len(acks) == 1 && pulses == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for snapshot: cfg=%v recs=%v acks=%v pulses=%d", cfg, recs, acks, pulses)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Context cancellation wakes ReadFromUDP cleanly; double Stop is idempotent.
+	cancel()
+	if err := term.Stop(); err != nil {
+		t.Fatalf("first Stop: %v", err)
+	}
+	if err := term.Stop(); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+
+	// Verify appendBounded ring shift.
+	var s []int
+	for i := range 5 {
+		s = appendBounded(s, i, 3)
+	}
+	if len(s) != 3 || s[0] != 2 || s[2] != 4 {
+		t.Fatalf("appendBounded got %v, want [2 3 4]", s)
+	}
+}

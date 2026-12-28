@@ -445,3 +445,144 @@ func TestDaemonLifecycleAndSinkSafety(t *testing.T) {
 		t.Fatalf("expected empty spool when custom sink panicked, got %q", string(rawSpool))
 	}
 }
+
+func TestDaemonReloadsConfigIsolationAndDirectMethods(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := testConfig(t.TempDir(), "")
+	cfg.HelperListen = ""
+	d, err := seki.New(
+		cfg,
+		seki.WithLogger(logger),
+		seki.WithAppPush(false),
+		seki.WithReadOnly(true),
+		seki.WithShutdownTimeout(2*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("seki.New: %v", err)
+	}
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := d.Start(ctx); !errors.Is(err, seki.ErrDaemonStarted) {
+		t.Fatalf("second Start err=%v, want ErrDaemonStarted", err)
+	}
+
+	// Verify ReloadDoors, ReloadAccessGroups, ReloadAccessRules & Config() deep-copy isolation.
+	accTrue := true
+	addD, updD, remD := d.ReloadDoors([]config.DoorConfig{
+		{Name: "Main", GID: 0, DID: 0, AccessEnabled: &accTrue},
+	})
+	if addD != 1 || updD != 0 || remD != 0 {
+		t.Fatalf("ReloadDoors=(%d,%d,%d), want (1,0,0)", addD, updD, remD)
+	}
+	disFalse := false
+	addG, updG, remG := d.ReloadAccessGroups([]config.AccessGroupConfig{
+		{ID: 1, Code: "01", Name: "Staff", Disabled: &disFalse},
+	})
+	if addG != 1 || updG != 0 || remG != 0 {
+		t.Fatalf("ReloadAccessGroups=(%d,%d,%d), want (1,0,0)", addG, updG, remG)
+	}
+	addR, updR, remR := d.ReloadAccessRules([]config.AccessRuleConfig{
+		{ID: "r1", GroupID: 1, Door: "@@", FromHHMM: "00:00", ToHHMM: "23:59", DayMask: config.DayMaskAll},
+	})
+	if addR != 1 || updR != 0 || remR != 0 {
+		t.Fatalf("ReloadAccessRules=(%d,%d,%d), want (1,0,0)", addR, updR, remR)
+	}
+
+	snap := d.Config()
+	*snap.Doors[0].AccessEnabled = false
+	*snap.AccessGroups[0].Disabled = true
+	snap2 := d.Config()
+	if !*snap2.Doors[0].AccessEnabled || *snap2.AccessGroups[0].Disabled {
+		t.Fatal("mutating Config() snapshot leaked into live daemon config")
+	}
+
+	// Verify ReloadTerminals, read-only direct methods, and accessors.
+	terms := append([]config.TerminalConfig(nil), snap2.Terminals...)
+	terms = append(terms, config.TerminalConfig{
+		Name: "Extra", IP: "127.0.0.2", Port: 0, GID: 1, DID: 0,
+		BPS: 9600, Mode: config.Mode7E1, Encoding: charset.ISO88591,
+	})
+	addT, _, remT, err := d.ReloadTerminals(terms)
+	if err != nil || addT != 1 || remT != 0 {
+		t.Fatalf("ReloadTerminals=(%d,_,%d) err=%v", addT, remT, err)
+	}
+	if len(d.Addresses()) < 3 || len(d.Health()) != 2 || d.Recorder() == nil || d.AuditTrail() == nil {
+		t.Fatalf("unexpected accessors: addrs=%v health=%d", d.Addresses(), len(d.Health()))
+	}
+	if d.DroppedPackets() != 0 || len(d.ListOrders()) != 0 {
+		t.Fatalf("unexpected counters: dropped=%d orders=%d", d.DroppedPackets(), len(d.ListOrders()))
+	}
+	if err := d.SendRecord(ctx, 0, 0, "@@ T8"); err != nil {
+		t.Fatalf("SendRecord (read-only): %v", err)
+	}
+	if _, err := d.ProbeTerminal(ctx, "@@"); err != nil {
+		t.Fatalf("ProbeTerminal (read-only): %v", err)
+	}
+	if err := d.SendBatches(ctx, map[string][]string{"@@": {"@@ >9"}}); err != nil {
+		t.Fatalf("SendBatches (read-only): %v", err)
+	}
+	if err := d.BroadcastCommit(ctx); err != nil {
+		t.Fatalf("BroadcastCommit (read-only): %v", err)
+	}
+	if err := d.SyncDateTime(ctx, time.Now()); err != nil {
+		t.Fatalf("SyncDateTime (read-only): %v", err)
+	}
+	if err := d.SyncDST(ctx, time.Now()); err != nil {
+		t.Fatalf("SyncDST (read-only): %v", err)
+	}
+
+	if err := d.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := d.Stop(ctx); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+
+	// Verify Run(ctx) cancels cleanly and Start rollback closes storage on UDP bind conflict.
+	runCfg := testConfig(t.TempDir(), "")
+	runCfg.HelperListen = ""
+	dRun, err := seki.New(runCfg, seki.WithLogger(logger), seki.WithAppPush(false))
+	if err != nil {
+		t.Fatalf("seki.New dRun: %v", err)
+	}
+	runCtx, runCancel := context.WithCancel(t.Context())
+	doneCh := make(chan error, 1)
+	go func() { doneCh <- dRun.Run(runCtx) }()
+	var runAddr net.Addr
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if runAddr = dRun.UDPAddr(); runAddr != nil {
+			break
+		}
+	}
+	if runAddr == nil {
+		runCancel()
+		t.Fatal("dRun did not bind UDP socket in time")
+	}
+
+	// Attempt to start another daemon on the exact same UDP port -> must fail and close storage cleanly.
+	conflictCfg := testConfig(t.TempDir(), "")
+	conflictCfg.HelperListen = ""
+	conflictCfg.UDPListen = runAddr.String()
+	conflictCfg.Recording.Enabled = true
+	conflictCfg.Audit.ConfigEnabled = true
+	dConflict, err := seki.New(conflictCfg, seki.WithLogger(logger), seki.WithAppPush(false))
+	if err != nil {
+		t.Fatalf("seki.New dConflict: %v", err)
+	}
+	if err := dConflict.Start(ctx); err == nil {
+		t.Fatal("expected UDP bind conflict error")
+	}
+	if err := dConflict.Start(ctx); !errors.Is(err, seki.ErrDaemonStopped) {
+		t.Fatalf("Start after failed Start err=%v, want ErrDaemonStopped", err)
+	}
+
+	runCancel()
+	if err := <-doneCh; err != nil {
+		t.Fatalf("dRun.Run: %v", err)
+	}
+}

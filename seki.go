@@ -81,7 +81,8 @@ func WithBookingSink(sink TermProto.BookingSink) Option {
 }
 
 // WithAppPush enables or disables the LegacyBridge TCP :3005 booking push client
-// and its local stream*.booking spool. Defaults to cfg.AppPush.Enabled.
+// and its local stream*.booking spool. Defaults to true so the local booking
+// spool stays active unless explicitly disabled via WithAppPush(false).
 func WithAppPush(enabled bool) Option {
 	return func(o *daemonOpts) {
 		o.appPushEnabled = &enabled
@@ -130,9 +131,10 @@ type Daemon struct {
 	helperSrv    *helperxml.Server
 	influxSender *influx.Sender
 
-	mu      sync.Mutex
-	started bool
-	stopped bool
+	reloadMu sync.Mutex
+	mu       sync.Mutex
+	started  bool
+	stopped  bool
 }
 
 func resolveDaemonFeatures(cfg config.Config, o daemonOpts) (bool, bool, bool, error) {
@@ -315,9 +317,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		d.pushClient.Start(ctx)
 	}
 	if err := d.engine.Start(ctx); err != nil {
-		if d.pushClient != nil {
-			d.pushClient.Stop()
-		}
+		_ = d.closeStorage()
 		d.stopped = true
 		return fmt.Errorf("start TermProto engine: %w", err)
 	}
@@ -487,13 +487,27 @@ func (d *Daemon) Addresses() []string {
 	return d.engine.Addresses()
 }
 
-// Config returns a copy of the daemon's active configuration.
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// Config returns a deep copy of the daemon's active configuration.
 func (d *Daemon) Config() config.Config {
 	d.mu.Lock()
 	cfg := d.cfg
 	cfg.Terminals = append([]config.TerminalConfig(nil), d.cfg.Terminals...)
 	cfg.Doors = append([]config.DoorConfig(nil), d.cfg.Doors...)
+	for i := range cfg.Doors {
+		cfg.Doors[i].AccessEnabled = cloneBoolPtr(cfg.Doors[i].AccessEnabled)
+	}
 	cfg.AccessGroups = append([]config.AccessGroupConfig(nil), d.cfg.AccessGroups...)
+	for i := range cfg.AccessGroups {
+		cfg.AccessGroups[i].Disabled = cloneBoolPtr(cfg.AccessGroups[i].Disabled)
+	}
 	cfg.AccessRules = append([]config.AccessRuleConfig(nil), d.cfg.AccessRules...)
 	d.mu.Unlock()
 	return cfg
@@ -502,6 +516,9 @@ func (d *Daemon) Config() config.Config {
 // ReloadTerminals hot-reloads the daemon's configured TermProto terminals without
 // restarting the UDP socket or interrupting unchanged terminals.
 func (d *Daemon) ReloadTerminals(terminals []config.TerminalConfig) (int, int, int, error) {
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+
 	added, updated, removed, err := d.engine.ReloadTerminals(terminals)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("reload terminals: %w", err)
