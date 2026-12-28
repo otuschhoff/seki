@@ -230,6 +230,9 @@ func (a *terminalActor) peerAddr() netip.AddrPort {
 	if port == 0 {
 		port = clampUint16(a.cfg.Port)
 	}
+	if port == 0 {
+		port = config.DefaultUDPPort
+	}
 	return netip.AddrPortFrom(a.peerIP, port)
 }
 

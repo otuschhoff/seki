@@ -113,6 +113,7 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		},
 	}
 
+	savedSeq := loadTerminalSeqState(cfg.DataDir, e.logger)
 	loc := cfg.Location()
 	for _, tc := range cfg.Terminals {
 		if tc.Disabled {
@@ -121,6 +122,9 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 		actor, ip, err := e.newActorForConfig(tc, loc, ackTO, aliveTO)
 		if err != nil {
 			return nil, err
+		}
+		if seq, ok := savedSeq[tc.TerminalID()]; ok {
+			actor.lastRecvSeq = seq
 		}
 		e.byIP[ip] = actor
 		indexActorAddrs(e.byAddr, actor)
@@ -231,6 +235,18 @@ func (e *Engine) Stop(ctx context.Context) error {
 		closeErr = c.Close()
 	}
 	e.wg.Wait()
+
+	// Persist per-terminal lastRecvSeq so a retried DataEight arriving right
+	// after a sekid restart is ACKed without duplicating the SQL booking.
+	e.actorsMu.RLock()
+	seqByTID := make(map[string]uint16, len(e.actors))
+	for _, actor := range e.actors {
+		actor.mu.RLock()
+		seqByTID[actor.cfg.TerminalID()] = actor.lastRecvSeq
+		actor.mu.RUnlock()
+	}
+	e.actorsMu.RUnlock()
+	saveTerminalSeqState(e.cfg.DataDir, seqByTID, e.logger)
 	return closeErr
 }
 

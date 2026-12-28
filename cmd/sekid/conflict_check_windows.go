@@ -4,14 +4,22 @@ package main
 
 import (
 	"fmt"
+	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// detectLocalLegacyBridgeProcesses inspects the local Windows Service Control
-// Manager for any running or starting LegacyBridge service.
+// detectLocalLegacyBridgeProcesses inspects both the local Windows Service
+// Control Manager and running Windows processes (catching interactive RDP
+// launches of LegacyBridge.exe even before TCP :3005 is bound).
 func detectLocalLegacyBridgeProcesses() []string {
+	found := detectWindowsServices()
+	return append(found, detectWindowsInteractiveProcesses()...)
+}
+
+func detectWindowsServices() []string {
 	m, err := mgr.Connect()
 	if err != nil {
 		return nil
@@ -34,7 +42,32 @@ func detectLocalLegacyBridgeProcesses() []string {
 		st, qerr := s.Query()
 		_ = s.Close()
 		if qerr == nil && (st.State == svc.Running || st.State == svc.StartPending) {
-			found = append(found, fmt.Sprintf("windows-service:%s", name))
+			found = append(found, "windows-service:"+name)
+		}
+	}
+	return found
+}
+
+func detectWindowsInteractiveProcesses() []string {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		return nil
+	}
+	var found []string
+	for {
+		exe := windows.UTF16ToString(pe.ExeFile[:])
+		if isLegacyBridgeProcessName(exe) {
+			found = append(found, fmt.Sprintf("windows-process:%s (pid %d)", exe, pe.ProcessID))
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			break
 		}
 	}
 	return found

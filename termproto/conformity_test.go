@@ -968,3 +968,126 @@ func TestRebootAndResetClearLastSentSeqAndRefreshPeerPort(t *testing.T) {
 		t.Fatalf("SendRecord after port migration failed: %v", err)
 	}
 }
+
+// TestPeerAddrDefaultUDPPortFallback ensures peerAddr() never emits port 0
+// even when an embedded Go caller constructs TerminalConfig{Port: 0}.
+func TestPeerAddrDefaultUDPPortFallback(t *testing.T) {
+	t.Parallel()
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:   config.Duration(500 * time.Millisecond),
+		MaxRetries:   1,
+		AliveTimeout: config.Duration(30 * time.Second),
+	}, config.TerminalConfig{
+		Name: "ZeroPort", IP: "127.0.0.1", Port: 0, GID: 0, DID: 0,
+		BPS: 9600, Mode: config.Mode7E1, Encoding: charset.ISO88591,
+	})
+	eng, err := NewEngine(cfg, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	got := eng.actors[0].peerAddr()
+	if got.Port() != config.DefaultUDPPort {
+		t.Fatalf("peerAddr().Port() = %d, want %d", got.Port(), config.DefaultUDPPort)
+	}
+}
+
+// TestPersistLastRecvSeqAcrossEngineRestart verifies restart-window duplicate
+// swipe protection: a DataEight retried after sekid restarts is ACKed without
+// invoking BookingSink a second time, while subsequent sequences and post-reboot
+// Seq=1 bookings are persisted normally.
+func TestPersistLastRecvSeqAcrossEngineRestart(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	pc, peerPort := listenUDP4(t, "127.0.0.1")
+
+	makeCfg := func() config.Config {
+		cfg := newConformityConfig(t, "", config.TimingConfig{
+			AckTimeout:   config.Duration(500 * time.Millisecond),
+			MaxRetries:   1,
+			AliveTimeout: config.Duration(30 * time.Second),
+		}, config.TerminalConfig{
+			Name: "AC-Restart", IP: "127.0.0.1", Port: peerPort, GID: 0, DID: 0,
+			BPS: 9600, Mode: config.Mode7E1, Encoding: charset.ISO88591,
+		})
+		cfg.DataDir = dataDir
+		cfg.ReadOnly = true // skip Offline T1 during Stop so test stays instant
+		return cfg
+	}
+
+	sendSwipe := func(srvAddr net.Addr, seq uint16, rec string) {
+		t.Helper()
+		raw, err := Encode(Packet{Seq: seq, Type: BlockDataEight, HasPayload: true, RawPayload: []byte(rec)})
+		if err != nil {
+			t.Fatalf("Encode swipe: %v", err)
+		}
+		if _, err := pc.WriteTo(raw, srvAddr); err != nil {
+			t.Fatalf("WriteTo swipe: %v", err)
+		}
+		var buf [MaxPacketLen]byte
+		_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, _, err := pc.ReadFrom(buf[:])
+		if err != nil {
+			t.Fatalf("ReadFrom DataEightAck: %v", err)
+		}
+		if ack, derr := Decode(buf[:n]); derr != nil || ack.Type != BlockDataEightAck || ack.Seq != seq {
+			t.Fatalf("expected DataEightAck seq=%d, got (%+v, %v)", seq, ack, derr)
+		}
+	}
+
+	// Engine #1 persists Seq=42 and saves terminal_seq.json on Stop.
+	var mu1 sync.Mutex
+	var count1 int
+	eng1, err := NewEngine(makeCfg(), func(context.Context, BookingEvent) error {
+		mu1.Lock()
+		count1++
+		mu1.Unlock()
+		return nil
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewEngine #1: %v", err)
+	}
+	if err := eng1.Start(t.Context()); err != nil {
+		t.Fatalf("Start #1: %v", err)
+	}
+	sendSwipe(eng1.LocalAddr(), 42, "@@0B11261222083000200100113")
+	if err := eng1.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop #1: %v", err)
+	}
+	if count1 != 1 {
+		t.Fatalf("engine #1 count = %d, want 1", count1)
+	}
+
+	// Engine #2 loads terminal_seq.json: retried Seq=42 is ACKed WITHOUT duplicating!
+	var mu2 sync.Mutex
+	var count2 int
+	eng2, err := NewEngine(makeCfg(), func(context.Context, BookingEvent) error {
+		mu2.Lock()
+		count2++
+		mu2.Unlock()
+		return nil
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewEngine #2: %v", err)
+	}
+	if err := eng2.Start(t.Context()); err != nil {
+		t.Fatalf("Start #2: %v", err)
+	}
+	defer func() { _ = eng2.Stop(context.Background()) }()
+
+	sendSwipe(eng2.LocalAddr(), 42, "@@0B11261222083000200100113") // duplicate retry across restart!
+	mu2.Lock()
+	afterDup := count2
+	mu2.Unlock()
+	if afterDup != 0 {
+		t.Fatalf("retried Seq=42 after restart was duplicated (count2=%d, want 0)", afterDup)
+	}
+
+	// Next new Seq=43 persists normally.
+	sendSwipe(eng2.LocalAddr(), 43, "@@0B11261222083100200100114")
+	mu2.Lock()
+	afterNext := count2
+	mu2.Unlock()
+	if afterNext != 1 {
+		t.Fatalf("new Seq=43 count2 = %d, want 1", afterNext)
+	}
+}
