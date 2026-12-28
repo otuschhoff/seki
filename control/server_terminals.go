@@ -214,6 +214,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 				waveCancel()
 				if rec := recover(); rec != nil {
 					s.logger.ErrorContext(waveCtx, "panic recovered in terminal probe wave", "key", key, "panic", rec, "stack", string(debug.Stack()))
+					flight.err = fmt.Errorf("internal probe panic: %v", rec)
 				}
 				s.probeMu.Lock()
 				delete(s.probeFlights, key)
@@ -226,6 +227,10 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case <-flight.done:
+		if flight.err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, flight.err.Error())
+			return
+		}
 		cp := append([]TerminalProbeResult(nil), flight.results...)
 		writeJSON(w, http.StatusOK, TerminalProbeResponse{Results: cp})
 	case <-r.Context().Done():

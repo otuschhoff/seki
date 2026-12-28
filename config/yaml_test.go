@@ -124,6 +124,17 @@ e: [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
 `,
 			wantErr: `exceeds maximum node budget`,
 		},
+		{
+			name: "multi-document YAML rejected",
+			yaml: `
+client_name: "EXAMPLE"
+stream_name: "STREAM01"
+---
+client_name: "SECOND"
+stream_name: "STREAM02"
+`,
+			wantErr: `unexpected trailing YAML document`,
+		},
 	}
 
 	for _, tc := range cases {

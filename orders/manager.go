@@ -91,6 +91,8 @@ type Manager struct {
 	orderTimeoutNS atomic.Int64
 	pendingMu      sync.Mutex
 	pendingSync    map[coalesceKey]string
+	lifecycleMu    sync.Mutex
+	started        bool
 	wg             sync.WaitGroup
 	cancel         context.CancelFunc
 	stopped        atomic.Bool
@@ -153,9 +155,16 @@ func makeCoalesceKey(orderType, subcommand string, gid, did int) (coalesceKey, b
 }
 
 // Start launches the order execution worker and optional nightly backup scheduler.
+// Calling Start multiple times or after Stop is a safe no-op.
 func (m *Manager) Start(ctx context.Context) {
+	m.lifecycleMu.Lock()
+	if m.started || m.stopped.Load() {
+		m.lifecycleMu.Unlock()
+		return
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
+	m.started = true
 
 	m.wg.Go(func() {
 		defer func() {
@@ -176,16 +185,23 @@ func (m *Manager) Start(ctx context.Context) {
 			m.backupLoop(runCtx)
 		})
 	}
+	m.lifecycleMu.Unlock()
 }
 
 // Stop waits for in-flight order processing to finish.
 // Calling Stop multiple times is safe and idempotent.
 func (m *Manager) Stop() {
+	m.lifecycleMu.Lock()
 	if !m.stopped.CompareAndSwap(false, true) {
+		m.lifecycleMu.Unlock()
 		return
 	}
-	if m.cancel != nil {
-		m.cancel()
+	cancel := m.cancel
+	m.cancel = nil
+	m.lifecycleMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	m.wg.Wait()
 }

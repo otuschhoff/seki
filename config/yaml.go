@@ -88,12 +88,25 @@ func decodeStrictJSON(raw []byte, dst any) error {
 }
 
 func unmarshalYAML(raw []byte, dst any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("empty YAML document")
+		}
 		return fmt.Errorf("decode YAML config: %w", err)
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return errors.New("empty YAML document")
+	}
+	// Reject multi-document YAML streams ("--- ... ---") for strict parity with
+	// decodeStrictJSON so trailing documents are never silently ignored.
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return fmt.Errorf("decode trailing YAML config: %w", err)
+		}
+		return errors.New("unexpected trailing YAML document in config")
 	}
 	budget := maxYAMLNodes
 	val, err := convertYAMLNode(doc.Content[0], "", 0, &budget)

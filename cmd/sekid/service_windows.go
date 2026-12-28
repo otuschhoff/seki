@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/windows/svc"
@@ -23,10 +24,15 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var stopping atomic.Bool
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- s.run(ctx, func(_ string, _ func(context.Context) error) {
-			status <- svc.Status{State: svc.Running, Accepts: accepted}
+			// Guard against sending SERVICE_RUNNING after SCM already
+			// transitioned to SERVICE_STOP_PENDING during startup.
+			if !stopping.Load() {
+				status <- svc.Status{State: svc.Running, Accepts: accepted}
+			}
 		})
 	}()
 
@@ -37,6 +43,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				stopping.Store(true)
 				status <- svc.Status{State: svc.StopPending}
 				cancel()
 				<-errCh
@@ -44,6 +51,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 				return false, 0
 			}
 		case err := <-errCh:
+			stopping.Store(true)
 			status <- svc.Status{State: svc.Stopped}
 			if err != nil {
 				return false, 1

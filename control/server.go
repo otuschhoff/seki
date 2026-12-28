@@ -27,6 +27,7 @@ const (
 type probeFlight struct {
 	done    chan struct{}
 	results []TerminalProbeResult
+	err     error
 }
 
 // Server exposes the sekid local management HTTP+JSON API over a Unix socket

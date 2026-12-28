@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/termproto"
 )
 
 type fullFakeDaemon struct {
@@ -386,5 +388,41 @@ func TestRuntimeConfigEndpointsStrictJSONAndSizeLimit(t *testing.T) {
 		if rr.Code != tc.wantStatus {
 			t.Errorf("%s: status = %d, want %d (body=%q)", tc.name, rr.Code, tc.wantStatus, rr.Body.String())
 		}
+	}
+}
+
+type panickingHealthDaemon struct {
+	fakeDaemon
+}
+
+func (p *panickingHealthDaemon) Health() []termproto.TerminalHealth {
+	panic("simulated daemon health panic")
+}
+
+func TestProbeWavePanicReturnsHTTP500AndCleanupPreservesRegularFile(t *testing.T) {
+	t.Parallel()
+
+	// 1. A panic inside executeProbeWave must return HTTP 500 (never silent 200 OK).
+	tmp := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d := &panickingHealthDaemon{}
+	d.cfg = config.DefaultConfig()
+	srv := NewServer(filepath.Join(tmp, "panic.sock"), "test", d, nil, logger)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/terminals/probe", nil)
+	rr := httptest.NewRecorder()
+	srv.handleProbeTerminals(rr, req)
+	if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "internal probe panic") {
+		t.Fatalf("panicking probe wave = (%d, %q), want 500 with internal probe panic", rr.Code, rr.Body.String())
+	}
+
+	// 2. cleanupIPC must never unlink a regular file.
+	regFile := filepath.Join(tmp, "important.dat")
+	if err := os.WriteFile(regFile, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	cleanupIPC(regFile)
+	if _, err := os.Stat(regFile); err != nil {
+		t.Fatalf("cleanupIPC unexpectedly deleted regular file: %v", err)
 	}
 }

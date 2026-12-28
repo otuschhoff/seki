@@ -81,7 +81,12 @@ func dialIPC(ctx context.Context, endpoint string) (net.Conn, error) {
 }
 
 func cleanupIPC(endpoint string) {
-	if endpoint != "" {
+	if endpoint == "" {
+		return
+	}
+	// Only remove actual Unix domain sockets so cleanupIPC can never unlink an
+	// unrelated regular file or symlink if Start() failed on a non-socket path.
+	if info, err := os.Lstat(endpoint); err == nil && info.Mode()&os.ModeSocket != 0 {
 		_ = os.Remove(endpoint)
 	}
 }

@@ -222,3 +222,25 @@ func TestManagerLiveProtocolOrders(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerStartStopConcurrencyAndIdempotency(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.StagingDir = tmpDir
+	cfg.BackupTime = "03:00"
+	store, err := NewStore(filepath.Join(tmpDir, "orders.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	mgr := NewManager(cfg, store, &fakeSender{addrs: []string{"@@"}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { mgr.Start(t.Context()) })
+		wg.Go(func() { mgr.Stop() })
+	}
+	wg.Wait()
+	mgr.Start(t.Context()) // no-op after Stop
+	mgr.Stop()
+}
