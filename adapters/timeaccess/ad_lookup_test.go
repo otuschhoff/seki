@@ -2,13 +2,18 @@ package TimeAccess
 
 import (
 	"context"
+	"net/netip"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
+	"github.com/otuschhoff/adkit/adclient"
+	"github.com/otuschhoff/adkit/adtest"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
+	adldap "github.com/otuschhoff/adkit/ldap"
+	"github.com/otuschhoff/adkit/schema"
 )
 
 func TestInferADDomain(t *testing.T) {
@@ -216,5 +221,88 @@ func TestADDirectoryCache_BuildADOptions(t *testing.T) {
 	emptyCache := &adDirectoryCache{}
 	if _, err := emptyCache.buildADOptions(nil); err == nil {
 		t.Fatal("expected error when AD domain cannot be determined")
+	}
+}
+
+func TestFetchADUsersFromClient_AutoBaseDNAndCorrelation(t *testing.T) {
+	t.Parallel()
+
+	var rootDSECalls atomic.Int32
+	var gotSearchBase string
+	srv := adtest.New(t, adtest.Options{
+		DNSNames: []string{"dc01.corp.example.com"},
+		StartTLS: true,
+		SearchHandler: func(_ context.Context, req adtest.SearchQuery) adtest.SearchReply {
+			if req.BaseDN == "" && req.Scope == adldap.ScopeBaseObject {
+				rootDSECalls.Add(1)
+				return adtest.SearchReply{
+					Entries: []adldap.Entry{adtest.NewEntry("", map[string][]string{
+						schema.RootDSEDefaultNamingContext: {"DC=corp,DC=example,DC=com"},
+						schema.RootDSEDNSHostName:          {"dc01.corp.example.com"},
+					})},
+				}
+			}
+			gotSearchBase = req.BaseDN
+			return adtest.SearchReply{
+				Entries: []adldap.Entry{
+					adtest.NewEntry("CN=Jane Doe,OU=Users,DC=corp,DC=example,DC=com", map[string][]string{
+						schema.AttrSAMAccountName:    {"JDoe"},
+						schema.AttrMail:              {"jane.doe@example.com"},
+						schema.AttrUserPrincipalName: {"jdoe@corp.example.com"},
+						schema.AttrProxyAddresses:    {"SMTP:jane.doe@example.com", "smtp:j.doe@legacy.example.com"},
+						schema.AttrGivenName:         {"Jane"},
+						schema.AttrSurname:           {"Doe"},
+						schema.AttrEmployeeNumber:    {"0042"},
+						schema.AttrEmployeeID:        {"EMP-42"},
+					}),
+				},
+			}
+		},
+	})
+
+	validity, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	auth, err := adtest.NewAuthenticator(validity, "svc_seki@CORP.EXAMPLE.COM", "CORP.EXAMPLE.COM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := adclient.Endpoint{
+		Hostname:  "dc01.corp.example.com",
+		Port:      389,
+		Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+	}
+	client, err := adclient.New(adclient.Options{
+		Endpoint:       &ep,
+		Authentication: auth,
+		Realm:          "CORP.EXAMPLE.COM",
+		Trust:          srv.Trust(),
+		Protection:     "tls",
+		DialContext:    srv.DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close(t.Context()) }()
+
+	// First fetch resolves defaultNamingContext automatically via adkit; second reuses cached BaseDN.
+	users, err := fetchADUsersFromClient(t.Context(), client)
+	if err != nil {
+		t.Fatalf("fetchADUsersFromClient(1): %v", err)
+	}
+	if _, err := fetchADUsersFromClient(t.Context(), client); err != nil {
+		t.Fatalf("fetchADUsersFromClient(2): %v", err)
+	}
+	if gotSearchBase != "DC=corp,DC=example,DC=com" {
+		t.Fatalf("search base = %q, want DC=corp,DC=example,DC=com", gotSearchBase)
+	}
+	if got := rootDSECalls.Load(); got != 1 {
+		t.Fatalf("expected 1 cached RootDSE query across 2 user fetches, got %d", got)
+	}
+	idx := buildADUserIndex(users)
+	if sam := idx.Match(BadgeDirectoryEntry{EmployeeNo: 42}); sam != "jdoe" {
+		t.Fatalf("Match(EmployeeNo=42) = %q, want jdoe", sam)
+	}
+	if sam := idx.Match(BadgeDirectoryEntry{Email: "j.doe@legacy.example.com"}); sam != "jdoe" {
+		t.Fatalf("Match(proxy email) = %q, want jdoe", sam)
 	}
 }

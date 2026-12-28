@@ -372,16 +372,14 @@ func (c *adDirectoryCache) fetchADUsersWithAdkit(ctx context.Context, login *krb
 		cancel()
 	}()
 
-	rootDSE, err := directory.RootDSEQuery(ctx, client)
-	if err != nil {
-		return nil, fmt.Errorf("ad ldap RootDSE: %w", err)
-	}
-	baseDN := strings.TrimSpace(rootDSE.Text(schema.RootDSEDefaultNamingContext))
-	if baseDN == "" {
-		return nil, errors.New("ad ldap: empty defaultNamingContext")
-	}
+	return fetchADUsersFromClient(ctx, client)
+}
 
-	entries, err := directory.SearchUsers(ctx, client, baseDN, directory.UserSearchOptions{
+func fetchADUsersFromClient(ctx context.Context, client *adclient.Client) ([]adUser, error) {
+	// Search the targeted domain's verified defaultNamingContext (auto-resolved
+	// and cached/coalesced by adkit) rather than a forest Global Catalog so
+	// non-PAS attributes such as employeeNumber and employeeID are returned.
+	entries, err := client.SearchUsers(ctx, directory.UserSearchOptions{
 		MaxEntries: adMaxUsers,
 		Attributes: []string{
 			schema.AttrSAMAccountName,
