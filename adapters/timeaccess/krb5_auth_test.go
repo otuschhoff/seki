@@ -80,7 +80,7 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		t.Fatalf("unexpected parsed login: %+v", login)
 	}
 
-	// 2. Matching user@realm + krb5-realm normalizes cleanly; conflicting realms fail fast.
+	// 2. Matching user@realm + krb5-realm normalizes cleanly; conflicting or malformed UPNs fail fast via adkit.
 	matchedLogin, err := parseKrb5Login(msdsn.Config{
 		User:       "svc_seki@corp.example.com",
 		Host:       "sql01.corp.example.com",
@@ -96,8 +96,13 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("expected realm mismatch error, got %v", err)
 	}
+	for _, badUser := range []string{"svc@", "@CORP.EXAMPLE.COM", "a@b@CORP.EXAMPLE.COM", "svc\nuser"} {
+		if _, err := parseKrb5Login(msdsn.Config{User: badUser, Host: "sql01.corp.example.com"}); err == nil {
+			t.Fatalf("expected malformed principal %q to fail fast", badUser)
+		}
+	}
 
-	// 3. SPN derivation matrix: explicit ServerSPN, custom port, named instance, IPv6, loopback, empty host.
+	// 3. SPN derivation matrix: explicit ServerSPN, custom port, named instance, IPv6 + port/instance, loopback, empty host.
 	localHost, _ := os.Hostname()
 	spnCases := []struct {
 		name string
@@ -107,7 +112,8 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		{name: "explicit ServerSPN wins", cfg: msdsn.Config{Host: "sql01.corp.example.com", Port: 1433, ServerSPN: "MSSQLSvc/custom.example.com:5000"}, want: "MSSQLSvc/custom.example.com:5000"},
 		{name: "custom TCP port", cfg: msdsn.Config{Host: "sql01.corp.example.com", Port: 14330}, want: "MSSQLSvc/sql01.corp.example.com:14330"},
 		{name: "named instance", cfg: msdsn.Config{Host: "sql01.corp.example.com", Instance: "SQLEXPRESS"}, want: "MSSQLSvc/sql01.corp.example.com:SQLEXPRESS"},
-		{name: "IPv6 host bracketed", cfg: msdsn.Config{Host: "2001:db8::10", Port: 1433}, want: "MSSQLSvc/[2001:db8::10]:1433"},
+		{name: "IPv6 host + port bracketed", cfg: msdsn.Config{Host: "2001:db8::10", Port: 1433}, want: "MSSQLSvc/[2001:db8::10]:1433"},
+		{name: "IPv6 host + named instance bracketed", cfg: msdsn.Config{Host: "2001:db8::10", Instance: "SQLEXPRESS"}, want: "MSSQLSvc/[2001:db8::10]:SQLEXPRESS"},
 		{name: "empty host yields empty SPN", cfg: msdsn.Config{}, want: ""},
 	}
 	if strings.TrimSpace(localHost) != "" {
@@ -146,11 +152,13 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		}
 	}
 
-	// 5. Reject NUL bytes in krb5-configfile and control characters in ServerSPN early.
-	if _, err := parseKrb5Login(msdsn.Config{
-		Parameters: map[string]string{krb5ParamConfigFile: "bad\x00path.ini"},
-	}); err == nil {
-		t.Fatal("expected error for NUL byte in krb5-configfile")
+	// 5. Reject NUL bytes in all file-path parameters and control characters in ServerSPN early.
+	for _, param := range []string{krb5ParamConfigFile, krb5ParamKeytabFile, krb5ParamCredCacheFile} {
+		if _, err := parseKrb5Login(msdsn.Config{
+			Parameters: map[string]string{param: "bad\x00path"},
+		}); err == nil {
+			t.Fatalf("expected error for NUL byte in %s", param)
+		}
 	}
 	if _, err := parseKrb5Login(msdsn.Config{
 		ServerSPN: "MSSQLSvc/bad\r\nhost:1433",
@@ -372,7 +380,7 @@ func TestKrb5Auth_LifecyclePanicRecoveryAndBounds(t *testing.T) {
 		t.Fatalf("expected oversized NextBytes rejection, got %v", err)
 	}
 
-	// 4. Free closes initiator, drops plaintext password, is idempotent, and blocks subsequent InitialBytes.
+	// 4. Free closes initiator, drops plaintext password, is idempotent, and blocks subsequent InitialBytes/NextBytes.
 	a.Free()
 	a.Free()
 	if a.login.password != "" || a.initiator != nil {
@@ -380,6 +388,12 @@ func TestKrb5Auth_LifecyclePanicRecoveryAndBounds(t *testing.T) {
 	}
 	if _, err := a.InitialBytes(); err == nil || !strings.Contains(err.Error(), "already freed") {
 		t.Fatalf("expected post-Free InitialBytes rejection, got %v", err)
+	}
+	if _, err := a.NextBytes([]byte{0x60, 0x01}); err == nil || !strings.Contains(err.Error(), "already freed") {
+		t.Fatalf("expected post-Free NextBytes rejection, got %v", err)
+	}
+	if out, err := a.NextBytes(nil); err != nil || out != nil {
+		t.Fatalf("post-Free NextBytes(nil) = (%v, %v), want (nil, nil)", out, err)
 	}
 
 	// 5. recoverKrb5Error converts panics into a single-line error (no multi-line stack leak).
@@ -466,6 +480,99 @@ func TestKrb5Auth_FreeCancelsInFlightInitialBytes(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("InitialBytes did not abort promptly after Free()")
+	}
+}
+
+// TestKrb5Auth_ConcurrentInitialBytesPreservesCancelHandle verifies that when
+// a second InitialBytes() supersedes an earlier stalled InitialBytes(), the
+// earlier goroutine exiting does NOT clobber the newer goroutine's
+// cancelInFlight handle, so Free() still cancels the second handshake promptly.
+func TestKrb5Auth_ConcurrentInitialBytesPreservesCancelHandle(t *testing.T) {
+	t.Parallel()
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen stall KDC: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	connAccepted := make(chan struct{}, 4)
+	releaseServer := make(chan struct{})
+	defer close(releaseServer)
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			connAccepted <- struct{}{}
+			go func(c net.Conn) {
+				<-releaseServer
+				_ = c.Close()
+			}(conn)
+		}
+	}()
+
+	dir := t.TempDir()
+	ktPath := filepath.Join(dir, "svc.keytab")
+	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
+	iniPath := filepath.Join(dir, "krb5.ini")
+	iniBody := "[libdefaults]\n  default_realm = CORP.EXAMPLE.COM\n[realms]\n  CORP.EXAMPLE.COM = {\n    kdc = " + ln.Addr().String() + "\n  }\n"
+	if err := os.WriteFile(iniPath, []byte(iniBody), 0o600); err != nil {
+		t.Fatalf("write krb5.ini: %v", err)
+	}
+
+	pool := adcli.NewGSSAPIPool(adcli.GSSAPIPoolOptions{})
+	defer func() { _ = pool.Close(t.Context()) }()
+	auth := &krb5Auth{
+		pool: pool,
+		login: krb5Login{
+			configFile:  iniPath,
+			keytabFile:  ktPath,
+			realm:       "CORP.EXAMPLE.COM",
+			serverSPN:   "MSSQLSvc/sql01.corp.example.com:1433",
+			authTimeout: 10 * time.Second,
+		},
+	}
+
+	errA := make(chan error, 1)
+	go func() {
+		_, ierr := auth.InitialBytes()
+		errA <- ierr
+	}()
+	select {
+	case <-connAccepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handshake A did not dial stall KDC")
+	}
+
+	// Start handshake B while A is stalled; B cancels A and installs its own cancel handle.
+	errB := make(chan error, 1)
+	go func() {
+		_, ierr := auth.InitialBytes()
+		errB <- ierr
+	}()
+	select {
+	case <-errA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handshake A did not abort when superseded by handshake B")
+	}
+	select {
+	case <-connAccepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handshake B did not dial stall KDC")
+	}
+
+	// Free() must STILL cancel handshake B promptly (proving A did not clear B's cancelInFlight!).
+	auth.Free()
+	select {
+	case berr := <-errB:
+		if berr == nil {
+			t.Fatal("expected handshake B to fail after Free()")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handshake B was not canceled by Free() (cancelInFlight was clobbered)")
 	}
 }
 

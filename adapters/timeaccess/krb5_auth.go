@@ -89,6 +89,7 @@ type krb5Auth struct {
 
 	mu             sync.Mutex
 	freed          bool
+	handshakeGen   uint64
 	cancelInFlight context.CancelFunc
 	initiator      *adcli.GSSAPIInitiator
 }
@@ -104,16 +105,19 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 		configFile:   strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
 		keytabFile:   strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
 		credCache:    strings.TrimSpace(cfg.Parameters[krb5ParamCredCacheFile]),
-		realm:        strings.TrimSpace(cfg.Parameters[krb5ParamRealm]),
-		username:     strings.TrimSpace(cfg.User),
-		password:     cfg.Password,
 		serverSPN:    deriveServerSPN(cfg),
 		dnsLookupKDC: true,
 		authTimeout:  authTimeout,
 	}
 
-	if strings.ContainsRune(login.configFile, 0) {
-		return krb5Login{}, fmt.Errorf("invalid %q parameter: contains NUL byte", krb5ParamConfigFile)
+	for _, pf := range []struct{ name, val string }{
+		{krb5ParamConfigFile, login.configFile},
+		{krb5ParamKeytabFile, login.keytabFile},
+		{krb5ParamCredCacheFile, login.credCache},
+	} {
+		if strings.ContainsRune(pf.val, 0) {
+			return krb5Login{}, fmt.Errorf("invalid %q parameter: contains NUL byte", pf.name)
+		}
 	}
 	if login.serverSPN != "" {
 		if _, err := adkrb.ValidateSPN(login.serverSPN); err != nil {
@@ -121,10 +125,14 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 		}
 	}
 
-	if err := normalizeLoginRealm(&login); err != nil {
-		return krb5Login{}, err
+	user, normRealm, err := adkrb.NormalizePrincipalAndRealm(cfg.User, cfg.Parameters[krb5ParamRealm])
+	if err != nil {
+		return krb5Login{}, fmt.Errorf("parse kerberos identity: %w", err)
 	}
-	if dom, err := hostinfo.ResolveDomain(login.realm, cfg.Host); err == nil {
+	login.username = user
+	login.realm = normRealm
+	login.password = cfg.Password
+	if dom, domErr := hostinfo.ResolveDomain(login.realm, cfg.Host); domErr == nil {
 		login.domain = dom
 	}
 
@@ -132,28 +140,6 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 		return krb5Login{}, err
 	}
 	return login, nil
-}
-
-func normalizeLoginRealm(login *krb5Login) error {
-	if user, userRealm, hasAt := strings.Cut(login.username, "@"); hasAt {
-		user = strings.TrimSpace(user)
-		userRealm = strings.TrimSpace(userRealm)
-		if login.realm != "" && !strings.EqualFold(userRealm, login.realm) {
-			return fmt.Errorf("kerberos username realm %q does not match %s %q", userRealm, krb5ParamRealm, login.realm)
-		}
-		login.username = user
-		if login.realm == "" {
-			login.realm = userRealm
-		}
-	}
-	if login.realm != "" {
-		normRealm, err := adkrb.ValidateRealm(login.realm)
-		if err != nil {
-			return fmt.Errorf("invalid kerberos realm %q: %w", login.realm, err)
-		}
-		login.realm = normRealm
-	}
-	return nil
 }
 
 func parseKrb5TransportParams(params map[string]string, login *krb5Login) error {
@@ -198,7 +184,7 @@ func deriveServerSPN(cfg msdsn.Config) string {
 		}
 	}
 	if inst := strings.TrimSpace(cfg.Instance); inst != "" {
-		return mssqlSPNPrefix + host + ":" + inst
+		return mssqlSPNPrefix + net.JoinHostPort(host, inst)
 	}
 	port := cfg.Port
 	if port == 0 {
@@ -242,62 +228,104 @@ func (l krb5Login) gssapiOptions() adcli.GSSAPIOptions {
 	}
 }
 
+type krb5HandshakeStart struct {
+	gen       uint64
+	cancel    context.CancelFunc
+	opts      adcli.GSSAPIOptions
+	serverSPN string
+	pool      *adcli.GSSAPIPool
+}
+
+func (k *krb5Auth) beginHandshake() (context.Context, krb5HandshakeStart, error) {
+	k.mu.Lock()
+	if k.freed {
+		k.mu.Unlock()
+		return nil, krb5HandshakeStart{}, errors.New("krb5: authenticator already freed")
+	}
+	k.handshakeGen++
+	gen := k.handshakeGen
+	prevInitr := k.initiator
+	k.initiator = nil
+	prevCancel := k.cancelInFlight
+	// go-mssqldb's IntegratedAuthenticator.InitialBytes takes no context;
+	// adcli.GSSAPIInitiator enforces opts.Timeout internally while this
+	// cancellable context lets Free() or a newer InitialBytes() abort an
+	// in-flight exchange immediately.
+	authCtx, cancel := context.WithCancel(context.Background())
+	k.cancelInFlight = cancel
+	start := krb5HandshakeStart{
+		gen:       gen,
+		cancel:    cancel,
+		opts:      k.login.gssapiOptions(),
+		serverSPN: k.login.serverSPN,
+		pool:      k.pool,
+	}
+	// Drop password string reference for GC as soon as options are snapshotted
+	// (Go strings are immutable and cannot be zeroed in-place).
+	k.login.password = ""
+	k.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	closeGSSAPIInitiator(prevInitr)
+	return authCtx, start, nil
+}
+
 // InitialBytes acquires a Kerberos GSSAPI initial token without holding k.mu
 // across blocking DNS/KDC network I/O, so concurrent [krb5Auth.Free] calls
 // cancel an in-flight handshake immediately instead of blocking for the timeout.
+// A monotonic handshakeGen counter prevents overlapping InitialBytes calls from
+// clobbering each other's cancelInFlight handle or leaking an unclosed initiator.
 func (k *krb5Auth) InitialBytes() ([]byte, error) {
 	if k == nil {
 		return nil, errors.New("krb5: authenticator is nil")
 	}
 	return recoverKrb5Error(func() ([]byte, error) {
-		k.mu.Lock()
-		if k.freed {
+		authCtx, start, err := k.beginHandshake()
+		if err != nil {
+			return nil, err
+		}
+
+		var (
+			initr       *adcli.GSSAPIInitiator
+			transferred bool
+		)
+		defer func() {
+			start.cancel()
+			k.mu.Lock()
+			if k.handshakeGen == start.gen {
+				k.cancelInFlight = nil
+			}
 			k.mu.Unlock()
-			return nil, errors.New("krb5: authenticator already freed")
-		}
-		prevInitr := k.initiator
-		k.initiator = nil
-		prevCancel := k.cancelInFlight
-		// go-mssqldb's IntegratedAuthenticator.InitialBytes takes no context;
-		// adcli.GSSAPIInitiator enforces opts.Timeout internally while this
-		// cancellable context lets Free() abort an in-flight exchange immediately.
-		authCtx, cancel := context.WithCancel(context.Background())
-		k.cancelInFlight = cancel
-		opts := k.login.gssapiOptions()
-		serverSPN := k.login.serverSPN
-		pool := k.pool
-		// Drop password string reference for GC as soon as options are snapshotted
-		// (Go strings are immutable and cannot be zeroed in-place).
-		k.login.password = ""
-		k.mu.Unlock()
+			if !transferred {
+				closeGSSAPIInitiator(initr)
+			}
+		}()
 
-		if prevCancel != nil {
-			prevCancel()
-		}
-		closeGSSAPIInitiator(prevInitr)
-
-		initr, err := pool.NewInitiator(opts)
+		initr, err = start.pool.NewInitiator(start.opts)
 		var tok []byte
 		if err == nil {
-			tok, err = initr.InitialToken(authCtx, serverSPN)
+			tok, err = initr.InitialToken(authCtx, start.serverSPN)
 		}
 
 		k.mu.Lock()
-		k.cancelInFlight = nil
 		freed := k.freed
-		if err == nil && !freed {
+		superseded := k.handshakeGen != start.gen
+		if err == nil && !freed && !superseded {
 			k.initiator = initr
+			transferred = true
 		}
 		k.mu.Unlock()
-		cancel()
 
 		if err != nil {
-			closeGSSAPIInitiator(initr)
 			return nil, fmt.Errorf("krb5: %w", err)
 		}
 		if freed {
-			closeGSSAPIInitiator(initr)
 			return nil, errors.New("krb5: authenticator freed during handshake")
+		}
+		if superseded {
+			return nil, errors.New("krb5: handshake superseded by concurrent InitialBytes")
 		}
 		return tok, nil
 	})
@@ -310,6 +338,12 @@ func (k *krb5Auth) NextBytes(in []byte) ([]byte, error) {
 	return recoverKrb5Error(func() ([]byte, error) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
+		if k.freed {
+			if len(in) == 0 {
+				return nil, nil
+			}
+			return nil, errors.New("krb5: authenticator already freed")
+		}
 		if k.initiator == nil {
 			if len(in) == 0 {
 				return nil, nil
@@ -330,6 +364,7 @@ func (k *krb5Auth) Free() {
 	}
 	k.mu.Lock()
 	k.freed = true
+	k.handshakeGen++
 	cancel := k.cancelInFlight
 	k.cancelInFlight = nil
 	initr := k.initiator
@@ -347,6 +382,7 @@ func closeGSSAPIInitiator(initr *adcli.GSSAPIInitiator) {
 	if initr == nil {
 		return
 	}
+	defer func() { _ = recover() }()
 	closeCtx, cancel := context.WithTimeout(context.Background(), krb5CloseTimeout)
 	_ = initr.Close(closeCtx)
 	cancel()
