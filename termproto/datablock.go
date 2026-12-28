@@ -259,6 +259,38 @@ func (p Packet) GroupAndDeviceID() (int, int, bool) {
 	return parseAddressBytes(p.RawPayload[0], p.RawPayload[1])
 }
 
+func decodeConfigRequestVersion(raw []byte) (uint16, error) {
+	if len(raw) == HeaderLen {
+		return 0, nil
+	}
+	if len(raw) < ConfigRequestVerLen {
+		return 0, fmt.Errorf("%w: ConfigRequest expected %d or >= %d bytes, got %d", ErrInvalidLength, HeaderLen, ConfigRequestVerLen, len(raw))
+	}
+	return binary.BigEndian.Uint16(raw[4:ConfigRequestVerLen]), nil
+}
+
+func decodeConfigDataPayload(raw []byte) (*ConfigData, error) {
+	if len(raw) < ConfigDataLen {
+		return nil, fmt.Errorf("%w: ConfigData expected %d bytes, got %d", ErrInvalidLength, ConfigDataLen, len(raw))
+	}
+	cd := &ConfigData{
+		GroupID:          binary.BigEndian.Uint32(raw[8:12]),
+		DeviceRangeStart: binary.BigEndian.Uint32(raw[12:16]),
+		DeviceRangeEnd:   binary.BigEndian.Uint32(raw[16:20]),
+		BPS:              binary.BigEndian.Uint32(raw[20:24]),
+		Mode:             binary.BigEndian.Uint32(raw[24:28]),
+		InterfaceType:    binary.BigEndian.Uint32(raw[28:32]),
+		Flags:            binary.BigEndian.Uint32(raw[32:36]),
+		PollTimeout:      binary.BigEndian.Uint32(raw[36:40]),
+		Reserve1:         binary.BigEndian.Uint32(raw[40:44]),
+		Reserve2:         binary.BigEndian.Uint32(raw[44:48]),
+		Reserve3:         binary.BigEndian.Uint32(raw[48:52]),
+		Reserve4:         binary.BigEndian.Uint32(raw[52:56]),
+	}
+	copy(cd.ServerIP[:], raw[4:8])
+	return cd, nil
+}
+
 // Decode parses a TermProto UDP wire datagram into a Packet, allocating a fresh
 // payload slice when present.
 func Decode(raw []byte) (Packet, error) {
@@ -284,30 +316,18 @@ func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 		return pkt, nil
 
 	case BlockConfigRequest, BlockEncConfigRequest:
-		if len(raw) >= ConfigRequestVerLen {
-			pkt.ConfigVersion = binary.BigEndian.Uint16(raw[4:ConfigRequestVerLen])
+		ver, err := decodeConfigRequestVersion(raw)
+		if err != nil {
+			return Packet{}, err
 		}
+		pkt.ConfigVersion = ver
 		return pkt, nil
 
 	case BlockConfigData:
-		if len(raw) < ConfigDataLen {
-			return Packet{}, fmt.Errorf("%w: ConfigData expected %d bytes, got %d", ErrInvalidLength, ConfigDataLen, len(raw))
+		cd, err := decodeConfigDataPayload(raw)
+		if err != nil {
+			return Packet{}, err
 		}
-		cd := &ConfigData{
-			GroupID:          binary.BigEndian.Uint32(raw[8:12]),
-			DeviceRangeStart: binary.BigEndian.Uint32(raw[12:16]),
-			DeviceRangeEnd:   binary.BigEndian.Uint32(raw[16:20]),
-			BPS:              binary.BigEndian.Uint32(raw[20:24]),
-			Mode:             binary.BigEndian.Uint32(raw[24:28]),
-			InterfaceType:    binary.BigEndian.Uint32(raw[28:32]),
-			Flags:            binary.BigEndian.Uint32(raw[32:36]),
-			PollTimeout:      binary.BigEndian.Uint32(raw[36:40]),
-			Reserve1:         binary.BigEndian.Uint32(raw[40:44]),
-			Reserve2:         binary.BigEndian.Uint32(raw[44:48]),
-			Reserve3:         binary.BigEndian.Uint32(raw[48:52]),
-			Reserve4:         binary.BigEndian.Uint32(raw[52:56]),
-		}
-		copy(cd.ServerIP[:], raw[4:8])
 		pkt.Config = cd
 		return pkt, nil
 

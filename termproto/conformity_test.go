@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net"
 	"strings"
@@ -409,5 +410,72 @@ func TestSyncDSTLegacyVsExtendedWireSequence(t *testing.T) {
 	}
 	if len(gotExt) != 3 || gotExt[0] != "A@ T8" || gotExt[1] != "A@ >3E010328000200+0100" || gotExt[2] != "A@ >9" {
 		t.Fatalf("unexpected extended [666] DST sequence: %#v", gotExt)
+	}
+}
+
+// TestDifferentialEdgeCaseConformity locks in every wire-level boundary and
+// safety invariant surfaced during differential fuzzing against reference
+// TermProto implementations.
+func TestDifferentialEdgeCaseConformity(t *testing.T) {
+	t.Parallel()
+
+	// 1. ConfigRequest: 4 bytes (no version) and 6+ bytes are valid; a truncated
+	// 5-byte frame (half a uint16 version field) MUST be rejected with ErrInvalidLength.
+	if pkt, err := Decode([]byte{0x00, 0x00, 0x00, 0x01}); err != nil || pkt.ConfigVersion != 0 {
+		t.Fatalf("4-byte ConfigRequest = (%+v, %v), want version=0 nil err", pkt, err)
+	}
+	if _, err := Decode([]byte{0x00, 0x00, 0x00, 0x01, 0x30}); !errors.Is(err, ErrInvalidLength) {
+		t.Fatalf("5-byte truncated ConfigRequest err = %v, want ErrInvalidLength", err)
+	}
+	if pkt, err := Decode([]byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x02}); err != nil || pkt.ConfigVersion != 2 {
+		t.Fatalf("6-byte ConfigRequest = (%+v, %v), want version=2 nil err", pkt, err)
+	}
+
+	// 2. Exhaustive unsigned 16-bit sequence wrap across all 65,536 states.
+	for s := range 65536 {
+		got := NextSeq(uint16(s))
+		want := uint16(s + 1)
+		if s == 65535 {
+			want = 1
+		}
+		if got != want {
+			t.Fatalf("NextSeq(%d) = %d, want %d", s, got, want)
+		}
+	}
+
+	// 3. DataEleven exact 501-byte NUL-safe payload limit (10B hdr + 501B + 1B NUL = 512B).
+	maxPay := bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr-1)
+	if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: maxPay}); err != nil || len(wire) != MaxPacketLen {
+		t.Fatalf("501-byte DataEleven = (len=%d, err=%v), want len=%d nil err", len(wire), err, MaxPacketLen)
+	}
+	overPay := bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr)
+	if _, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: overPay}); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("502-byte DataEleven err = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// 4. DataTwelve encodes cleanly as 6B header + payload + single NUL (without
+	// stale extra trailing NUL padding) and round-trips cleanly through Decode.
+	d12Wire, err := Encode(Packet{Seq: 9, Type: BlockDataTwelve, DeviceID: 3, HasPayload: true, RawPayload: []byte("@@ T8")})
+	if err != nil || len(d12Wire) != DataTwelveHdr+len("@@ T8")+1 {
+		t.Fatalf("DataTwelve encode = (len=%d, err=%v), want len=%d", len(d12Wire), err, DataTwelveHdr+len("@@ T8")+1)
+	}
+	if dec, err := Decode(d12Wire); err != nil || dec.DeviceID != 3 || string(dec.RawPayload) != "@@ T8" {
+		t.Fatalf("Decode DataTwelve = (%+v, %v), want DeviceID=3 payload=@@ T8", dec, err)
+	}
+
+	// 5. DataAck preserves raw high-bit (>= 0x80) and NUL DialogAnswer bytes without UTF-8 corruption.
+	ackRaw := []byte{0x00, 0x05, 0x00, 0x13, 0x00, 0x03, 0x80, 0xE4, 0x00}
+	if ackPkt, err := Decode(ackRaw); err != nil || !bytes.Equal(ackPkt.DialogAnswer, []byte{0x80, 0xE4, 0x00}) {
+		t.Fatalf("DataAck DialogAnswer = (%x, %v), want 80e400", ackPkt.DialogAnswer, err)
+	}
+
+	// 6. DataEight strips trailing NULs while preserving non-NUL-terminated payloads intact.
+	d8NoNUL := make([]byte, StatusLen+2)
+	d8NoNUL[1] = 1
+	d8NoNUL[3] = byte(BlockDataEight)
+	d8NoNUL[StatusLen] = 'A'
+	d8NoNUL[StatusLen+1] = 'B'
+	if d8Pkt, err := Decode(d8NoNUL); err != nil || string(d8Pkt.RawPayload) != "AB" {
+		t.Fatalf("DataEight without trailing NUL = (%q, %v), want \"AB\"", string(d8Pkt.RawPayload), err)
 	}
 }
