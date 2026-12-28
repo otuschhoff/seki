@@ -1,28 +1,37 @@
 # Changelog
 
 All notable changes to `seki` are documented in this file.
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-- **TermProto `ConfigData` (`0x0002`) wire encoding (`TermProto`, `config`):** Added `TermProto.EncodeConfigBPS` / `DecodeConfigBPS` mapping standard baud rates (`38400..300` → wire enum `0..7`, e.g. `9600 → 2`) and `TermProto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), verified byte-for-byte against captured 56-byte `ConfigData` reconnect frames. Extended `config.ImportStreamINI` to parse `Databits`/`Parity`/`Stopbits`, `SerialInterfaceType`, and `SubterminalSupportEnabled`.
-- **`DataAck` `0x0004` NACK retries & legacy 4-step DST sync (`TermProto`, `orders`):** Retried `DataEleven` frames up to `max_retries` times on `AckStatusNACK` (`0x0004`) while preserving batch continuation to trailing `>9` commits, and added `<addr> >8E01` DST readback step for legacy 14-char `[660]` controllers in `Engine.SyncDST` and `orders.Manager`.
-- **TimeAccess booking parsing & archive replay (`adapters/timeaccess`, `cmd/sekictl`):** Fixed off-by-one `DefaultBookingLayout().BadgePos` (`27` → `26`, len `5`) so 5-digit badges (`>= 10000`) are never truncated on 30-byte live frames; mapped non-`'0'` `ErrorByte` on `A0` access swipes to `ZDB = 0` (denied); classified wildcard adapter status lines (`A* sa`/`A* sb`) and `b0` door-contact feedback as `BookingKindStatus`; and added `TimeAccess.NormalizeArchivedBooking` for `bookings_*.dat` archived hour-tens normalization (`X/Y/Z`, `A/B/C` → `0/1/2`) in `sekictl debug diff-sync --bookings`.
-- **TimeAccess `SEND.REC` (`Y0`/`Y1`) & `ZUTRITT.*` (`>3p`/`>3lk`/`>3L`) wire parity (`adapters/timeaccess`):** Joined `dbo.ZUTRITTSGRUPPEN.ZGBEZGR` (profile code) instead of `ZGLNR`, padded master-record badges to 7 digits, restricted master/access batches to active network master controllers (`TESTAMM`/`TECOM='Netz'`), added `PETERMINAL` group routing (`Y0` vs `Y1`) and per-controller `Y0` templates (`9290`, `9340BN`, `9340`, `WIDE-TERM`), and implemented 134-char hex-encoded `>3p` records (`EncodeWeekdayHolidayHex`, `EncodeSpecialFlagsHex`, `EncodeDoorBitmaskHex`), profile `99` clear sentinel, 16-slot `>3lk` labels (`1..8,A..H`), and `>3L01..04` lists — achieving 100% line-for-line parity on `ZUTRITT.0`, `ZUTRITT.256`, `ZUTRITT.1290`, and `ZUTRITT.1536`.
-
 ### Added
-- **Badge directory CLI filtering & table deduplication (`cmd/sekictl`):** Fixed `--badge` and numeric `--group` matching for whitespace- and zero-padded SQL values via shared `canonicalNumericID` (including `--group 0` matching `"00"` without false-matching empty strings), enforced assigned+active filtering for `--active-only` even with `--all`, restricted `ToneWarning` highlighting to active *assigned* badges missing an AD `sAMAccountName`, added multi-word full-name search and zero-alloc `EmployeeNo` matching, unified the 3× duplicated badge/user table schemas and row builders across `badge list`, `door show --show-users`, and `group show`, and added `cmd/sekictl/cmd_badge_test.go` (100% coverage across `cmd_badge.go`).
-- **CLI deduplication, conformity & 100% repo-wide zero-lint milestone (`cmd/sekictl`):** Unified the 10× duplicated CRUD save/reload/print flow into `saveAndReloadConfig`, unified `audit status` / `debug record status` into generic `newStatusCmd[T]`, eliminated `nilnil` returns in `maybeReloadLive` and `parseDSTExtendedFlag`, removed global candidate slices in `offline.go`, decomposed `newCheckPreflightCmd`, `newDebugDiffSyncCmd`, `replayBookingFiles`, `comparePCAPSync`, `newAuditConfigCmd`, `newBadgesListCmd`, `newDoors*`, `newGroups*`, `newGroupRule*`, and `newTerminalsModifyCmd` below cognitive complexity 20, fixed CLI help strings (`0..63` TermProto IDs and `123` / `0x7B` default 7E1 mode), added `cmd/sekictl/cli_conformity_test.go`, and achieved **0 `golangci-lint` issues across all 19 repository packages**.
-- **TimeAccess SQL/Kerberos/AD & buffer hardening (`adapters/timeaccess`):** Replaced unbounded `ReadBytes('\n')` in `BufferedStore.readNextBufferedBatch` with bounded `readBoundedBufferLine` (`bufferScannerMaxBytes = 64 KiB`) so corrupt oversized buffer lines are skipped cleanly without OOM while preserving partial-EOF waits (`TestBufferedStoreSkipsOversizedCorruptLineAndPreservesPartialEOF`); upgraded `NetworkTransport.handleBookingConn` shutdown cancellation to `conn.SetDeadline(time.Now())` and converted `LegacyBridgeACK16`/`LegacyBridgeNAK16` and `requiredTimeAccessTables` to constants/functions (0 globals); decomposed `buildADUserIndex`, `adUserIndex.Match`, `buildKrb5V9Client`, `Bridge.SyncNow`, `BufferedStore.DrainOnce`, `NetworkTransport.handleBookingConn`/`executeOrderLocked`, and `Config.Validate` below cognitive complexity 20; named all `DefaultBookingLayout` field-position constants; and cleared all 147 linter findings in `adapters/timeaccess/` (bringing 18 of 19 repository packages to 0 lint issues).
-- **Config & Control IPC hardening (`config`, `control`):** Fixed `config.ParseDayMask` rejecting comma-only specs and replaced its per-call map allocation with a zero-alloc switch; caught dangling YAML aliases and empty YAML documents cleanly (`nilnil`) and removed the global `quotedRequiredKeys` map; normalized terminal IPs via `netip.Addr.Unmap()` for duplicate detection in `Config.Validate`; decomposed `ImportStreamINI`, `Validate`, `ApplyDefaults`, `BuildDoorMappings`, `BuildAccessGroups`, `coalesceDBRead`, `executeProbeWave`, and `eventLogHandler.Handle` below cognitive complexity 20; replaced 34 `map[string]string{"error": ...}` error responses in `control` with zero-map-alloc `writeErrorJSON`; added `config/conformity_test.go` and `control/conformity_test.go`; and resolved all linter findings across `config/` and `control/` (bringing 17 of 19 repository packages to 0 lint issues).
-- **Core daemon security, containment & quality hardening (`audit`, `recorder`, `influx`, `apppush`, `charset`, `logging`, `orders`, `seki`, `cmd/sekid`, `sim`, `adapters/timeaccess`, `config`):** Upgraded `audit` and `recorder` file reading/rotation to kernel-enforced `os.OpenRoot` (eliminating TOCTOU symlink races and `gosec G304`) with symlink/traversal conformity tests; replaced global `strings.NewReplacer` escapers in `influx` with zero-allocation `appendEscapedInflux` and moved all `sync.Pool` instances onto owning structs (`Trail`, `Recorder`, `Sender`); deduplicated `seki.Daemon` reload diffing into generic `diffConfigSlice[K, V]` and shared `closeStorage`; replaced global `syslogFacilities` and `din66003` maps with named-constant switches; eliminated remaining `errcheck`, `godoclint`, `contextcheck`, `gocognit`, `nestif`, `nonamedreturns`, `modernize`, `sloglint`, and `wrapcheck` findings across all 10 core daemon packages (bringing 15 of 19 repository packages to 0 lint issues).
-- **TermProto `UDP :30464` actor & engine hardening (`TermProto`):** Reset `lastRecvSeq = 0` on inbound `BlockConfigRequest` so a terminal's first post-reboot `Seq=1` `DataEight` booking is never falsely dropped as a duplicate; eliminated `containedctx` (`sendRequest` uses `Done`/`Err` accessors and `Engine` drops stored `runCtx`); short-circuited already-canceled queued `SendRecord` requests before allocating sequence numbers or sending UDP packets; synchronized `Engine.conn` with `atomic.Pointer[net.UDPConn]` and added `ErrEngineStarted`/`ErrEngineStopped`/`ErrEngineNotStarted` lifecycle guards; normalized reloaded terminal IPs via `netip.Addr.Unmap()` and fixed `SyncDST` abort handling on concurrently removed terminals; moved `rxPayloadPool` onto `Engine` (zero package globals); eliminated 2-byte string allocation in `Packet.GroupAndDeviceID`; refactored `handleDataEight`, `Engine.Stop`, and `ReloadTerminals` below cognitive-complexity limits; resolved all 37 linter issues across `TermProto/`; and added `TermProto/actor_conformity_test.go`.
-- **Helper XML protocol & TCP server hardening (`helperxml`):** Added ISO-8859-1/Windows-1252/UTF-16 XML declaration support, UTF-8 BOM stripping, trailing-token smuggling rejection, raw Latin-1 high-byte normalization, and `xml:",chardata"` entity unescaping in `Handler.HandleXML`; enforced strict TermProto `[0..63]` `GID`/`DID` validation (`parseTermProtoID`) and `<Order>` > `<HelperCommand>` > INI body precedence in `parseOrderRequest` (preventing malformed attributes from silently degrading to wildcard broadcasts); wired inline `<Order Data="..."/>` payloads; filtered `ReadOrdersExecuted` to terminal order states; sanitized CR/LF in outbound `Answer.Message` to guarantee single-line TCP responses; added canceled-context short-circuiting, nil-controller/zero-value `Handler` guards, and panic recovery; eliminated intermediate XML marshaling copies via `strings.Builder` + `xml.NewEncoder`; fixed XML 1.0 quote-aware `>` framing and multi-occurrence prefix-collision skipping in `isCompleteHelperFrame`; fixed `flushFrame` buffer aliasing across `buf.Reset()`; hardened UTF-16BE BOM/whitespace detection and oversized NACK framing (with `xmlHeader`); synchronized `Server` lifecycle (`ErrServerStarted`, `ErrServerStopped`) with `RWMutex` and per-server `respPool`; and added `helperxml/conformity_test.go`.
-- **Spool injection/OOM hardening, context propagation & CLI deduplication (`apppush`, `adapters/timeaccess`, `seki`, `cmd/sekid`, `cmd/sekictl`, `config`, `control`, `helperxml`, `logging`, `internal/sdnotify`):** Sanitized CR/LF/TAB characters in `apppush.appendSpool` to prevent spool-line injection, replaced unbounded `ReadString('\n')` with `readBoundedSpoolLine` (`maxSpoolLineBytes = 16 KiB`) to safely skip corrupt oversized lines without OOM, persisted `.offset` resets on truncated startup reopens, reused a per-client `replyBuf` scratch slice for UTF-16BE ACKs, added `apppush/spool_conformity_test.go`, propagated shutdown contexts via `context.WithoutCancel(ctx)`, bounds-checked Kerberos GSSAPI HMAC length (`gosec G115`), checked remaining SQL `rows.Close()` handles, deduplicated `sekictl audit` subcommands and table renderers, and resolved remaining `godoclint` stdlib links, `sloglint`, `perfsprint`, `intrange`, and `modernize` items.
-- **Repo-wide audit parser conformity, safety & lint hardening (`audit`, `TermProto`, `charset`, `config`, `control`, `helperxml`, `logging`, `apppush`, `recorder`, `influx`, `adapters/timeaccess`, `cmd/sekictl`, `internal/sdnotify`, `sim`):** Updated `audit.ParseOutboundCommand` for 7-digit `Y0` records and `>3lk`/`>3L`/`>8E01`/`-00` commands, fixed `audit.ParseInboundRecord` 5-digit badge slicing on 30/31-byte bookings (`[25:30]`) plus `b0` and `A* sa`/`sb` handling, bounded `int→uint16`/`uint32`/`byte` conversions (`gosec G115`), used `binary.AppendUint16` in `charset`, switched `control`/`helperxml` listeners to context-aware `net.ListenConfig.Listen` (`noctx`), deduplicated audit readers and IPC handlers (`dupl`), added `nilaway` nil guards across `logging/syslog`, `apppush/spool`, `audit`, `recorder`, `config/stream_ini`, and `sekictl/render`, completed exhaustive enum switches, and checked all deferred `Close()` handles.
-- **Order executor hardening, coalescing & conformity (`orders`, `TermProto`):** Enforced kernel-level `os.OpenRoot` audit path containment inside `DataDir` (blocking client-name traversal and symlink escapes), fixed partial-wildcard `(GID, DID)` filtering in `targetAddresses`, replaced substring `isMaster` checks with explicit `orderTypeMasterRecord`, shared `TermProto.BuildDSTFollowupRecords` between `TermProto.Engine` and `orders.Manager` with dynamic `RecordsTotal` tracking, added per-order execution timeouts (`Manager.SetOrderTimeout`), capped NACK storm error accumulation (`maxBatchSampleErrors = 5`), coalesced redundant pending `DateTimeWrite`/`DaylightSavingTime` orders, added zero-copy `orders.SplitBytes`, and widened panic recovery across the full `executeOrder` lifecycle (`orders/executor_conformity_test.go`).
-- **Protocol conformity test suites (`TermProto/conformity_test.go`, `adapters/timeaccess/conformity_test.go`):** Added extensive golden/conformity tests for `ConfigData` baud/mode wire encoding, `0x0004` NACK retry & recovery, 4-step vs 3-step DST sync, 30-byte booking parsing (`BadgePos`, `ErrorByte`, `b0`, `A* sa`/`sb`), `bookings_*.dat` archive normalization, `>3p` weekday/flags/door bitmasks, `>3lk`/`>3L` formatting, and `SEND.REC` per-controller templates.
+- **GitHub Actions CI & zero-lint repository policy (`.github/workflows/ci.yml`, `.golangci.yml`):** Added automated CI running custom `golangci-lint-report` (with `nilaway`, `gocognit: 20`, `godoclint`, `godot`, `contextcheck`, `containedctx`, `noctx`, `dupl`, `goconst`, `mnd`, `gosec`, `sloglint`, and `wrapcheck`), race-checked tests (`-race -shuffle=on`), and cross-platform builds — reaching **0 lint issues across all 19 repository packages**.
+- **Order execution timeouts, coalescing & zero-copy splitting (`orders`):** Added `Manager.SetOrderTimeout` per-order deadlines, coalescing of redundant pending `DateTimeWrite`/`DaylightSavingTime` orders, NACK storm error capping (`maxBatchSampleErrors = 5`), and zero-copy `orders.SplitBytes`.
+- **Explicit lifecycle sentinel errors (`TermProto`, `helperxml`):** Exported `ErrEngineStarted`, `ErrEngineStopped`, `ErrEngineNotStarted`, `ErrServerStarted`, and `ErrServerStopped` to guard repeated start/stop transitions cleanly.
+- **Multi-word badge search (`cmd/sekictl`):** Added `"First Last"` and `"Last First"` full-name matching to `sekictl badge list --search` and updated `--search` help text to document `sAMAccountName` matching.
+- **Expansive protocol, safety & changelog conformity test suites:** Added `TermProto/conformity_test.go`, `TermProto/actor_conformity_test.go`, `adapters/timeaccess/conformity_test.go`, `orders/executor_conformity_test.go`, `helperxml/conformity_test.go`, `apppush/spool_conformity_test.go`, `config/conformity_test.go`, `control/conformity_test.go`, `cmd/sekictl/cli_conformity_test.go`, `cmd/sekictl/cmd_badge_test.go` (100% coverage on `cmd_badge.go`), and `changelog_test.go`.
+
+### Changed
+- **CLI deduplication & cognitive-complexity decomposition (`cmd/sekictl`):** Unified badge/user table schemas, row builders, and toning across `badge list`, `door show --show-users`, and `group show` into `badgeDirectoryColumns` and `buildBadgeDirectoryRow` (with typed `badgeFilterOpts`); unified 10× repeated CRUD save/reload/print flows into `saveAndReloadConfig`; unified `audit status` and `debug record status` into generic `newStatusCmd[T]`; deduplicated `audit` subcommands and table renderers; removed global candidate slices in `offline.go`; and decomposed complex commands below cognitive complexity 20.
+- **Allocation hygiene & zero-global cleanup (`influx`, `config`, `control`, `TermProto`, `helperxml`, `apppush`, `logging`, `charset`, `seki`, `adapters/timeaccess`, `cmd/sekictl`):** Replaced global `strings.NewReplacer` escapers in `influx` with zero-alloc `appendEscapedInflux`, `ParseDayMask` map with a zero-alloc switch, 34 `control` error maps with `writeErrorJSON`, `helperxml` marshaling copies with `strings.Builder` + `xml.NewEncoder`, `Packet.GroupAndDeviceID` string allocs with a byte helper, `charset` UTF-16 writes with `binary.AppendUint16`, and `EmployeeNo` search with stack-buffered `bytes.Contains`; moved all `sync.Pool`s onto owning structs (`Trail`, `Recorder`, `Sender`, `Engine`, `Server`); deduplicated `seki.Daemon` reload diffing (`diffConfigSlice[K, V]`, `closeStorage`) and shared `TermProto.BuildDSTFollowupRecords`; and eliminated remaining mutable package globals (`syslogFacilities`, `din66003`, `quotedRequiredKeys`, `LegacyBridgeACK16`/`NAK16`, `requiredTimeAccessTables`).
+- **Context control & lifecycle synchronization (`TermProto`, `control`, `helperxml`, `seki`, `cmd/sekid`, `adapters/timeaccess`):** Eliminated `containedctx` (`sendRequest` `Done`/`Err` accessors and removed `Engine.runCtx`), synchronized `Engine.conn` via `atomic.Pointer[net.UDPConn]` and `helperxml.Server` lifecycle via `RWMutex`, switched `control`/`helperxml` listeners to context-aware `net.ListenConfig.Listen`, propagated shutdown contexts via `context.WithoutCancel(ctx)`, upgraded `NetworkTransport.handleBookingConn` shutdown to `conn.SetDeadline(time.Now())`, and decomposed high-complexity functions across `config`, `control`, `TermProto`, and `adapters/timeaccess` below cognitive complexity 20.
+
+### Fixed
+- **TermProto `ConfigData` (`0x0002`) wire encoding, `0x0004` NACK retries & 4-step legacy DST sync (`TermProto`, `config`, `orders`):** Added `TermProto.EncodeConfigBPS` / `DecodeConfigBPS` (`38400..300` → wire enum `0..7`) and `TermProto.EncodeConfigMode` enforcing mandatory `ModeBase = 0x03` (`Mode7E1 = 123 / 0x7B`), extended `config.ImportStreamINI` for serial/subterminal fields, retried `DataEleven` frames up to `max_retries` on `AckStatusNACK` (`0x0004`) while preserving trailing `>9` commits, and added `<addr> >8E01` DST readback for legacy 14-char `[660]` controllers.
+- **TermProto post-reboot sequence reset & request/reload races (`TermProto`):** Reset `terminalActor.lastRecvSeq = 0` on inbound `BlockConfigRequest` so a terminal's first post-reboot `Seq=1` `DataEight` booking is never falsely dropped as a duplicate, short-circuited already-canceled queued `SendRecord` requests before allocating sequence numbers, normalized reloaded terminal IPs via `netip.Addr.Unmap()`, and fixed `SyncDST` abort handling on concurrently removed terminals.
+- **TimeAccess booking parsing, archive replay, `SEND.REC`/`ZUTRITT.*` & audit parser parity (`adapters/timeaccess`, `audit`, `cmd/sekictl`):** Fixed off-by-one `DefaultBookingLayout().BadgePos` (`27` → `26`, len `5`), mapped non-`'0'` `ErrorByte` on `A0` swipes to `ZDB = 0`, classified `A* sa`/`sb` and `b0` frames as `BookingKindStatus`, added `TimeAccess.NormalizeArchivedBooking` for `bookings_*.dat` hour-tens decoding, joined `ZUTRITTSGRUPPEN.ZGBEZGR` with 7-digit master badges, `TESTAMM`/`TECOM='Netz'` filtering, `PETERMINAL` `Y0`/`Y1` routing, per-controller `Y0` templates, 134-char hex `>3p` (`EncodeWeekdayHolidayHex`, `EncodeSpecialFlagsHex`, `EncodeDoorBitmaskHex`), profile `99` sentinel, `>3lk`, and `>3L01..04` (100% parity on `ZUTRITT.0`, `.256`, `.1290`, `.1536`), and aligned `audit.ParseOutboundCommand` / `ParseInboundRecord` to match.
+- **Helper XML charset, entity unescaping, GID/DID validation & TCP framing (`helperxml`):** Added ISO-8859-1/Windows-1252/UTF-16 declaration support, UTF-8 BOM stripping, Latin-1 high-byte normalization, and `xml:",chardata"` entity unescaping; enforced strict `[0..63]` `parseTermProtoID` and `<Order>` > `<HelperCommand>` > INI precedence without silent wildcard fallback; wired inline `<Order Data="..."/>`; filtered `ReadOrdersExecuted` to terminal states; fixed XML 1.0 quote-aware `>` and multi-occurrence prefix-collision framing in `isCompleteHelperFrame`, `flushFrame` buffer aliasing across `buf.Reset()`, UTF-16BE BOM/whitespace detection, and nil-controller/panic recovery guards.
+- **Order executor targeting & panic safety (`orders`):** Fixed partial-wildcard `(GID, DID)` filtering in `targetAddresses`, replaced substring `isMaster` checks with explicit `orderTypeMasterRecord`, tracked dynamic `RecordsTotal`, and widened panic recovery across the full `executeOrder` lifecycle.
+- **Config, Control IPC & badge CLI filtering/toning (`config`, `control`, `cmd/sekictl`):** Fixed `config.ParseDayMask` rejecting comma-only specs, caught dangling YAML aliases and empty YAML documents cleanly (`nilnil`), canonicalized terminal IP dedup via `Unmap()`, fixed `eventLogHandler.WithAttrs`/`WithGroup` attribute ordering in `control/events.go`, fixed SQL-padded `--badge` and numeric `--group` matching via shared `canonicalNumericID` (including `--group 0` matching `"00"` without matching `""`), trimmed SQL padding in `formatBadgeGroupLabel`, enforced assigned+active filtering for `--active-only` with `--all`, restricted `ToneWarning` to active *assigned* badges without `ADUsername`, and corrected CLI help strings (`0..63` IDs, `123` / `0x7B` default mode).
+- **Static-analysis & resource-handling fixes (all packages):** Added `nilaway` guards, checked SQL `rows.Close()` and deferred `Close()` handles, eliminated `nilnil` returns, and completed exhaustive enum switches across all 19 packages.
+
+### Security
+- **Kernel-enforced `os.OpenRoot` file containment (`audit`, `recorder`, `orders`):** Upgraded audit trail readers/rotators, raw UDP I/O recorders, and order audit file writes to `os.OpenRoot`, eliminating TOCTOU symlink races and path traversal (`gosec G304`).
+- **Bounded spool/buffer reads & spool injection sanitization (`apppush`, `adapters/timeaccess`):** Replaced unbounded `ReadString`/`ReadBytes` calls with `readBoundedSpoolLine` (`maxSpoolLineBytes = 16 KiB`) and `readBoundedBufferLine` (`bufferScannerMaxBytes = 64 KiB`) so corrupt oversized lines cannot trigger OOM while preserving partial-EOF waits, persisted `.offset` resets on truncated startup reopens, and sanitized CR/LF/TAB characters in `apppush.appendSpool` to prevent spool-line injection.
+- **XML smuggling, TCP line-splitting & integer-bounds hardening (`helperxml`, `adapters/timeaccess`, `TermProto`, `charset`):** Rejected trailing XML tokens after `</HelperCommand>`, sanitized `\r`/`\n` in outbound `Answer.Message` to enforce single-line TCP `:3001` responses, and added explicit bounds checks on Kerberos GSSAPI HMAC lengths and `int→uint16`/`uint32`/`byte` conversions (`gosec G115`).
 
 ## [0.5.25] - 2026-12-21
 
@@ -58,22 +67,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [0.5.21] - 2026-12-20
 
+### Changed
+- **Deduplicated control reload handlers (`control`):** Consolidated `handleReloadTerminals`, `handleReloadDoors`, and `handleReloadGroups` into a shared `handleReload` helper.
+
 ### Fixed
 - **Serialized daemon config reloads (`cmd/sekid`):** Guarded `reloadAll` with a `sync.Mutex` so concurrent `/v1/{terminals,doors,groups}/reload` requests cannot interleave different config snapshots, and replaced its 11-value return signature with a typed `reloadSummary` struct.
 - **Context-aware DNS & network I/O (`adapters/timeaccess`, `logging`):** Bounded Kerberos SPN CNAME lookup with a 3-second context timeout (`net.DefaultResolver.LookupCNAME`), switched TCP booking listener creation to `net.ListenConfig.Listen(ctx, ...)`, and threaded `ctx` into `SyslogHandler.dialLocked` via `net.Dialer.DialContext`.
 - **Explicit cleanup error handling (`logging`):** Explicitly discarded `closeAll(closers)` on the syslog init unwind path.
 
-### Changed
-- **Deduplicated control reload handlers (`control`):** Consolidated `handleReloadTerminals`, `handleReloadDoors`, and `handleReloadGroups` into a shared `handleReload` helper.
-
 ## [0.5.20] - 2026-12-20
+
+### Changed
+- **Test loop-variable modernization (`TermProto`, `charset`, `config`, `control`, `helperxml`):** Removed obsolete pre-Go-1.22 `tc := tc` / `i := i` loop copies (`copyloopvar` = 0 issues).
 
 ### Fixed
 - **Generation-guarded DB read cache invalidation (`control`):** Added monotonic `dbReadCacheGen` on `control.Server` so `invalidateDBReadCache()` clears both cached entries and in-flight maps, preventing pre-reload/pre-sync SQL flights from repopulating stale snapshots into `dbReadCache`.
 - **Actor RX pool drain on shutdown (`TermProto`):** Drained unread `inboundDatagram` items from `terminalActor.inCh` on exit so pooled `rxPayloadPool` buffers are returned immediately.
-
-### Changed
-- **Test loop-variable modernization (`TermProto`, `charset`, `config`, `control`, `helperxml`):** Removed obsolete pre-Go-1.22 `tc := tc` / `i := i` loop copies (`copyloopvar` = 0 issues).
 
 ## [0.5.19] - 2026-12-20
 
@@ -91,17 +100,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [0.5.18] - 2026-12-20
 
-### Fixed
-- **Panic safety, type-safe DB coalescing & uniform SQL query guards (`control`, `adapters/timeaccess`, `sim`, `cmd/sekictl`):**
-  - Made `coalesceDBRead[T any]` generic (eliminating unchecked type assertions), added panic-safe `runSafeDBRead` around all parallel SQL goroutines in `handleDBGroups` and `offlineReader.ListGroups`, coalesced `GET /v1/db/doors` via shared `dbFlightSQLTerminals`, and added outer panic recovery to `sim.Terminal.loop`.
-  - Unified `s.db == nil` checks and default `sqlPingTimeout` deadlines via `MSSQLStore.queryCtx(ctx)` across all read and write SQL methods.
-
 ### Changed
 - **Audit buffer pooling & CRUD deduplication (`audit`, `control`, `cmd/sekictl`):**
   - Pooled JSON encoder buffers (`auditBufPool`, 8 KiB cap) in `audit.Trail.RecordConfigChange` and `RecordTerminalEvent`.
   - Unified `control.ReloadResponse` (aliasing `TerminalReloadResponse`, `DoorReloadResponse`, `GroupReloadResponse`), removed trivial `maybeReloadLive*` wrappers, extracted `printCRUDResult` across all 13 `sekictl` CRUD handlers, and exported `control.DayMaskNoneLabel`.
 
+### Fixed
+- **Panic safety, type-safe DB coalescing & uniform SQL query guards (`control`, `adapters/timeaccess`, `sim`, `cmd/sekictl`):**
+  - Made `coalesceDBRead[T any]` generic (eliminating unchecked type assertions), added panic-safe `runSafeDBRead` around all parallel SQL goroutines in `handleDBGroups` and `offlineReader.ListGroups`, coalesced `GET /v1/db/doors` via shared `dbFlightSQLTerminals`, and added outer panic recovery to `sim.Terminal.loop`.
+  - Unified `s.db == nil` checks and default `sqlPingTimeout` deadlines via `MSSQLStore.queryCtx(ctx)` across all read and write SQL methods.
+
 ## [0.5.17] - 2026-12-20
+
+### Changed
+- **Performance, coalescing & code deduplication (`control`, `cmd/sekictl`, `config`, `audit`):**
+  - Cached the opened SQL store and `dbo.TERMINALS` lookup across queries in `sekictl`'s `offlineReader` (closed via `PersistentPostRun` + `defer opts.close()`) and parallelized the 4 SQL reads in `offlineReader.ListGroups`.
+  - Added panic-safe singleflight coalescing (`coalesceDBRead`) for concurrent `GET /v1/db/badges` and `GET /v1/db/groups` and parallelized the 4 SQL queries in `control.Server.handleDBGroups`.
+  - Deduplicated CRUD save/reload/matching/formatting helpers (`saveEditedConfig`, generic `newReloadCmd`, `control.FindAccessGroup`, `accessGroupStateCell`, `companyLabel`) and promoted magic literals (`TEIndexStride`, `DayMask*`, `DefaultRuleFrom/To`, `DateLayoutISO`, `doorGroupBadgesColIdx`, `defaultReadLimit`/`maxReadLimit`).
 
 ### Fixed
 - **Concurrency, panic recovery & query safety (`TermProto`, `orders`, `adapters/timeaccess`, `cmd/sekictl`, `cmd/sekid`):**
@@ -109,12 +124,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - Added outer panic recovery to `orders.Manager` worker and backup scheduler goroutines, and propagated `cmd.Context()` into `sekictl debug simulate`.
   - Added consistent `s.db == nil` checks and `sqlPingTimeout` query bounds to `MSSQLStore.LoadActiveTerminals`, `LoadAccessRules`, `PopBadgeQueue`, and `PollAndClearFlag`.
   - Unified `sekid` reload callbacks (`reloadAll`) so terminal/door/group reloads always synchronize all config sections atomically, and preserved stricter existing config file permissions in `sekictl` `writeConfigOutput`.
-
-### Changed
-- **Performance, coalescing & code deduplication (`control`, `cmd/sekictl`, `config`, `audit`):**
-  - Cached the opened SQL store and `dbo.TERMINALS` lookup across queries in `sekictl`'s `offlineReader` (closed via `PersistentPostRun` + `defer opts.close()`) and parallelized the 4 SQL reads in `offlineReader.ListGroups`.
-  - Added panic-safe singleflight coalescing (`coalesceDBRead`) for concurrent `GET /v1/db/badges` and `GET /v1/db/groups` and parallelized the 4 SQL queries in `control.Server.handleDBGroups`.
-  - Deduplicated CRUD save/reload/matching/formatting helpers (`saveEditedConfig`, generic `newReloadCmd`, `control.FindAccessGroup`, `accessGroupStateCell`, `companyLabel`) and promoted magic literals (`TEIndexStride`, `DayMask*`, `DefaultRuleFrom/To`, `DateLayoutISO`, `doorGroupBadgesColIdx`, `defaultReadLimit`/`maxReadLimit`).
 
 ## [0.5.16] - 2026-12-20
 
@@ -219,14 +228,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [0.5.7] - 2026-12-19
 
-### Changed
-- **Restructured `sekictl` CLI into `config`, `check`, and `debug` command trees (`cmd/sekictl`, `deploy/systemd/sekid.service`, `README.md`):**
-  - Replaced flat commands (`init-config`, `import-ini`, `validate-config`, `verify-pcap`, `sim-terminal`) with structured groups: `config {init, import, validate, convert}`, `check {preflight, terminal, db, influx}`, and `debug {pcap {decode, encode, re-encode}, terminal simulate}`.
-
 ### Added
 - **Readiness & diagnostic checks (`seki`, `control`, `adapters/timeaccess`, `influx`, `pcapverify`, `cmd/sekictl`):**
   - Added active non-destructive TermProto `T8` terminal reachability probing (`Daemon.ProbeTerminal`, `POST /v1/terminals/probe`, `sekictl check terminal [id]`) with passive fallback in read-only mode.
   - Added read-only SQL Server schema & permission verification (`MSSQLStore.VerifySchema` via `OBJECT_ID` + `HAS_PERMS_BY_NAME`, `sekictl check db`), InfluxDB v2 `/health` + bucket auth verification (`influx.CheckHealth`, `sekictl check influx`), all-in-one `sekictl check preflight`, and `pcapverify.DecodeFile`/`DecodeBytes` for `debug pcap decode` and `debug pcap encode`.
+
+### Changed
+- **Restructured `sekictl` CLI into `config`, `check`, and `debug` command trees (`cmd/sekictl`, `deploy/systemd/sekid.service`, `README.md`):**
+  - Replaced flat commands (`init-config`, `import-ini`, `validate-config`, `verify-pcap`, `sim-terminal`) with structured groups: `config {init, import, validate, convert}`, `check {preflight, terminal, db, influx}`, and `debug {pcap {decode, encode, re-encode}, terminal simulate}`.
 
 ### Fixed
 - **YAML parser hardening (`config`):** Merged AST validation and conversion into a single-pass `convertYAMLNode` enforcing depth (`32`) and node-budget (`50,000`) DoS limits, rejecting non-scalar YAML mapping keys, and unifying `DisallowUnknownFields()` across both JSON and YAML configs.
@@ -399,18 +408,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Fixed
 - **Order manager stop guard (`orders`):** Exported `ErrManagerStopped` and rejected `SubmitOrder` calls after `Manager.Stop()` so stopped managers cannot persist orphaned `Pending` orders.
-- **CLI shutdown logging & atomic config write (`cmd/seki`):** Logged `"seki stopped with errors"` when `Daemon.Stop()` fails (instead of unconditionally logging `"stopped cleanly"`), updated log prefixes from `seki` to `seki`, and switched `init-config --out` to `fsutil.AtomicWriteFile`.
+- **CLI shutdown logging & atomic config write (`cmd/seki`):** Logged `"seki stopped with errors"` when `Daemon.Stop()` fails (instead of unconditionally logging `"stopped cleanly"`), standardized log prefixes to `seki`, and switched `init-config --out` to `fsutil.AtomicWriteFile`.
 - **Buffer capacity retention (`helperxml`):** Passed `*[]byte` to `readHelperLine` so grown UTF-16BE line buffers are reused across subsequent lines on the same connection.
 
 ## [0.2.1] - 2026-12-18
-
-### Fixed
-- **Bounds & input safety (`apppush`, `internal/sdnotify`):** Capped leading UTF-16BE NUL padding in `apppush.readReplyLine` (`maxLeadingNULs = 4`), added `maxWatchdogUSec` overflow guard in `sdnotify.WatchdogInterval`, and stripped `\r` as well as `\n` in `sdnotify.Ready`.
 
 ### Changed
 - **UTF-16BE deduplication & allocation trims (`charset`, `orders`, `apppush`, `helperxml`):**
   - Reused `charset.DecodeUTF16BE` and `charset.AppendUTF16BE` in `orders/splitter.go` and added a pure 7-bit ASCII fast-path in `charset.DecodeUTF16BE`.
   - Cached `utf16be`/`lineSep` once in `apppush.NewClient`, used a stack `[64]byte` buffer in `readReplyLine`, reused a per-connection `lineRaw` buffer in `helperxml.readHelperLine`, and removed string concatenation in `helperxml.Server.writeResponse`.
+
+### Fixed
+- **Bounds & input safety (`apppush`, `internal/sdnotify`):** Capped leading UTF-16BE NUL padding in `apppush.readReplyLine` (`maxLeadingNULs = 4`), added `maxWatchdogUSec` overflow guard in `sdnotify.WatchdogInterval`, and stripped `\r` as well as `\n` in `sdnotify.Ready`.
 
 ## [0.2.0] - 2026-12-18
 
@@ -447,6 +456,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [0.0.8] - 2026-12-18
 
+### Changed
+- **Allocation reduction (`internal/orders`, `internal/helperxml`):** Replaced 4-allocation `WriteAuditFiles` UTF-16 BE conversion with single-allocation `encodeLinesUTF16BEWithBOM`, and eliminated extra string concatenation in `helperxml.Server.writeResponse`.
+
 ### Fixed
 - **Non-blocking shutdown & spool rotation (`internal/TermProto`, `internal/apppush`, `internal/helperxml`, `internal/orders`):**
   - Added `doneCh` + `ErrEngineStopped` in `terminalActor.SendRecord` so concurrent callers cannot block after `Engine.Stop()`.
@@ -454,10 +466,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - Made `Stop()` idempotent via `atomic.Bool` across `apppush.Client`, `helperxml.Server`, and `orders.Manager`.
 - **Simulator panic resilience & UTF-8 safety (`internal/sim`, `internal/TermProto`):** Scoped panic recovery per datagram in `sim.Terminal`, switched history caps to in-place `copy` shifting to avoid retaining evicted strings, and made `readOnly` log prefix truncation UTF-8 rune-safe.
 
-### Changed
-- **Allocation reduction (`internal/orders`, `internal/helperxml`):** Replaced 4-allocation `WriteAuditFiles` UTF-16 BE conversion with single-allocation `encodeLinesUTF16BEWithBOM`, and eliminated extra string concatenation in `helperxml.Server.writeResponse`.
-
 ## [0.0.7] - 2026-12-18
+
+### Changed
+- **Zero-alloc UDP TX & persistent spool tailer (`internal/TermProto`, `internal/apppush`):**
+  - Added `TermProto.EncodeTo(dst, pkt)` and dedicated non-aliasing `txBuf`/`cmdBuf` arrays on `terminalActor` for zero-allocation UDP transmissions.
+  - Kept a persistent `*os.File` + `*bufio.Reader` (`spoolTailer`) open in `apppush.spoolPushLoop` with external rotation/truncation detection and partial-line rewind, and reused `pushBuf` in `sendOne`.
+- **Security & tests (`internal/helperxml`, `internal/fsutil`, `internal/config`):** Added a non-loopback bind warning on `helperxml.Server`, unit tests for `fsutil.AtomicWriteFile`, and expanded config validation tests.
 
 ### Fixed
 - **Deterministic ordering & strict config validation (`internal/config`, `internal/orders`):**
@@ -466,13 +481,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - Sorted per-controller `[]termBatch` slices by TermProto address before dispatch and isolated per-tick panic recovery in `backupLoop`.
 - **Bounds & context safety (`internal/TermProto`, `cmd/seki`):** Enforced `MaxPacketLen` on `BlockDataAck` encoding, named `ConfigRequestVerLen` and `DataAckHdr`, and made `sim-terminal` startup delay context-aware.
 
-### Changed
-- **Zero-alloc UDP TX & persistent spool tailer (`internal/TermProto`, `internal/apppush`):**
-  - Added `TermProto.EncodeTo(dst, pkt)` and dedicated non-aliasing `txBuf`/`cmdBuf` arrays on `terminalActor` for zero-allocation UDP transmissions.
-  - Kept a persistent `*os.File` + `*bufio.Reader` (`spoolTailer`) open in `apppush.spoolPushLoop` with external rotation/truncation detection and partial-line rewind, and reused `pushBuf` in `sendOne`.
-- **Security & tests (`internal/helperxml`, `internal/fsutil`, `internal/config`):** Added a non-loopback bind warning on `helperxml.Server`, unit tests for `fsutil.AtomicWriteFile`, and expanded config validation tests.
-
 ## [0.0.6] - 2026-12-18
+
+### Changed
+- **Concurrency, batching & allocations (`internal/orders`, `internal/apppush`, `internal/charset`, `internal/helperxml`, `internal/observability`, `internal/fsutil`):**
+  - Grouped order batches per physical controller IP to eliminate sub-terminal `sendCh` contention, avoided full-file `orders.json` fsync on transient `Running` state (`PutMemoryOnly`), batched `.offset` persistence (`offsetFlushBatch = 32`), and added `context.AfterFunc` deadline cancellation on in-flight `:3005` sends.
+  - Added ASCII fast-paths in `charset.Decode`/`Encode`, switched `helperxml.Server` framing to `bytes.Buffer`, wired `BaseContext` + pre-sized metrics buffer + `time.RFC3339` in `observability.Server`, and extracted shared `internal/fsutil` (`AtomicWriteFile`, `DirPerm`, `FilePerm`).
+  - Ignored `captures/` in `.gitignore` to prevent committing raw production badge/employee captures.
 
 ### Fixed
 - **Live TermProto hardware protocol alignment (`internal/TermProto`, `internal/orders`, `internal/helperxml`, `internal/sim`):**
@@ -488,12 +503,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Kernel-enforced staging containment (`internal/orders`):** Replaced `filepath.EvalSymlinks` validation with Go `os.OpenRoot(cfg.StagingDir)` to eliminate symlink traversal and TOCTOU races.
 - **PII log redaction (`internal/TermProto`):** Redacted full master records in `readOnly` mode logs to 4-byte command prefix + length.
 
-### Changed
-- **Concurrency, batching & allocations (`internal/orders`, `internal/apppush`, `internal/charset`, `internal/helperxml`, `internal/observability`, `internal/fsutil`):**
-  - Grouped order batches per physical controller IP to eliminate sub-terminal `sendCh` contention, avoided full-file `orders.json` fsync on transient `Running` state (`PutMemoryOnly`), batched `.offset` persistence (`offsetFlushBatch = 32`), and added `context.AfterFunc` deadline cancellation on in-flight `:3005` sends.
-  - Added ASCII fast-paths in `charset.Decode`/`Encode`, switched `helperxml.Server` framing to `bytes.Buffer`, wired `BaseContext` + pre-sized metrics buffer + `time.RFC3339` in `observability.Server`, and extracted shared `internal/fsutil` (`AtomicWriteFile`, `DirPerm`, `FilePerm`).
-  - Ignored `captures/` in `.gitignore` to prevent committing raw production badge/employee captures.
-
 ## [0.0.5] - 2026-12-18
 
 ### Fixed
@@ -508,31 +517,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Spool restart replay (`internal/apppush`):** Persisted byte-offset cursor (`<spool>.offset`) and replayed un-ACKed booking lines from disk on `Start()` so swipes are not stranded if `seki` restarts while `LegacyBridge` (`:3005`) is unreachable.
 - **Regression tests:** Added `cmd/seki/cli_test.go`, `TestServerRejectsOversizedSingleLineFrame`, and `TestReplayPendingSpoolOnRestart`.
 
-### Security
-- **Strict single-line frame cap (`internal/helperxml`):** Wrapped TCP connections in a per-frame `io.LimitedReader` (`64 KiB + 1`) so an attacker sending a single giant line without `\n` cannot bypass `maxFrameBytes`.
-- **HTTP server hardening (`internal/observability`):** Scoped endpoints to `GET /healthz` and `GET /metrics`, configured `ReadTimeout` (`5s`), `WriteTimeout` (`10s`), and `IdleTimeout` (`60s`), and added panic recovery.
-
 ### Fixed
 - **Partial-startup cleanup (`cmd/seki`):** Registered `defer` unwind hooks after starting each daemon component so partial startup errors cleanly close already-started services, logged `Stop()` errors at `Warn` level, and removed global `slog.SetDefault` mutation from `PersistentPreRunE`.
 - **Zero-alloc spooling & cleanup:** Reused `spoolBuf []byte` with `time.AppendFormat` in `apppush.appendSpool`, switched `observability.handleMetrics` to `io.WriteString`, deduplicated NUL-terminator payload trimming (`copyTrimNUL`) in `internal/TermProto/datablock.go`, logged queue-full rollback errors in `internal/orders/manager.go`, and added panic recovery + structured `slog` attributes to `internal/sim/terminal.go`.
 
+### Security
+- **Strict single-line frame cap (`internal/helperxml`):** Wrapped TCP connections in a per-frame `io.LimitedReader` (`64 KiB + 1`) so an attacker sending a single giant line without `\n` cannot bypass `maxFrameBytes`.
+- **HTTP server hardening (`internal/observability`):** Scoped endpoints to `GET /healthz` and `GET /metrics`, configured `ReadTimeout` (`5s`), `WriteTimeout` (`10s`), and `IdleTimeout` (`60s`), and added panic recovery.
+
 ## [0.0.3] - 2026-12-18
 
-### Security
-- **Staging-directory path containment (`internal/orders`):** `WriteOrderDirect` now resolves symlinks and enforces that `File` stays within `cfg.StagingDir`, preventing arbitrary host file reads over TCP `:3001`.
-- **Bounded TCP `:3001` server (`internal/helperxml`):** Enforced `64 KiB` max frame size and `16` max concurrent connections semaphore to mitigate memory/goroutine DoS.
-- **Strict `GID`/`DID` validation (`internal/helperxml`, `internal/TermProto`):** Rejected non-integer or out-of-range (`0..63`) `GID`/`DID` values with `NACK` instead of wrapping `byte(...)`.
+### Changed
+- **Performance & scalability:** Fanned out multi-terminal order pushes concurrently across terminal actors, kept `apppush` spool `*os.File` open persistently, pruned `orders.json` beyond 500 retained orders, converted hot-path `terminalActor` counters to `atomic.Uint64`, and used `strings.Builder` in `WriteAuditFiles`.
+- **Deduplication & cleanup:** Centralized `TermProto.FormatAddress` / `TermProto.ParseAddress`, replaced 4 `*Duration()` wrappers with `config.Duration` JSON type, promoted magic numbers/strings to named constants across `config`, `TermProto`, `orders`, `helperxml`, `apppush`, and `pcapverify`, and removed unused `SendReset`, `ServerIPAddr`, and `marshalAnswer`.
 
 ### Fixed
 - **Graceful `Offline` shutdown (`internal/TermProto`):** Derived `Engine` lifecycle context via `context.WithoutCancel` and made `Stop()` idempotent so parallel `Offline` (`>0`) commands actually reach all terminals after `SIGINT`/`SIGTERM`.
 - **Caller context propagation (`internal/TermProto`):** Propagated caller `ctx` into `terminalActor` send requests so canceled callers abort retries immediately; reused a single `time.Timer` across retry attempts.
 - **Panic safety & error handling:** Replaced per-packet `netip.MustParseAddr` with pre-parsed `netip.Addr`, added `defer recover()` with stack trace logging to all long-lived goroutines, logged `orders.Store.Put` errors, rolled back orphaned `Pending` orders on queue-full, validated durations in `apppush.NewClient`, and checked `strconv.Atoi` errors in `ImportStreamINI`.
 
-### Changed
-- **Performance & scalability:** Fanned out multi-terminal order pushes concurrently across terminal actors, kept `apppush` spool `*os.File` open persistently, pruned `orders.json` beyond 500 retained orders, converted hot-path `terminalActor` counters to `atomic.Uint64`, and used `strings.Builder` in `WriteAuditFiles`.
-- **Deduplication & cleanup:** Centralized `TermProto.FormatAddress` / `TermProto.ParseAddress`, replaced 4 `*Duration()` wrappers with `config.Duration` JSON type, promoted magic numbers/strings to named constants across `config`, `TermProto`, `orders`, `helperxml`, `apppush`, and `pcapverify`, and removed unused `SendReset`, `ServerIPAddr`, and `marshalAnswer`.
+### Security
+- **Staging-directory path containment (`internal/orders`):** `WriteOrderDirect` now resolves symlinks and enforces that `File` stays within `cfg.StagingDir`, preventing arbitrary host file reads over TCP `:3001`.
+- **Bounded TCP `:3001` server (`internal/helperxml`):** Enforced `64 KiB` max frame size and `16` max concurrent connections semaphore to mitigate memory/goroutine DoS.
+- **Strict `GID`/`DID` validation (`internal/helperxml`, `internal/TermProto`):** Rejected non-integer or out-of-range (`0..63`) `GID`/`DID` values with `NACK` instead of wrapping `byte(...)`.
 
 ## [0.0.2] - 2026-12-18
+
+### Added
+- **Unit tests:** Added dedicated tests for `internal/config` (`config_test.go`), `internal/helperxml` (`protocol_test.go`), `internal/apppush` (`client_test.go`), and `internal/observability` (`server_test.go`).
+- **Project tooling & documentation:** Added `Makefile` (`vet`, `test`, `fmt`, `lint`, `build-linux`, `build-windows`) and `README.md`.
 
 ### Changed
 - **Consumer-side interfaces (`internal/orders`, `internal/helperxml`, `internal/observability`):**
@@ -542,10 +555,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Package separation of concerns:**
   - Split `internal/helperxml` into `protocol.go` (XML codec, `Handler`, command dispatch) and `server.go` (TCP listener and framing).
   - Split `internal/config` into `config.go` (schema, load, validation), `defaults.go` (`DefaultConfig`), and `stream_ini.go` (`ImportStreamINI`).
-
-### Added
-- **Unit tests:** Added dedicated tests for `internal/config` (`config_test.go`), `internal/helperxml` (`protocol_test.go`), `internal/apppush` (`client_test.go`), and `internal/observability` (`server_test.go`).
-- **Project tooling & documentation:** Added `Makefile` (`vet`, `test`, `fmt`, `lint`, `build-linux`, `build-windows`) and `README.md`.
 
 ## [0.0.1] - 2026-12-18
 
@@ -563,3 +572,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Verification & observability (`internal/pcapverify`, `internal/sim`, `internal/observability`):** Pure-Go `.pcap`/`.pcapng` round-trip verifier (`verify-pcap`), UDP TermProto terminal simulator (`sim-terminal`), `/healthz` JSON, and Prometheus `/metrics`.
 - **Linting configuration:** Customized `golangci-lint` v2 configs (`.golangci.yml`, `.golangci-report.yml`, `.custom-gcl.yml`) scoped to module `seki`.
 - **Tests:** Race-checked unit and full end-to-end integration tests (`TCP :3001 XML -> orders.Manager -> UDP TermProto.Engine <-> sim.Terminal -> apppush -> mock TCP :3005 <ACK>`).
+
+[Unreleased]: https://github.com/otuschhoff/seki/compare/v0.5.25...HEAD
+[0.5.25]: https://github.com/otuschhoff/seki/compare/v0.5.24...v0.5.25
+[0.5.24]: https://github.com/otuschhoff/seki/compare/v0.5.23...v0.5.24
+[0.5.23]: https://github.com/otuschhoff/seki/compare/v0.5.22...v0.5.23
+[0.5.22]: https://github.com/otuschhoff/seki/compare/v0.5.21...v0.5.22
+[0.5.21]: https://github.com/otuschhoff/seki/compare/v0.5.20...v0.5.21
+[0.5.20]: https://github.com/otuschhoff/seki/compare/v0.5.19...v0.5.20
+[0.5.19]: https://github.com/otuschhoff/seki/compare/v0.5.18...v0.5.19
+[0.5.18]: https://github.com/otuschhoff/seki/compare/v0.5.17...v0.5.18
+[0.5.17]: https://github.com/otuschhoff/seki/compare/v0.5.16...v0.5.17
+[0.5.16]: https://github.com/otuschhoff/seki/compare/v0.5.15...v0.5.16
+[0.5.15]: https://github.com/otuschhoff/seki/compare/v0.5.14...v0.5.15
+[0.5.14]: https://github.com/otuschhoff/seki/compare/v0.5.13...v0.5.14
+[0.5.13]: https://github.com/otuschhoff/seki/compare/v0.5.12...v0.5.13
+[0.5.12]: https://github.com/otuschhoff/seki/compare/v0.5.11...v0.5.12
+[0.5.11]: https://github.com/otuschhoff/seki/compare/v0.5.10...v0.5.11
+[0.5.10]: https://github.com/otuschhoff/seki/compare/v0.5.9...v0.5.10
+[0.5.9]: https://github.com/otuschhoff/seki/compare/v0.5.8...v0.5.9
+[0.5.8]: https://github.com/otuschhoff/seki/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/otuschhoff/seki/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/otuschhoff/seki/compare/v0.5.5...v0.5.6
+[0.5.5]: https://github.com/otuschhoff/seki/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/otuschhoff/seki/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/otuschhoff/seki/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/otuschhoff/seki/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/otuschhoff/seki/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/otuschhoff/seki/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/otuschhoff/seki/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/otuschhoff/seki/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/otuschhoff/seki/compare/v0.3.5...v0.4.0
+[0.3.5]: https://github.com/otuschhoff/seki/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/otuschhoff/seki/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/otuschhoff/seki/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/otuschhoff/seki/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/otuschhoff/seki/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/otuschhoff/seki/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/otuschhoff/seki/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/otuschhoff/seki/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/otuschhoff/seki/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/otuschhoff/seki/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/otuschhoff/seki/compare/v0.0.8...v0.1.0
+[0.0.8]: https://github.com/otuschhoff/seki/compare/v0.0.7...v0.0.8
+[0.0.7]: https://github.com/otuschhoff/seki/compare/v0.0.6...v0.0.7
+[0.0.6]: https://github.com/otuschhoff/seki/compare/v0.0.5...v0.0.6
+[0.0.5]: https://github.com/otuschhoff/seki/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/otuschhoff/seki/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/otuschhoff/seki/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/otuschhoff/seki/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/otuschhoff/seki/releases/tag/v0.0.1
