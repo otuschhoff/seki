@@ -56,12 +56,13 @@ func parseADDirectoryConfigFromDSN(dsn string, sspiSupported bool) (*adDirectory
 				ReadProfile: adclient.BulkReadProfile(),
 			},
 			credCfg: adcli.CredentialConfig{
-				Realm:         login.realm,
-				Principal:     strings.TrimSpace(login.username),
-				Keytab:        login.keytabFile,
-				CCache:        login.credCache,
-				Password:      login.password,
-				AllowFallback: true,
+				Realm:                login.realm,
+				Principal:            strings.TrimSpace(login.username),
+				Keytab:               login.keytabFile,
+				CCache:               login.credCache,
+				Password:             login.password,
+				AllowFallback:        true,
+				InferKeytabPrincipal: true,
 			},
 		}, true
 	case sspiSupported && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):

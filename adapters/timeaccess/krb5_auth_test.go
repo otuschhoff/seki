@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
+	"github.com/otuschhoff/adkit/adcli"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
 
 	"github.com/otuschhoff/seki/config"
@@ -53,60 +54,60 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
 
 	// 1. Explicit keytab with FILE: prefix takes precedence and infers principal & realm.
-	plan, err := buildAdkitSQLAuthPlan(&krb5V9Login{
+	plan, err := adcli.PlanGSSAPI((&krb5V9Login{
 		keytabFile: "FILE:" + ktPath,
 		credCache:  "/nonexistent/ccache",
 		password:   "ignored",
-	})
+	}).gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(keytab): %v", err)
+		t.Fatalf("PlanGSSAPI(keytab): %v", err)
 	}
-	if plan.useStaticKDCs ||
-		plan.adOpts.DNS.Domain != "corp.example.com" ||
-		plan.adOpts.Credentials.Source != adkrb.SourceKeytab ||
-		plan.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
-		plan.adOpts.Credentials.Realm != "CORP.EXAMPLE.COM" {
+	if plan.UseStaticKDCs ||
+		plan.ADOptions.DNS.Domain != "corp.example.com" ||
+		plan.ADOptions.Credentials.Source != adkrb.SourceKeytab ||
+		plan.ADOptions.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
+		plan.ADOptions.Credentials.Realm != "CORP.EXAMPLE.COM" {
 		t.Fatalf("unexpected keytab plan: %+v", plan)
 	}
 
 	// 2. Short username + explicit realm normalizes to user@REALM.
-	plan2, err := buildAdkitSQLAuthPlan(&krb5V9Login{
+	plan2, err := adcli.PlanGSSAPI((&krb5V9Login{
 		keytabFile: ktPath,
 		username:   "svc_seki",
 		realm:      "CORP.EXAMPLE.COM",
-	})
+	}).gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(short user): %v", err)
+		t.Fatalf("PlanGSSAPI(short user): %v", err)
 	}
-	if plan2.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
-		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", plan2.adOpts.Credentials.Principal)
+	if plan2.ADOptions.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", plan2.ADOptions.Credentials.Principal)
 	}
 
 	// 3. Ambient KRB5_CLIENT_KTNAME is preferred over default ccache.
 	t.Setenv("KRB5_CLIENT_KTNAME", "FILE:"+ktPath)
 	t.Setenv("KRB5CCNAME", "/nonexistent/ccache")
-	planAmbient, err := buildAdkitSQLAuthPlan(&krb5V9Login{})
+	planAmbient, err := adcli.PlanGSSAPI((&krb5V9Login{}).gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(KRB5_CLIENT_KTNAME): %v", err)
+		t.Fatalf("PlanGSSAPI(KRB5_CLIENT_KTNAME): %v", err)
 	}
-	if planAmbient.adOpts.Credentials.Source != adkrb.SourceKeytab ||
-		planAmbient.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected ambient keytab plan: %+v", planAmbient.adOpts.Credentials)
+	if planAmbient.ADOptions.Credentials.Source != adkrb.SourceKeytab ||
+		planAmbient.ADOptions.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected ambient keytab plan: %+v", planAmbient.ADOptions.Credentials)
 	}
 	t.Setenv("KRB5_CLIENT_KTNAME", "")
 
 	// 4. Username + password builds SourcePassword with normalized principal.
-	planPW, err := buildAdkitSQLAuthPlan(&krb5V9Login{
+	planPW, err := adcli.PlanGSSAPI((&krb5V9Login{
 		username: "svc_seki",
 		password: "secret",
 		realm:    "CORP.EXAMPLE.COM",
-	})
+	}).gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(password): %v", err)
+		t.Fatalf("PlanGSSAPI(password): %v", err)
 	}
-	if planPW.adOpts.Credentials.Source != adkrb.SourcePassword ||
-		planPW.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected password plan: %+v", planPW.adOpts.Credentials)
+	if planPW.ADOptions.Credentials.Source != adkrb.SourcePassword ||
+		planPW.ADOptions.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected password plan: %+v", planPW.ADOptions.Credentials)
 	}
 
 	// 5. Explicit krb5-configfile uses static KDCs & default_realm via adkit.
@@ -124,14 +125,14 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseKrb5V9Login explicit file: %v", err)
 	}
-	filePlan, err := buildAdkitSQLAuthPlan(loginFile)
+	filePlan, err := adcli.PlanGSSAPI(loginFile.gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(explicit file): %v", err)
+		t.Fatalf("PlanGSSAPI(explicit file): %v", err)
 	}
-	if !filePlan.useStaticKDCs || filePlan.staticCreds.Realm != "CORP.EXAMPLE.COM" || filePlan.staticCreds.KDCProvider == nil {
+	if !filePlan.UseStaticKDCs || filePlan.StaticOptions.Realm != "CORP.EXAMPLE.COM" || filePlan.StaticOptions.KDCProvider == nil {
 		t.Fatalf("expected static KDC plan from krb5.ini, got %+v", filePlan)
 	}
-	kdcs, err := filePlan.staticCreds.KDCProvider.KDCs(t.Context(), "CORP.EXAMPLE.COM")
+	kdcs, err := filePlan.StaticOptions.KDCProvider.KDCs(t.Context(), "CORP.EXAMPLE.COM")
 	if err != nil || len(kdcs) != 1 || kdcs[0] != "dc01.corp.example.com:88" {
 		t.Fatalf("static KDCProvider returned (%v, %v)", kdcs, err)
 	}
@@ -147,16 +148,16 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseKrb5V9Login dns override: %v", err)
 	}
-	dnsPlan, err := buildAdkitSQLAuthPlan(loginDNS)
+	dnsPlan, err := adcli.PlanGSSAPI(loginDNS.gssapiOptions())
 	if err != nil {
-		t.Fatalf("buildAdkitSQLAuthPlan(dns override): %v", err)
+		t.Fatalf("PlanGSSAPI(dns override): %v", err)
 	}
-	if dnsPlan.useStaticKDCs || dnsPlan.adOpts.DNS.Domain != "corp.example.com" {
+	if dnsPlan.UseStaticKDCs || dnsPlan.ADOptions.DNS.Domain != "corp.example.com" {
 		t.Fatalf("expected AD DNS discovery plan when krb5-dnslookupkdc=true, got %+v", dnsPlan)
 	}
 
 	// 7. Missing explicit krb5-configfile and invalid realm fail closed.
-	if _, err := buildAdkitSQLAuthPlan(&krb5V9Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}); err == nil {
+	if _, err := adcli.PlanGSSAPI((&krb5V9Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}).gssapiOptions()); err == nil {
 		t.Fatal("expected error for missing explicit krb5-configfile")
 	}
 	if _, err := parseKrb5V9Login(msdsn.Config{
