@@ -54,7 +54,7 @@ func Notify(state string) (bool, error) {
 func Ready(status string) error {
 	payload := "READY=1"
 	if status != "" {
-		clean := strings.NewReplacer("\r", " ", "\n", " ").Replace(status)
+		clean := strings.NewReplacer("\r", " ", "\n", " ", "\x00", " ").Replace(status)
 		payload += "\nSTATUS=" + clean
 	}
 	_, err := Notify(payload)

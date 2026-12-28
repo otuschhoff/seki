@@ -30,6 +30,12 @@ const (
 	syslogSeverityDebug = 7
 	syslogFacilityShift = 8
 
+	// RFC 5424 §6.2.4 / §6.2.5 PRINTUSASCII bounds and header token limits.
+	rfc5424MinPrintable = 33
+	rfc5424MaxPrintable = 126
+	rfc5424MaxHostname  = 255
+	rfc5424MaxAppName   = 48
+
 	// RFC 5424 numeric syslog facility codes.
 	facilityKern   = 0
 	facilityUser   = 1
@@ -121,10 +127,7 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 			addr = defaultNetSyslogAddr
 		}
 	}
-	tag := strings.TrimSpace(cfg.Tag)
-	if tag == "" {
-		tag = defaultSyslogTag
-	}
+	tag := sanitizeSyslogToken(cfg.Tag, defaultSyslogTag, rfc5424MaxAppName)
 	facName := strings.ToLower(strings.TrimSpace(cfg.Facility))
 	if facName == "" {
 		facName = defaultSyslogFacility
@@ -133,10 +136,8 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 	if !ok {
 		return nil, fmt.Errorf("unsupported syslog facility %q", cfg.Facility)
 	}
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "-"
-	}
+	rawHost, _ := os.Hostname()
+	host := sanitizeSyslogToken(rawHost, "-", rfc5424MaxHostname)
 
 	h := &SyslogHandler{
 		network:  network,
@@ -154,6 +155,31 @@ func NewSyslogHandler(cfg config.SyslogConfig, level slog.Level) (*SyslogHandler
 	return h, nil
 }
 
+// sanitizeSyslogToken enforces RFC 5424 §6.2.4/§6.2.5 PRINTUSASCII (%d33-126)
+// and maxLen constraints on HOSTNAME and APP-NAME so whitespace, CR/LF, or NUL
+// characters can never inject forged syslog header fields or TCP frames.
+func sanitizeSyslogToken(raw, fallback string, maxLen int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), maxLen))
+	for i := range len(trimmed) {
+		ch := trimmed[i]
+		if ch >= rfc5424MinPrintable && ch <= rfc5424MaxPrintable {
+			b.WriteByte(ch)
+			if b.Len() >= maxLen {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return fallback
+	}
+	return b.String()
+}
+
 func (h *SyslogHandler) dialLocked(ctx context.Context) error {
 	if !h.state.lastDialFail.IsZero() && time.Since(h.state.lastDialFail) < syslogReconnectCooldown {
 		return fmt.Errorf("syslog %s://%s reconnect cooling down", h.network, h.address)
@@ -161,7 +187,11 @@ func (h *SyslogHandler) dialLocked(ctx context.Context) error {
 	d := net.Dialer{Timeout: syslogDialTimeout}
 	c, err := d.DialContext(ctx, h.network, h.address)
 	if err != nil {
-		h.state.lastDialFail = time.Now()
+		// Do not penalize the shared syslog sink with a reconnect cooldown when
+		// only an individual caller's context was canceled.
+		if ctx == nil || ctx.Err() == nil {
+			h.state.lastDialFail = time.Now()
+		}
 		return fmt.Errorf("dial syslog %s://%s: %w", h.network, h.address, err)
 	}
 	h.state.lastDialFail = time.Time{}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,4 +241,39 @@ func TestASCIIWireEncodingMode(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for ASCII booking")
 	}
+}
+
+func TestASCIIReadReplyBoundedAndStartStopConcurrency(t *testing.T) {
+	t.Parallel()
+
+	// 1. Oversized ASCII reply exceeding maxACKBytes is rejected fail-closed.
+	var scratch []byte
+	oversized := bufio.NewReader(strings.NewReader(strings.Repeat("A", maxACKBytes+64) + "\n"))
+	if _, err := readBoundedASCIILine(oversized, maxACKBytes, &scratch); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized ASCII reply rejection, got %v", err)
+	}
+	valid := bufio.NewReader(strings.NewReader("<ACK>\r\n"))
+	got, err := readBoundedASCIILine(valid, maxACKBytes, &scratch)
+	if err != nil || got != "<ACK>\r\n" {
+		t.Fatalf("readBoundedASCIILine(valid) = (%q, %v), want (<ACK>\\r\\n, nil)", got, err)
+	}
+
+	// 2. Concurrent Start/Stop, double Start, and Start-after-Stop are race-free.
+	c, err := NewClient(config.AppPushConfig{
+		Enabled:         true,
+		TargetAddr:      "127.0.0.1:1",
+		ReconnectDelay:  config.Duration(50 * time.Millisecond),
+		ResponseTimeout: config.Duration(50 * time.Millisecond),
+	}, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { c.Start(t.Context()) })
+		wg.Go(func() { c.Stop() })
+	}
+	wg.Wait()
+	c.Start(t.Context()) // no-op after Stop
+	c.Stop()
 }

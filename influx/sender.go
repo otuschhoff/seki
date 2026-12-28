@@ -124,6 +124,9 @@ func buildInfluxClient(cfg config.InfluxDBConfig, logger *slog.Logger) (influxCo
 	if token == "" {
 		return influxConnParams{}, fmt.Errorf("influx: api token is required (set influxdb.token or %s)", EnvToken)
 	}
+	if strings.ContainsAny(token, "\r\n\x00") {
+		return influxConnParams{}, errors.New("influx: api token must not contain control characters")
+	}
 
 	timeout := cfg.Timeout.Std()
 	if timeout <= 0 {
@@ -181,6 +184,11 @@ func NewSender(
 		prefix = defaultMeasurementPrefix
 	}
 
+	measPrefix := escapeMeasurement(prefix)
+	if measPrefix == "" {
+		measPrefix = defaultMeasurementPrefix
+	}
+
 	q := url.Values{}
 	q.Set("org", params.org)
 	q.Set("bucket", params.bucket)
@@ -190,7 +198,7 @@ func NewSender(
 	return &Sender{
 		clientTag:  escapeTagValue(clientName),
 		streamTag:  escapeTagValue(streamName),
-		measPrefix: escapeMeasurement(prefix),
+		measPrefix: measPrefix,
 		writeURL:   writeURL,
 		token:      params.token,
 		interval:   interval,
@@ -464,13 +472,11 @@ func (s *Sender) appendDaemonMetrics(b []byte, ns int64) []byte {
 // appendEscapedInflux appends s to dst escaped for InfluxDB v2 Line Protocol
 // without intermediate string allocations. Backslashes are escaped first so a
 // trailing '\' cannot escape a subsequent delimiter; CR/LF are stripped.
+// When fallbackEmpty is true, inputs that become empty after stripping CR/LF
+// fall back to defaultTagValue ("unknown") so Line Protocol never emits an
+// invalid empty tag value (e.g. "client=,").
 func appendEscapedInflux(dst []byte, s string, escapeEquals, fallbackEmpty bool) []byte {
-	if s == "" {
-		if fallbackEmpty {
-			return append(dst, defaultTagValue...)
-		}
-		return dst
-	}
+	start := len(dst)
 	for i := range len(s) {
 		switch c := s[i]; c {
 		case '\\', ',', ' ':
@@ -486,6 +492,9 @@ func appendEscapedInflux(dst []byte, s string, escapeEquals, fallbackEmpty bool)
 		default:
 			dst = append(dst, c)
 		}
+	}
+	if len(dst) == start && fallbackEmpty {
+		return append(dst, defaultTagValue...)
 	}
 	return dst
 }

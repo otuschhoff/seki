@@ -181,3 +181,42 @@ func TestCheckHealthMissingBucket(t *testing.T) {
 		t.Fatalf("expected bucket not found error, got %+v err=%v", missRes, err)
 	}
 }
+
+func TestInfluxControlOnlyTagsAndTokenValidation(t *testing.T) {
+	t.Parallel()
+
+	// 1. Embedded CR/LF/NUL in API token fails fast at NewSender.
+	for _, badTok := range []string{"tok\r\nX-Injected: 1", "tok\nline2", "tok\x00bad"} {
+		_, err := NewSender(config.InfluxDBConfig{
+			Enabled: true,
+			URL:     "http://127.0.0.1:8086",
+			Org:     "org",
+			Bucket:  "bkt",
+			Token:   badTok,
+		}, "CLIENT", "STREAM", nil, nil, nil, nil)
+		if err == nil {
+			t.Fatalf("expected NewSender to reject control characters in token %q", badTok)
+		}
+	}
+
+	// 2. Control-only tag/measurement inputs must fall back to non-empty defaults
+	//    instead of emitting invalid empty InfluxDB Line Protocol tags ("client=,").
+	src := fakeHealth{items: []termproto.TerminalHealth{
+		{Name: "\r\n", TerminalID: "\n", IP: "\r", Online: true},
+	}}
+	s, err := NewSender(config.InfluxDBConfig{
+		Enabled:           true,
+		URL:               "http://127.0.0.1:8086",
+		Org:               "org",
+		Bucket:            "bkt",
+		Token:             "valid-token",
+		MeasurementPrefix: "\r\n",
+	}, "\r\n", "\n", src, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	lp := string(s.FormatLineProtocol(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)))
+	if !strings.HasPrefix(lp, "seki_terminal,client=unknown,stream=unknown,terminal=unknown,tid=unknown,ip=unknown ") {
+		t.Fatalf("unexpected Line Protocol fallback for control-only inputs:\n%s", lp)
+	}
+}

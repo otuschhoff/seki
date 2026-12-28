@@ -62,12 +62,14 @@ type Client struct {
 	respTimeout    time.Duration
 	logger         *slog.Logger
 
-	spoolMu  sync.Mutex
-	notifyCh chan struct{} // signals spool tailer when spoolPath != ""
-	memCh    chan string   // fallback in-memory queue when spoolPath == ""
-	wg       sync.WaitGroup
-	cancel   context.CancelFunc
-	stopped  atomic.Bool
+	spoolMu     sync.Mutex
+	lifecycleMu sync.Mutex
+	started     bool
+	stopped     bool
+	notifyCh    chan struct{} // signals spool tailer when spoolPath != ""
+	memCh       chan string   // fallback in-memory queue when spoolPath == ""
+	wg          sync.WaitGroup
+	cancel      context.CancelFunc
 
 	spooledTotal   atomic.Uint64
 	pushedTotal    atomic.Uint64
@@ -127,12 +129,19 @@ func NewClient(cfg config.AppPushConfig, dataDir string, logger *slog.Logger) (*
 }
 
 // Start launches the background TCP push loop if Enabled is true.
+// Calling Start multiple times or after Stop is a safe no-op.
 func (c *Client) Start(ctx context.Context) {
 	if !c.cfg.Enabled {
 		return
 	}
+	c.lifecycleMu.Lock()
+	if c.started || c.stopped {
+		c.lifecycleMu.Unlock()
+		return
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
+	c.started = true
 	c.wg.Go(func() {
 		if c.spoolPath != "" {
 			c.spoolPushLoop(runCtx)
@@ -140,16 +149,24 @@ func (c *Client) Start(ctx context.Context) {
 			c.memPushLoop(runCtx)
 		}
 	})
+	c.lifecycleMu.Unlock()
 }
 
 // Stop stops the push loop, waits for exit, and closes the persistent spool file.
 // Calling Stop multiple times is safe and idempotent.
 func (c *Client) Stop() {
-	if !c.stopped.CompareAndSwap(false, true) {
+	c.lifecycleMu.Lock()
+	if c.stopped {
+		c.lifecycleMu.Unlock()
 		return
 	}
-	if c.cancel != nil {
-		c.cancel()
+	c.stopped = true
+	cancel := c.cancel
+	c.cancel = nil
+	c.lifecycleMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	c.wg.Wait()
 	c.spoolMu.Lock()
@@ -371,16 +388,14 @@ func (c *Client) sendOne(ctx context.Context, conn net.Conn, reader *bufio.Reade
 	return nil
 }
 
-// readReplyLine reads one line from LegacyBridge. In UTF-16BE mode it handles
-// LegacyBridge's 16-byte bridgeACK ("<ACK>\r\n\0" = 00 3C ... 00 0A 00 00) as well
-// as NUL-free "<ACK>\r\n" replies without leaving trailing NUL bytes in the stream.
+// readReplyLine reads one line from LegacyBridge bounded by maxACKBytes in both
+// ASCII and UTF-16BE modes so a misbehaving peer cannot trigger unbounded reads.
+// In UTF-16BE mode it handles LegacyBridge's 16-byte bridgeACK ("<ACK>\r\n\0" =
+// 00 3C ... 00 0A 00 00) as well as NUL-free "<ACK>\r\n" replies without leaving
+// trailing NUL bytes in the stream.
 func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 	if !c.utf16be {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return "", fmt.Errorf("read ASCII reply line: %w", err)
-		}
-		return line, nil
+		return readBoundedASCIILine(reader, maxACKBytes, &c.replyBuf)
 	}
 	line, err := charset.ReadUTF16BELine(reader, maxACKBytes, maxLeadingNULs, &c.replyBuf)
 	if err != nil {
@@ -393,6 +408,30 @@ func (c *Client) readReplyLine(reader *bufio.Reader) (string, error) {
 		}
 	}
 	return line, nil
+}
+
+func readBoundedASCIILine(r *bufio.Reader, maxBytes int, scratch *[]byte) (string, error) {
+	var buf []byte
+	if scratch != nil {
+		buf = (*scratch)[:0]
+	}
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			return "", fmt.Errorf("ASCII reply line exceeds %d byte limit", maxBytes)
+		}
+		buf = append(buf, frag...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if scratch != nil {
+			*scratch = buf
+		}
+		if err != nil {
+			return "", fmt.Errorf("read ASCII reply line: %w", err)
+		}
+		return string(buf), nil
+	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

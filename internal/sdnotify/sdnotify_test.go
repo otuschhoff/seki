@@ -60,6 +60,12 @@ func TestReadyStoppingAndWatchdogOverUnixgram(t *testing.T) {
 	if got := readOne(); got != "READY=1\nSTATUS=serving STREAM01" {
 		t.Fatalf("Ready payload = %q", got)
 	}
+	if err := Ready("serving\x00\r\nMAINPID=1"); err != nil {
+		t.Fatalf("Ready(sanitized): %v", err)
+	}
+	if got := readOne(); got != "READY=1\nSTATUS=serving   MAINPID=1" {
+		t.Fatalf("Ready sanitized payload = %q, want %q", got, "READY=1\nSTATUS=serving   MAINPID=1")
+	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	stopWD := StartWatchdog(context.Background(), logger)

@@ -29,18 +29,20 @@ const (
 	// so Seki retains the booking in its spool and retries.
 	bridgeNAK16 = "\x00<\x00N\x00A\x00K\x00>\x00\r\x00\n\x00\x00"
 
-	netDialTimeout        = 5 * time.Second
-	netIOTimeout          = 15 * time.Second
-	bookingReadTimeout    = 5 * time.Minute
-	netOrderPollInterval  = 250 * time.Millisecond
-	maxBookingConns       = 16
-	maxUTF16LineBytes     = 64 * 1024
-	maxLeadingNULs        = 4
-	initBookingLineBufCap = 256
-	rejectLogInterval     = 100
-	handshakeMarker       = "<-c"
-	disconnectMarker      = "<-e"
-	statusKeepaliveMarker = "0S7"
+	netDialTimeout             = 5 * time.Second
+	netIOTimeout               = 15 * time.Second
+	bookingReadTimeout         = 5 * time.Minute
+	netOrderPollInterval       = 250 * time.Millisecond
+	defaultNetOrderPollTimeout = 30 * time.Second
+	maxBookingConns            = 16
+	maxUTF16LineBytes          = 64 * 1024
+	maxLeadingNULs             = 4
+	initBookingLineBufCap      = 256
+	rejectLogInterval          = 100
+	handshakeMarker            = "<-c"
+	disconnectMarker           = "<-e"
+	statusKeepaliveMarker      = "0S7"
+	statusKeepaliveOffset      = 2
 )
 
 // NetworkTransport talks to a standalone seki (or compatible external) instance
@@ -55,7 +57,6 @@ type NetworkTransport struct {
 	sem           chan struct{}
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
-	onBook        BookingHandler
 	rejectedConns atomic.Uint64
 
 	helperMu      sync.Mutex
@@ -94,7 +95,6 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 		return fmt.Errorf("create staging dir %q: %w", t.cfg.StagingDir, err)
 	}
 	t.mu.Lock()
-	t.onBook = onBooking
 	runCtx, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
 	t.mu.Unlock()
@@ -114,7 +114,7 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 
 	t.logger.InfoContext(ctx, "listening for Seki live bookings (UTF-16BE)", "addr", ln.Addr().String())
 	t.wg.Go(func() {
-		t.acceptLoop(runCtx, ln)
+		t.acceptLoop(runCtx, ln, onBooking)
 	})
 	return nil
 }
@@ -149,7 +149,7 @@ func (t *NetworkTransport) closeHelperConn() {
 	}
 }
 
-func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
+func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener, onBook BookingHandler) {
 	defer func() {
 		if r := recover(); r != nil {
 			t.logger.ErrorContext(ctx, "panic recovered in booking acceptLoop", "panic", r, "stack", string(debug.Stack()))
@@ -176,7 +176,7 @@ func (t *NetworkTransport) acceptLoop(ctx context.Context, ln net.Listener) {
 		}
 		t.wg.Go(func() {
 			defer func() { <-t.sem }()
-			t.handleBookingConn(ctx, conn)
+			t.handleBookingConn(ctx, conn, onBook)
 		})
 	}
 }
@@ -189,17 +189,25 @@ func (t *NetworkTransport) writeBookingAck(conn net.Conn, frame string) error {
 	return nil
 }
 
+func isStatusKeepaliveFrame(trimmed string) bool {
+	return len(trimmed) >= statusKeepaliveOffset+len(statusKeepaliveMarker) &&
+		trimmed[statusKeepaliveOffset:statusKeepaliveOffset+len(statusKeepaliveMarker)] == statusKeepaliveMarker
+}
+
 // handleBookingLine processes one decoded UTF-16BE booking/control line and
 // returns true if the connection should continue reading subsequent lines.
-func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn, trimmed string) bool {
-	if trimmed == "" || strings.Contains(trimmed, handshakeMarker) || strings.Contains(trimmed, statusKeepaliveMarker) {
+// Control frames ("<-c ...", "<-e", and "<2B-addr>0S7...") are matched
+// positionally so real booking payloads containing those substrings are never
+// silently dropped.
+func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn, trimmed string, onBook BookingHandler) bool {
+	if trimmed == "" || strings.HasPrefix(trimmed, handshakeMarker) || isStatusKeepaliveFrame(trimmed) {
 		if err := t.writeBookingAck(conn, bridgeACK16); err != nil {
 			t.logger.WarnContext(ctx, "booking handshake ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 			return false
 		}
 		return true
 	}
-	if strings.Contains(trimmed, disconnectMarker) {
+	if strings.HasPrefix(trimmed, disconnectMarker) {
 		if err := t.writeBookingAck(conn, bridgeACK16); err != nil {
 			t.logger.DebugContext(ctx, "booking disconnect ACK write error", "remote", conn.RemoteAddr().String(), "err", err)
 		}
@@ -207,8 +215,8 @@ func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn,
 	}
 	// Persist booking BEFORE sending <ACK> so a transient SQL failure causes Seki
 	// to retain the swipe in its spool and retry instead of losing data.
-	if t.onBook != nil {
-		if err := t.onBook(ctx, trimmed); err != nil {
+	if onBook != nil {
+		if err := onBook(ctx, trimmed); err != nil {
 			t.logger.ErrorContext(ctx, "booking handler error; returning <NAK>",
 				"prefix", safePrefix(trimmed, logPrefixRunes), "len", len(trimmed), "err", err)
 			if werr := t.writeBookingAck(conn, bridgeNAK16); werr != nil {
@@ -224,7 +232,7 @@ func (t *NetworkTransport) handleBookingLine(ctx context.Context, conn net.Conn,
 	return true
 }
 
-func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn) {
+func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn, onBook BookingHandler) {
 	defer func() { _ = conn.Close() }()
 	defer func() {
 		if r := recover(); r != nil {
@@ -248,7 +256,7 @@ func (t *NetworkTransport) handleBookingConn(ctx context.Context, conn net.Conn)
 			}
 			return
 		}
-		if !t.handleBookingLine(ctx, conn, strings.TrimRight(line, "\r\n\x00")) {
+		if !t.handleBookingLine(ctx, conn, strings.TrimRight(line, "\r\n\x00"), onBook) {
 			return
 		}
 	}
@@ -438,7 +446,11 @@ func (t *NetworkTransport) executeOrderLocked(ctx context.Context, p OrderPayloa
 }
 
 func (t *NetworkTransport) pollOrderStatus(ctx context.Context, conn net.Conn, r *bufio.Reader, client, stream, orderID string) (string, error) {
-	deadline := time.NewTimer(t.cfg.OrderPollTimeout.Std())
+	pollTO := t.cfg.OrderPollTimeout.Std()
+	if pollTO <= 0 {
+		pollTO = defaultNetOrderPollTimeout
+	}
+	deadline := time.NewTimer(pollTO)
 	defer deadline.Stop()
 	ticker := time.NewTicker(netOrderPollInterval)
 	defer ticker.Stop()

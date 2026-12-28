@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net"
 	"strings"
@@ -67,5 +68,56 @@ func TestSetupWithUDPSyslog(t *testing.T) {
 	}
 	if !strings.Contains(sanitized, "line1  forged") || !strings.Contains(sanitized, "detail=a b c") || !strings.Contains(sanitized, "db.host=sql01 db.port=1433") {
 		t.Fatalf("unexpected sanitized syslog frame: %q", sanitized)
+	}
+}
+
+func TestSyslogRFC5424HeaderSanitizationAndCancelCooldown(t *testing.T) {
+	t.Parallel()
+
+	// 1. RFC 5424 §6.2.4/§6.2.5 PRINTUSASCII & length enforcement on APP-NAME / HOSTNAME.
+	if got := sanitizeSyslogToken("bad tag\r\n<14>1 forged\x00", defaultSyslogTag, rfc5424MaxAppName); got != "badtag<14>1forged" {
+		t.Fatalf("sanitizeSyslogToken injection = %q", got)
+	}
+	if got := sanitizeSyslogToken("  \r\n\t\x00  ", "-", rfc5424MaxHostname); got != "-" {
+		t.Fatalf("sanitizeSyslogToken control-only = %q, want '-'", got)
+	}
+	if got := sanitizeSyslogToken(strings.Repeat("x", 100), defaultSyslogTag, rfc5424MaxAppName); len(got) != rfc5424MaxAppName {
+		t.Fatalf("sanitizeSyslogToken len = %d, want %d", len(got), rfc5424MaxAppName)
+	}
+
+	// 2. End-to-end UDP syslog with malicious Tag never injects whitespace/CRLF into header.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	defer func() { _ = pc.Close() }()
+
+	h, err := NewSyslogHandler(config.SyslogConfig{
+		Enabled: true,
+		Network: "udp",
+		Address: pc.LocalAddr().String(),
+		Tag:     "sekid app\r\n<14>1 forged",
+	}, slog.LevelInfo)
+	if err != nil {
+		t.Fatalf("NewSyslogHandler: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+	if strings.ContainsAny(h.tag, " \t\r\n\x00") {
+		t.Fatalf("sanitized tag still contains forbidden characters: %q", h.tag)
+	}
+
+	// 3. Canceled caller context on dialLocked must NOT poison lastDialFail cooldown.
+	h2 := &SyslogHandler{
+		network: "tcp",
+		address: "127.0.0.1:1",
+		state:   &syslogConnState{},
+	}
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := h2.dialLocked(canceledCtx); err == nil {
+		t.Fatal("expected dialLocked with canceled ctx to fail")
+	}
+	if !h2.state.lastDialFail.IsZero() {
+		t.Fatal("canceled caller context must not trigger shared reconnect cooldown")
 	}
 }

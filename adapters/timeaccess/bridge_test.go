@@ -318,6 +318,65 @@ func TestBridgeNetworkEndToEnd(t *testing.T) {
 	}
 }
 
+func TestNetworkTransportPositionalControlMatching(t *testing.T) {
+	t.Parallel()
+
+	nt := NewNetworkTransport(DefaultConfig(ModeNetwork), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var delivered []string
+	onBook := func(_ context.Context, raw string) error {
+		delivered = append(delivered, raw)
+		return nil
+	}
+
+	// Control frames are matched positionally (never forwarded to onBook).
+	for _, ctrl := range []string{"", "<-c EXAMPLE -s STREAM01>", "@@0S7123456"} {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			_, _ = io.Copy(io.Discard, clientConn)
+		}()
+		keepOpen := nt.handleBookingLine(t.Context(), serverConn, ctrl, onBook)
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		if !keepOpen {
+			t.Fatalf("control frame %q unexpectedly closed connection", ctrl)
+		}
+	}
+	// Disconnect frame closes connection cleanly without invoking onBook.
+	{
+		clientConn, serverConn := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+		keepOpen := nt.handleBookingLine(t.Context(), serverConn, "<-e>", onBook)
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		if keepOpen {
+			t.Fatal("disconnect frame <-e> should close connection")
+		}
+	}
+	if len(delivered) != 0 {
+		t.Fatalf("control frames unexpectedly delivered as bookings: %v", delivered)
+	}
+
+	// Real bookings containing "0S7", "<-c", or "<-e" inside the payload MUST NOT be dropped.
+	realBookings := []string{
+		"@@0A0126121819050020010S70113",
+		"@@0B112612181905002001<-c0113",
+		"@@0B112612181905002001<-e0113",
+	}
+	for _, rec := range realBookings {
+		clientConn, serverConn := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+		keepOpen := nt.handleBookingLine(t.Context(), serverConn, rec, onBook)
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		if !keepOpen {
+			t.Fatalf("real booking %q unexpectedly closed connection", rec)
+		}
+	}
+	if len(delivered) != len(realBookings) {
+		t.Fatalf("delivered %d bookings (%v), want %d", len(delivered), delivered, len(realBookings))
+	}
+}
+
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
