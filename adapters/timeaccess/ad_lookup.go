@@ -18,7 +18,6 @@ import (
 	"github.com/otuschhoff/adkit/directory"
 	"github.com/otuschhoff/adkit/hostinfo"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
-	adkeytab "github.com/otuschhoff/adkit/kerberos/keytab"
 	"github.com/otuschhoff/adkit/schema"
 )
 
@@ -315,63 +314,30 @@ func (c *adDirectoryCache) buildADOptions(login *krb5V9Login) (adclient.ADOption
 		realm = strings.ToUpper(strings.TrimSpace(login.realm))
 	}
 
-	var (
-		username   string
-		keytabPath string
-		ccachePath string
-		password   string
-	)
-	if login != nil {
-		username = strings.TrimSpace(login.username)
-		keytabPath = stripFilePrefix(login.keytabFile)
-		ccachePath = strings.TrimSpace(login.credCache)
-		password = login.password
-	}
-
-	var (
-		credOpts adkrb.Options
-		err      error
-	)
+	credCfg := adcli.CredentialConfig{Realm: realm}
 	switch {
 	case c.useSSPI:
-		credOpts, err = adcli.CredentialConfig{
-			Source: "sspi",
-			Realm:  realm,
-		}.Build()
-	case keytabPath != "":
-		credOpts, err = adcli.CredentialConfig{
-			Source:    "keytab",
-			Keytab:    keytabPath,
-			Principal: username,
-			Realm:     realm,
-		}.Build()
-	case ccachePath != "":
-		credOpts, err = adcli.CredentialConfig{
-			Source:    "ccache",
-			CCache:    ccachePath,
-			Principal: username,
-			Realm:     realm,
-		}.Build()
-	case username != "" && password != "":
-		principal := username
-		if !strings.Contains(principal, "@") {
-			if norm, nerr := adkeytab.NormalizePrincipal(principal, realm); nerr == nil {
-				principal = norm
-			}
-		}
-		credOpts = adkrb.Options{
-			Source:    adkrb.SourcePassword,
-			Principal: principal,
-			Password:  password,
-			Realm:     realm,
-		}
+		credCfg.Source = string(adkrb.SourceSSPI)
+	case login != nil && strings.TrimSpace(login.keytabFile) != "":
+		credCfg.Source = string(adkrb.SourceKeytab)
+		credCfg.Keytab = login.keytabFile
+		credCfg.Principal = strings.TrimSpace(login.username)
+	case login != nil && strings.TrimSpace(login.credCache) != "":
+		credCfg.Source = string(adkrb.SourceCCache)
+		credCfg.CCache = login.credCache
+		credCfg.Principal = strings.TrimSpace(login.username)
+	case login != nil && strings.TrimSpace(login.username) != "" && login.password != "":
+		credCfg.Source = string(adkrb.SourcePassword)
+		credCfg.Principal = strings.TrimSpace(login.username)
+		credCfg.Password = login.password
 	default:
-		credOpts, err = adcli.CredentialConfig{
-			Source:    "auto",
-			Principal: username,
-			Realm:     realm,
-		}.Build()
+		credCfg.Source = string(adkrb.SourceAuto)
+		if login != nil {
+			credCfg.Principal = strings.TrimSpace(login.username)
+		}
 	}
+
+	credOpts, err := credCfg.Build()
 	if err != nil {
 		return adclient.ADOptions{}, fmt.Errorf("ad ldap build credentials: %w", err)
 	}
@@ -410,7 +376,7 @@ func (c *adDirectoryCache) fetchADUsersWithAdkit(ctx context.Context, login *krb
 	if err != nil {
 		return nil, fmt.Errorf("ad ldap RootDSE: %w", err)
 	}
-	baseDN := strings.TrimSpace(rootDSE.Text("defaultNamingContext"))
+	baseDN := strings.TrimSpace(rootDSE.Text(schema.RootDSEDefaultNamingContext))
 	if baseDN == "" {
 		return nil, errors.New("ad ldap: empty defaultNamingContext")
 	}
@@ -419,13 +385,13 @@ func (c *adDirectoryCache) fetchADUsersWithAdkit(ctx context.Context, login *krb
 		MaxEntries: adMaxUsers,
 		Attributes: []string{
 			schema.AttrSAMAccountName,
-			"mail",
-			"userPrincipalName",
-			"proxyAddresses",
-			"givenName",
-			"sn",
-			"employeeNumber",
-			"employeeID",
+			schema.AttrMail,
+			schema.AttrUserPrincipalName,
+			schema.AttrProxyAddresses,
+			schema.AttrGivenName,
+			schema.AttrSurname,
+			schema.AttrEmployeeNumber,
+			schema.AttrEmployeeID,
 		},
 	})
 	if err != nil {
@@ -436,13 +402,13 @@ func (c *adDirectoryCache) fetchADUsersWithAdkit(ctx context.Context, login *krb
 	for _, entry := range entries {
 		users = append(users, adUser{
 			SAMAccountName: entry.Text(schema.AttrSAMAccountName),
-			Mail:           entry.Text("mail"),
-			UPN:            entry.Text("userPrincipalName"),
-			ProxyEmails:    entry.Texts("proxyAddresses"),
-			GivenName:      entry.Text("givenName"),
-			Surname:        entry.Text("sn"),
-			EmployeeNumber: entry.Text("employeeNumber"),
-			EmployeeID:     entry.Text("employeeID"),
+			Mail:           entry.Text(schema.AttrMail),
+			UPN:            entry.Text(schema.AttrUserPrincipalName),
+			ProxyEmails:    entry.Texts(schema.AttrProxyAddresses),
+			GivenName:      entry.Text(schema.AttrGivenName),
+			Surname:        entry.Text(schema.AttrSurname),
+			EmployeeNumber: entry.Text(schema.AttrEmployeeNumber),
+			EmployeeID:     entry.Text(schema.AttrEmployeeID),
 		})
 	}
 	return users, nil

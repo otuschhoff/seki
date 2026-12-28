@@ -1,144 +1,168 @@
 package TimeAccess
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
-	krbconfig "github.com/otuschhoff/gokrb5/v9/config"
-	"github.com/otuschhoff/gokrb5/v9/keytab"
 
 	"github.com/otuschhoff/seki/config"
 )
 
-func TestBuildKrb5V9ClientPrefersKeytabAndInfersPrincipal(t *testing.T) {
+// writeTestKeytab writes a valid Kerberos v0x0502 keytab file with a single
+// AES256-CTS-HMAC-SHA1-96 (etype 18, 32-byte key) entry for principal@realm.
+func writeTestKeytab(t *testing.T, path, principal, realm string) {
+	t.Helper()
+
+	var entry bytes.Buffer
+	_ = binary.Write(&entry, binary.BigEndian, uint16(1)) // num_components = 1
+	_ = binary.Write(&entry, binary.BigEndian, uint16(len(realm)))
+	entry.WriteString(realm)
+	_ = binary.Write(&entry, binary.BigEndian, uint16(len(principal)))
+	entry.WriteString(principal)
+	_ = binary.Write(&entry, binary.BigEndian, uint32(1))  // KRB5_NT_PRINCIPAL
+	_ = binary.Write(&entry, binary.BigEndian, uint32(0))  // timestamp
+	entry.WriteByte(1)                                     // vno8
+	_ = binary.Write(&entry, binary.BigEndian, uint16(18)) // aes256-cts-hmac-sha1-96
+	keyBytes := bytes.Repeat([]byte{0x42}, 32)
+	_ = binary.Write(&entry, binary.BigEndian, uint16(len(keyBytes)))
+	entry.Write(keyBytes)
+
+	var file bytes.Buffer
+	file.Write([]byte{0x05, 0x02}) // keytab format v2
+	_ = binary.Write(&file, binary.BigEndian, int32(entry.Len()))
+	file.Write(entry.Bytes())
+
+	if err := os.WriteFile(path, file.Bytes(), 0o600); err != nil {
+		t.Fatalf("write test keytab: %v", err)
+	}
+}
+
+func TestBuildAdkitSQLAuthPlan(t *testing.T) {
+	// Point KRB5_CONFIG at a nonexistent path to prove default auto-discovery
+	// never reads any ambient external krb5.conf / krb5.ini file.
+	t.Setenv("KRB5_CONFIG", filepath.Join(t.TempDir(), "does-not-exist-krb5.ini"))
+	t.Setenv("KRB5_CLIENT_KTNAME", "")
+	t.Setenv("KRB5_KTNAME", "")
+
 	ktPath := filepath.Join(t.TempDir(), "svc_seki.keytab")
-	kt := keytab.New()
-	if err := kt.AddEntry("svc_seki", "CORP.EXAMPLE.COM", []byte("TestPass123!"), time.Now(), 1, 18); err != nil {
-		t.Fatalf("AddEntry: %v", err)
-	}
-	if err := kt.WriteFile(ktPath); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
 
-	cfg, err := krbconfig.NewFromString("[libdefaults]\n  default_realm = CORP.EXAMPLE.COM\n")
-	if err != nil {
-		t.Fatalf("NewFromString: %v", err)
-	}
-
-	// 1. Explicit keytab takes precedence even if password & ccache are also set, and infers principal.
-	cl, err := buildKrb5V9Client(&krb5V9Login{
+	// 1. Explicit keytab with FILE: prefix takes precedence and infers principal & realm.
+	plan, err := buildAdkitSQLAuthPlan(&krb5V9Login{
 		keytabFile: "FILE:" + ktPath,
 		credCache:  "/nonexistent/ccache",
 		password:   "ignored",
-	}, cfg)
-	if err != nil {
-		t.Fatalf("explicit keytab: %v", err)
-	}
-	if cl.Credentials().UserName() != "svc_seki" || cl.Credentials().Domain() != "CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected principal: %s@%s", cl.Credentials().UserName(), cl.Credentials().Domain())
-	}
-	cl.Destroy()
-
-	// 2. Ambient KRB5_CLIENT_KTNAME is preferred over default ccache.
-	t.Setenv("KRB5_CLIENT_KTNAME", "FILE:"+ktPath)
-	t.Setenv("KRB5CCNAME", "/nonexistent/ccache")
-	cl2, err := buildKrb5V9Client(&krb5V9Login{}, cfg)
-	if err != nil {
-		t.Fatalf("ambient KRB5_CLIENT_KTNAME: %v", err)
-	}
-	if cl2.Credentials().UserName() != "svc_seki" {
-		t.Fatalf("expected svc_seki from KRB5_CLIENT_KTNAME, got %q", cl2.Credentials().UserName())
-	}
-	cl2.Destroy()
-
-	// 3. Explicit username + password works when no keytab/ccache is specified.
-	cl3, err := buildKrb5V9Client(&krb5V9Login{
-		username: "svc_seki",
-		password: "TestPass123!",
-	}, cfg)
-	if err != nil {
-		t.Fatalf("username+password: %v", err)
-	}
-	if cl3.Credentials().UserName() != "svc_seki" || cl3.Credentials().Domain() != "CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected password principal: %s@%s", cl3.Credentials().UserName(), cl3.Credentials().Domain())
-	}
-	cl3.Destroy()
-}
-
-func TestLoadKrb5V9ConfigAutoDiscoveryAndExplicitOverride(t *testing.T) {
-	// Point KRB5_CONFIG at a nonexistent path to prove default auto-discovery
-	// does NOT attempt to read any external krb5.conf / krb5.ini file.
-	t.Setenv("KRB5_CONFIG", filepath.Join(t.TempDir(), "does-not-exist-krb5.ini"))
-
-	// 1. Default auto-discovery config (no krb5-configfile specified).
-	login, err := parseKrb5V9Login(msdsn.Config{
-		User:       "svc_seki",
-		Parameters: map[string]string{krb5ParamRealm: "corp.example.com"},
 	})
 	if err != nil {
-		t.Fatalf("parseKrb5V9Login default: %v", err)
+		t.Fatalf("buildAdkitSQLAuthPlan(keytab): %v", err)
 	}
-	autoCfg, err := loadKrb5V9Config(login)
-	if err != nil {
-		t.Fatalf("loadKrb5V9Config default auto-discovery failed: %v", err)
-	}
-	if autoCfg.LibDefaults.DefaultRealm != "CORP.EXAMPLE.COM" ||
-		!autoCfg.LibDefaults.DNSLookupKDC ||
-		!autoCfg.LibDefaults.DNSLookupRealm ||
-		autoCfg.LibDefaults.UDPPreferenceLimit != 1 ||
-		autoCfg.LibDefaults.RDNS ||
-		!autoCfg.LibDefaults.Forwardable {
-		t.Fatalf("unexpected auto-discovery krb5 LibDefaults: %+v", autoCfg.LibDefaults)
+	if plan.useStaticKDCs ||
+		plan.adOpts.DNS.Domain != "corp.example.com" ||
+		plan.adOpts.Credentials.Source != adkrb.SourceKeytab ||
+		plan.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
+		plan.adOpts.Credentials.Realm != "CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected keytab plan: %+v", plan)
 	}
 
-	// 2. Explicit krb5.ini override preserves file settings unless overridden in DSN.
+	// 2. Short username + explicit realm normalizes to user@REALM.
+	plan2, err := buildAdkitSQLAuthPlan(&krb5V9Login{
+		keytabFile: ktPath,
+		username:   "svc_seki",
+		realm:      "CORP.EXAMPLE.COM",
+	})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLAuthPlan(short user): %v", err)
+	}
+	if plan2.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", plan2.adOpts.Credentials.Principal)
+	}
+
+	// 3. Ambient KRB5_CLIENT_KTNAME is preferred over default ccache.
+	t.Setenv("KRB5_CLIENT_KTNAME", "FILE:"+ktPath)
+	t.Setenv("KRB5CCNAME", "/nonexistent/ccache")
+	planAmbient, err := buildAdkitSQLAuthPlan(&krb5V9Login{})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLAuthPlan(KRB5_CLIENT_KTNAME): %v", err)
+	}
+	if planAmbient.adOpts.Credentials.Source != adkrb.SourceKeytab ||
+		planAmbient.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected ambient keytab plan: %+v", planAmbient.adOpts.Credentials)
+	}
+	t.Setenv("KRB5_CLIENT_KTNAME", "")
+
+	// 4. Username + password builds SourcePassword with normalized principal.
+	planPW, err := buildAdkitSQLAuthPlan(&krb5V9Login{
+		username: "svc_seki",
+		password: "secret",
+		realm:    "CORP.EXAMPLE.COM",
+	})
+	if err != nil {
+		t.Fatalf("buildAdkitSQLAuthPlan(password): %v", err)
+	}
+	if planPW.adOpts.Credentials.Source != adkrb.SourcePassword ||
+		planPW.adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("unexpected password plan: %+v", planPW.adOpts.Credentials)
+	}
+
+	// 5. Explicit krb5-configfile uses static KDCs & default_realm via adkit.
 	customINI := filepath.Join(t.TempDir(), "krb5.ini")
-	const iniText = "[libdefaults]\n  default_realm = CUSTOM.EXAMPLE.COM\n  dns_lookup_kdc = false\n  udp_preference_limit = 4096\n"
+	const iniText = "[libdefaults]\n  default_realm = CORP.EXAMPLE.COM\n  dns_lookup_kdc = false\n[realms]\n  CORP.EXAMPLE.COM = {\n    kdc = dc01.corp.example.com:88\n  }\n"
 	if err := os.WriteFile(customINI, []byte(iniText), 0o600); err != nil {
 		t.Fatalf("write krb5.ini: %v", err)
 	}
 	loginFile, err := parseKrb5V9Login(msdsn.Config{
-		Parameters: map[string]string{krb5ParamConfigFile: customINI},
+		Parameters: map[string]string{
+			krb5ParamConfigFile: customINI,
+			krb5ParamKeytabFile: ktPath,
+		},
 	})
 	if err != nil {
 		t.Fatalf("parseKrb5V9Login explicit file: %v", err)
 	}
-	fileCfg, err := loadKrb5V9Config(loginFile)
+	filePlan, err := buildAdkitSQLAuthPlan(loginFile)
 	if err != nil {
-		t.Fatalf("loadKrb5V9Config explicit file: %v", err)
+		t.Fatalf("buildAdkitSQLAuthPlan(explicit file): %v", err)
 	}
-	if fileCfg.LibDefaults.DefaultRealm != "CUSTOM.EXAMPLE.COM" ||
-		fileCfg.LibDefaults.DNSLookupKDC ||
-		fileCfg.LibDefaults.UDPPreferenceLimit != 4096 {
-		t.Fatalf("explicit krb5.ini settings were not preserved: %+v", fileCfg.LibDefaults)
+	if !filePlan.useStaticKDCs || filePlan.staticCreds.Realm != "CORP.EXAMPLE.COM" || filePlan.staticCreds.KDCProvider == nil {
+		t.Fatalf("expected static KDC plan from krb5.ini, got %+v", filePlan)
+	}
+	kdcs, err := filePlan.staticCreds.KDCProvider.KDCs(t.Context(), "CORP.EXAMPLE.COM")
+	if err != nil || len(kdcs) != 1 || kdcs[0] != "dc01.corp.example.com:88" {
+		t.Fatalf("static KDCProvider returned (%v, %v)", kdcs, err)
 	}
 
-	// 3. Explicit DSN parameter still overrides explicit krb5.ini when supplied.
-	loginOverride, err := parseKrb5V9Login(msdsn.Config{
+	// 6. Explicit DSN krb5-dnslookupkdc=true overrides static KDCs in krb5.ini.
+	loginDNS, err := parseKrb5V9Login(msdsn.Config{
 		Parameters: map[string]string{
-			krb5ParamConfigFile:         customINI,
-			krb5ParamDNSLookupKDC:       "true",
-			krb5ParamUDPPreferenceLimit: "1",
+			krb5ParamConfigFile:   customINI,
+			krb5ParamKeytabFile:   ktPath,
+			krb5ParamDNSLookupKDC: "true",
 		},
 	})
 	if err != nil {
-		t.Fatalf("parseKrb5V9Login override: %v", err)
+		t.Fatalf("parseKrb5V9Login dns override: %v", err)
 	}
-	overCfg, err := loadKrb5V9Config(loginOverride)
+	dnsPlan, err := buildAdkitSQLAuthPlan(loginDNS)
 	if err != nil {
-		t.Fatalf("loadKrb5V9Config override: %v", err)
+		t.Fatalf("buildAdkitSQLAuthPlan(dns override): %v", err)
 	}
-	if !overCfg.LibDefaults.DNSLookupKDC || overCfg.LibDefaults.UDPPreferenceLimit != 1 {
-		t.Fatalf("DSN override did not take effect: %+v", overCfg.LibDefaults)
+	if dnsPlan.useStaticKDCs || dnsPlan.adOpts.DNS.Domain != "corp.example.com" {
+		t.Fatalf("expected AD DNS discovery plan when krb5-dnslookupkdc=true, got %+v", dnsPlan)
 	}
 
-	// 4. Missing explicit krb5-configfile returns a clear error.
-	if _, err := loadKrb5V9Config(&krb5V9Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}); err == nil {
+	// 7. Missing explicit krb5-configfile and invalid realm fail closed.
+	if _, err := buildAdkitSQLAuthPlan(&krb5V9Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}); err == nil {
 		t.Fatal("expected error for missing explicit krb5-configfile")
+	}
+	if _, err := parseKrb5V9Login(msdsn.Config{
+		Parameters: map[string]string{krb5ParamRealm: "bad realm!"},
+	}); err == nil {
+		t.Fatal("expected parseKrb5V9Login to reject invalid realm")
 	}
 }
 
@@ -161,65 +185,5 @@ func TestLoadConfigWithSekiInMemoryFallback(t *testing.T) {
 	}
 	if loaded.Mode != ModeInMemory || loaded.Seki == nil || loaded.Seki.ClientName != sekiCfg.ClientName {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
-	}
-}
-
-func TestBuildAdkitSQLOptions(t *testing.T) {
-	ktPath := filepath.Join(t.TempDir(), "svc_seki.keytab")
-	kt := keytab.New()
-	if err := kt.AddEntry("svc_seki", "CORP.EXAMPLE.COM", []byte("TestPass123!"), time.Now(), 1, 18); err != nil {
-		t.Fatalf("AddEntry: %v", err)
-	}
-	if err := kt.WriteFile(ktPath); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	// 1. Keytab with FILE: prefix infers principal & realm when omitted.
-	adOpts, err := buildAdkitSQLOptions(&krb5V9Login{
-		keytabFile: "FILE:" + ktPath,
-	})
-	if err != nil {
-		t.Fatalf("buildAdkitSQLOptions keytab: %v", err)
-	}
-	if adOpts.DNS.Domain != "corp.example.com" ||
-		adOpts.Credentials.Source != adkrb.SourceKeytab ||
-		adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" ||
-		adOpts.Credentials.Realm != "CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected keytab ADOptions: domain=%q krb=%+v", adOpts.DNS.Domain, adOpts.Credentials)
-	}
-
-	// 2. Short username + explicit realm normalizes to user@REALM.
-	adOpts2, err := buildAdkitSQLOptions(&krb5V9Login{
-		keytabFile: ktPath,
-		username:   "svc_seki",
-		realm:      "CORP.EXAMPLE.COM",
-	})
-	if err != nil {
-		t.Fatalf("buildAdkitSQLOptions short user: %v", err)
-	}
-	if adOpts2.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
-		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", adOpts2.Credentials.Principal)
-	}
-
-	// 3. Username + password builds SourcePassword with normalized principal.
-	t.Setenv("KRB5_CLIENT_KTNAME", "")
-	t.Setenv("KRB5_KTNAME", "")
-	adOpts3, err := buildAdkitSQLOptions(&krb5V9Login{
-		username: "svc_seki",
-		password: "secret",
-		realm:    "CORP.EXAMPLE.COM",
-	})
-	if err != nil {
-		t.Fatalf("buildAdkitSQLOptions password: %v", err)
-	}
-	if adOpts3.Credentials.Source != adkrb.SourcePassword || adOpts3.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
-		t.Fatalf("unexpected password options: %+v", adOpts3.Credentials)
-	}
-
-	// 4. Invalid realm is rejected by adkit ValidateRealm in parseKrb5V9Login.
-	if _, err := parseKrb5V9Login(msdsn.Config{
-		Parameters: map[string]string{krb5ParamRealm: "bad realm!"},
-	}); err == nil {
-		t.Fatal("expected parseKrb5V9Login to reject invalid realm")
 	}
 }
