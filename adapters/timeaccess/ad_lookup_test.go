@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/otuschhoff/adkit/adclient"
 	"github.com/otuschhoff/adkit/adtest"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
@@ -16,16 +15,43 @@ import (
 	"github.com/otuschhoff/adkit/schema"
 )
 
-func TestInferADDomain(t *testing.T) {
+func TestNewADDirectoryCacheFromDSN_AutoDiscoveryAndOverrides(t *testing.T) {
 	t.Setenv("USERDNSDOMAIN", "ENV.EXAMPLE.COM")
-	if got := inferADDomain(msdsn.Config{Host: "sql01.corp.example.com", Parameters: map[string]string{krb5ParamRealm: "REALM.EXAMPLE.COM"}}); got != "realm.example.com" {
-		t.Fatalf("explicit realm = %q, want realm.example.com", got)
+
+	// 1. Local SQL username/password login without krb5/winsspi must NOT enable AD lookup.
+	if got := newADDirectoryCacheFromDSNWithSSPI("sqlserver://sa:secret@sql01.corp.example.com:1433?database=db", true); got != nil {
+		t.Fatalf("expected nil AD cache for local SQL login, got %+v", got)
 	}
-	if got := inferADDomain(msdsn.Config{Host: "sql01.corp.example.com"}); got != "corp.example.com" {
-		t.Fatalf("FQDN host = %q, want corp.example.com", got)
+
+	// 2. Explicit authenticator=krb5 resolves domain via hostinfo.ResolveDomain (explicit realm > host FQDN > env).
+	krbCache := newADDirectoryCacheFromDSNWithSSPI(
+		"sqlserver://svc_seki@sql01.corp.example.com:1433?database=db&authenticator=krb5&krb5-realm=REALM.EXAMPLE.COM",
+		false,
+	)
+	if krbCache == nil || krbCache.domain != "realm.example.com" || krbCache.credSource != "" {
+		t.Fatalf("krb5 explicit realm cache = %+v", krbCache)
 	}
-	if got := inferADDomain(msdsn.Config{Host: "localhost"}); got != "env.example.com" {
-		t.Fatalf("USERDNSDOMAIN fallback = %q, want env.example.com", got)
+	krbHostCache := newADDirectoryCacheFromDSNWithSSPI(
+		"sqlserver://svc_seki@sql01.corp.example.com:1433?database=db&authenticator=krb5",
+		false,
+	)
+	if krbHostCache == nil || krbHostCache.domain != "corp.example.com" {
+		t.Fatalf("krb5 host FQDN cache = %+v", krbHostCache)
+	}
+
+	// 3. Bare passwordless DSN enables AD auto-discovery on SSPI-capable hosts, disabled on non-SSPI hosts.
+	if got := newADDirectoryCacheFromDSNWithSSPI("sqlserver://sql01.corp.example.com:1433?database=db", false); got != nil {
+		t.Fatalf("expected nil cache for bare DSN when SSPI unsupported, got %+v", got)
+	}
+	autoSSPI := newADDirectoryCacheFromDSNWithSSPI("sqlserver://sql01.corp.example.com:1433?database=db", true)
+	if autoSSPI == nil || autoSSPI.domain != "corp.example.com" || autoSSPI.credSource != "" {
+		t.Fatalf("bare DSN SSPI auto cache = %+v", autoSSPI)
+	}
+
+	// 4. Explicit authenticator=winsspi sets explicit SourceSSPI override and falls back to USERDNSDOMAIN for localhost.
+	explicitSSPI := newADDirectoryCacheFromDSNWithSSPI("sqlserver://localhost:1433?database=db&authenticator=winsspi", true)
+	if explicitSSPI == nil || explicitSSPI.domain != "env.example.com" || explicitSSPI.credSource != string(adkrb.SourceSSPI) {
+		t.Fatalf("explicit winsspi cache = %+v", explicitSSPI)
 	}
 }
 
@@ -193,8 +219,8 @@ func TestADDirectoryCache_BuildADOptions(t *testing.T) {
 		t.Fatalf("unexpected keytab ADOptions: domain=%q krb=%+v profile=%+v", ktOpts.DNS.Domain, ktOpts.Credentials, ktOpts.ReadProfile)
 	}
 
-	// 2. SSPI mode configures adkit SourceSSPI safely even with nil login.
-	sspiCache := &adDirectoryCache{domain: "corp.example.com", useSSPI: true}
+	// 2. Explicit SSPI override configures adkit SourceSSPI safely even with nil login.
+	sspiCache := &adDirectoryCache{domain: "corp.example.com", credSource: string(adkrb.SourceSSPI)}
 	sspiOpts, err := sspiCache.buildADOptions(nil)
 	if err != nil {
 		t.Fatalf("buildADOptions(sspi): %v", err)
@@ -203,7 +229,22 @@ func TestADDirectoryCache_BuildADOptions(t *testing.T) {
 		t.Fatalf("unexpected SSPI ADOptions: %+v", sspiOpts.Credentials)
 	}
 
-	// 3. Password mode routes through adcli.CredentialConfig.
+	// 3. Keytab + password together in auto mode prefers keytab via adkit precedence.
+	bothCache := &adDirectoryCache{domain: "corp.example.com"}
+	bothOpts, err := bothCache.buildADOptions(&krb5V9Login{
+		username:   "svc_seki",
+		password:   "ignored",
+		realm:      "CORP.EXAMPLE.COM",
+		keytabFile: "FILE:" + ktPath,
+	})
+	if err != nil {
+		t.Fatalf("buildADOptions(keytab+password): %v", err)
+	}
+	if bothOpts.Credentials.Source != adkrb.SourceKeytab {
+		t.Fatalf("expected keytab precedence over password, got %q", bothOpts.Credentials.Source)
+	}
+
+	// 4. Password mode routes through adcli.CredentialConfig auto-discovery.
 	pwCache := &adDirectoryCache{domain: "corp.example.com"}
 	pwOpts, err := pwCache.buildADOptions(&krb5V9Login{
 		username: "svc_seki",
@@ -217,7 +258,7 @@ func TestADDirectoryCache_BuildADOptions(t *testing.T) {
 		t.Fatalf("unexpected password ADOptions: %+v", pwOpts.Credentials)
 	}
 
-	// 4. Missing domain returns clear error.
+	// 5. Missing domain returns clear error.
 	emptyCache := &adDirectoryCache{}
 	if _, err := emptyCache.buildADOptions(nil); err == nil {
 		t.Fatal("expected error when AD domain cannot be determined")

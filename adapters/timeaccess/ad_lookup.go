@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -170,10 +168,10 @@ func (idx *adUserIndex) Match(e BadgeDirectoryEntry) string {
 }
 
 type adDirectoryCache struct {
-	login   *krb5V9Login
-	domain  string
-	useSSPI bool
-	fetchFn func(ctx context.Context, login *krb5V9Login) ([]adUser, error)
+	login      *krb5V9Login
+	domain     string
+	credSource string // optional adcli.CredentialConfig.Source override ("" = adkit auto-discovery)
+	fetchFn    func(ctx context.Context, login *krb5V9Login) ([]adUser, error)
 
 	mu        sync.Mutex
 	index     *adUserIndex
@@ -181,23 +179,15 @@ type adDirectoryCache struct {
 	inFlight  chan struct{}
 }
 
-func inferADDomain(cfg msdsn.Config) string {
-	if rlm := strings.TrimSpace(cfg.Parameters[krb5ParamRealm]); rlm != "" {
-		return strings.ToLower(rlm)
-	}
-	if dom := hostinfo.HostDomain(strings.TrimSpace(cfg.Host)); dom != "" {
-		return strings.ToLower(dom)
-	}
-	if dom := strings.TrimSpace(os.Getenv("USERDNSDOMAIN")); dom != "" {
-		return strings.ToLower(strings.TrimSuffix(dom, "."))
-	}
-	if dom, err := hostinfo.PlatformDomain(); err == nil && dom != "" {
-		return strings.ToLower(dom)
-	}
-	return ""
+func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
+	return newADDirectoryCacheFromDSNWithSSPI(dsn, adkrb.SSPISupported())
 }
 
-func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
+// newADDirectoryCacheFromDSNWithSSPI decides whether a go-mssqldb DSN uses AD
+// integrated authentication (krb5, winsspi, or passwordless Windows SSPI) vs a
+// local SQL Server login. Domain resolution and credential/SSPI auto-discovery
+// are delegated to adkit (hostinfo.ResolveDomain and adcli.CredentialConfig).
+func newADDirectoryCacheFromDSNWithSSPI(dsn string, sspiSupported bool) *adDirectoryCache {
 	cfg, err := msdsn.Parse(dsn)
 	if err != nil {
 		return nil
@@ -205,25 +195,29 @@ func newADDirectoryCacheFromDSN(dsn string) *adDirectoryCache {
 	auth := strings.ToLower(strings.TrimSpace(cfg.Parameters["authenticator"]))
 	switch {
 	case auth == "krb5":
-		login, err := parseKrb5V9Login(cfg)
-		if err != nil {
+		login, lerr := parseKrb5V9Login(cfg)
+		if lerr != nil {
 			return nil
 		}
 		cache := &adDirectoryCache{
 			login:  login,
-			domain: inferADDomain(cfg),
+			domain: login.domain,
 		}
 		cache.fetchFn = cache.fetchADUsersWithAdkit
 		return cache
-	case runtime.GOOS == "windows" && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
-		domain := inferADDomain(cfg)
-		if domain == "" {
+	case sspiSupported && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
+		domain, derr := hostinfo.ResolveDomain(cfg.Parameters[krb5ParamRealm], cfg.Host)
+		if derr != nil || domain == "" {
 			return nil
 		}
+		var sourceOverride string
+		if auth == "winsspi" {
+			sourceOverride = string(adkrb.SourceSSPI)
+		}
 		cache := &adDirectoryCache{
-			login:   &krb5V9Login{realm: strings.ToUpper(domain)},
-			domain:  domain,
-			useSSPI: true,
+			login:      &krb5V9Login{realm: strings.ToUpper(domain), domain: domain},
+			domain:     domain,
+			credSource: sourceOverride,
 		}
 		cache.fetchFn = cache.fetchADUsersWithAdkit
 		return cache
@@ -314,27 +308,19 @@ func (c *adDirectoryCache) buildADOptions(login *krb5V9Login) (adclient.ADOption
 		realm = strings.ToUpper(strings.TrimSpace(login.realm))
 	}
 
-	credCfg := adcli.CredentialConfig{Realm: realm}
-	switch {
-	case c.useSSPI:
-		credCfg.Source = string(adkrb.SourceSSPI)
-	case login != nil && strings.TrimSpace(login.keytabFile) != "":
-		credCfg.Source = string(adkrb.SourceKeytab)
+	// Delegate credential & SSPI auto-discovery (keytab -> pkinit -> ccache ->
+	// password -> Windows SSPI / non-Windows FILE ccache) directly to adkit,
+	// honoring c.credSource when explicitly overridden (e.g. "sspi").
+	credCfg := adcli.CredentialConfig{
+		Source:        c.credSource,
+		Realm:         realm,
+		AllowFallback: c.credSource == "",
+	}
+	if login != nil && c.credSource != string(adkrb.SourceSSPI) {
+		credCfg.Principal = strings.TrimSpace(login.username)
 		credCfg.Keytab = login.keytabFile
-		credCfg.Principal = strings.TrimSpace(login.username)
-	case login != nil && strings.TrimSpace(login.credCache) != "":
-		credCfg.Source = string(adkrb.SourceCCache)
 		credCfg.CCache = login.credCache
-		credCfg.Principal = strings.TrimSpace(login.username)
-	case login != nil && strings.TrimSpace(login.username) != "" && login.password != "":
-		credCfg.Source = string(adkrb.SourcePassword)
-		credCfg.Principal = strings.TrimSpace(login.username)
 		credCfg.Password = login.password
-	default:
-		credCfg.Source = string(adkrb.SourceAuto)
-		if login != nil {
-			credCfg.Principal = strings.TrimSpace(login.username)
-		}
 	}
 
 	credOpts, err := credCfg.Build()

@@ -15,6 +15,7 @@ import (
 	"github.com/otuschhoff/adkit/adcli"
 	"github.com/otuschhoff/adkit/adclient"
 	"github.com/otuschhoff/adkit/addns"
+	"github.com/otuschhoff/adkit/hostinfo"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
 	adkeytab "github.com/otuschhoff/adkit/kerberos/keytab"
 )
@@ -70,7 +71,6 @@ func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 		keytabFile:         strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
 		credCache:          strings.TrimSpace(cfg.Parameters[krb5ParamCredCacheFile]),
 		realm:              strings.TrimSpace(cfg.Parameters[krb5ParamRealm]),
-		domain:             inferADDomain(cfg),
 		username:           cfg.User,
 		password:           cfg.Password,
 		serverSPN:          cfg.ServerSPN,
@@ -90,6 +90,9 @@ func parseKrb5V9Login(cfg msdsn.Config) (*krb5V9Login, error) {
 			return nil, fmt.Errorf("invalid kerberos realm %q: %w", login.realm, err)
 		}
 		login.realm = normRealm
+	}
+	if dom, err := hostinfo.ResolveDomain(login.realm, cfg.Host); err == nil {
+		login.domain = dom
 	}
 
 	if v, ok := cfg.Parameters[krb5ParamDNSLookupKDC]; ok {
