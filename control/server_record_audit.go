@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,6 +55,29 @@ func (s *Server) handleRecordingStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, rec.Status())
 }
 
+// decodeStrictJSONBody decodes exactly one JSON object from r.Body bounded by
+// maxBytes, rejecting oversized bodies (413), unknown fields (400), and
+// trailing garbage or second JSON values (400).
+func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) (int, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(limited)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+		}
+		return http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+		}
+		return http.StatusBadRequest, errors.New("invalid JSON body: trailing data after JSON object")
+	}
+	return http.StatusOK, nil
+}
+
 func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 	rec := s.getRecorder()
 	if rec == nil {
@@ -61,8 +85,8 @@ func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req RecordingConfigRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxConfigReqBytes)).Decode(&req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+	if status, err := decodeStrictJSONBody(w, r, maxConfigReqBytes, &req); err != nil {
+		writeErrorJSON(w, status, err.Error())
 		return
 	}
 	if req.MaxBytes != nil {
@@ -130,8 +154,8 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req AuditConfigRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxConfigReqBytes)).Decode(&req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+	if status, err := decodeStrictJSONBody(w, r, maxConfigReqBytes, &req); err != nil {
+		writeErrorJSON(w, status, err.Error())
 		return
 	}
 	if req.MaxBytes != nil {

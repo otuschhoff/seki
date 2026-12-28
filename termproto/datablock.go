@@ -313,9 +313,14 @@ func Decode(raw []byte) (Packet, error) {
 
 // DecodeTo parses a TermProto UDP wire datagram into a Packet, copying any
 // payload or dialog-answer bytes into dst when cap(dst) is sufficient.
+// Datagrams exceeding [MaxPacketLen] (512 B) are rejected fail-closed so the
+// engine's pooled RX buffers never overflow or accept oversized bookings.
 func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 	if len(raw) < HeaderLen {
 		return Packet{}, fmt.Errorf("%w: got %d bytes", ErrPacketTooShort, len(raw))
+	}
+	if len(raw) > MaxPacketLen {
+		return Packet{}, fmt.Errorf("%w: packet %d bytes exceeds max %d", ErrInvalidLength, len(raw), MaxPacketLen)
 	}
 	pkt := Packet{
 		Seq:  binary.BigEndian.Uint16(raw[0:2]),
@@ -376,14 +381,7 @@ func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 		return pkt, nil
 
 	case BlockDataAck:
-		if len(raw) < DataAckHdr {
-			return Packet{}, fmt.Errorf("%w: DataAck expected >= %d bytes, got %d", ErrInvalidLength, DataAckHdr, len(raw))
-		}
-		pkt.AckStatus = binary.BigEndian.Uint16(raw[4:DataAckHdr])
-		if len(raw) > DataAckHdr {
-			pkt.DialogAnswer = copyBytesTo(dst, raw[DataAckHdr:])
-		}
-		return pkt, nil
+		return decodeDataAck(dst, raw, pkt)
 
 	case BlockEncDataEight, BlockEncDataAck:
 		return pkt, fmt.Errorf("%w: encrypted block 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
@@ -391,6 +389,17 @@ func DecodeTo(dst []byte, raw []byte) (Packet, error) {
 	default:
 		return pkt, fmt.Errorf("%w: 0x%04x", ErrUnsupportedType, uint16(pkt.Type))
 	}
+}
+
+func decodeDataAck(dst, raw []byte, pkt Packet) (Packet, error) {
+	if len(raw) < DataAckHdr {
+		return Packet{}, fmt.Errorf("%w: DataAck expected >= %d bytes, got %d", ErrInvalidLength, DataAckHdr, len(raw))
+	}
+	pkt.AckStatus = binary.BigEndian.Uint16(raw[4:DataAckHdr])
+	if len(raw) > DataAckHdr {
+		pkt.DialogAnswer = copyBytesTo(dst, raw[DataAckHdr:])
+	}
+	return pkt, nil
 }
 
 func copyBytesTo(dst, src []byte) []byte {

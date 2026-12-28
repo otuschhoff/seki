@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -487,5 +488,17 @@ func TestSekictlOfflineInspection(t *testing.T) {
 	out, _, err = execCLI(t, "debug", "pcap", "encode", "--type", "data11", "--seq", "7", "--payload", "@@ T8")
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(out), "00070011") {
 		t.Fatalf("debug pcap encode: err=%v out=%s", err, out)
+	}
+
+	// 9. Canceled context on offlineReader.openSQLStore must NOT permanently cache
+	//    context.Canceled and poison subsequent calls with a fresh context.
+	reader := &offlineReader{cfgPath: cfgPath, bridgeCfgPath: ""}
+	canceledCtx, cancelFn := context.WithCancel(t.Context())
+	cancelFn()
+	if _, serr := reader.openSQLStore(canceledCtx); !errors.Is(serr, context.Canceled) {
+		t.Fatalf("expected context.Canceled on pre-canceled ctx, got %v", serr)
+	}
+	if _, serr := reader.openSQLStore(t.Context()); serr == nil || errors.Is(serr, context.Canceled) || !strings.Contains(serr.Error(), "--bridge-config") {
+		t.Fatalf("expected fresh-context call to run normally (not return cached context.Canceled), got %v", serr)
 	}
 }

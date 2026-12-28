@@ -204,6 +204,29 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	if err := store.InsertBooking(t.Context(), ParsedBooking{Kind: BookingKindStatus}); err != nil {
 		t.Fatalf("status booking should be no-op, got %v", err)
 	}
+
+	// 5. Time booking preserves exact >53-bit int64 badge IDs without float64 rounding
+	//    and rejects NaN/Inf/scientific/float/negative badge values fail-closed.
+	lookupErr = nil
+	const largeBadge int64 = 9007199254740993 // 2^53 + 1 (float64 would round to 9007199254740992)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B1",
+		CompanyID: "1", BadgeID: "9007199254740993", TerminalIdx: 1, Timestamp: ts, Raw: "@@0B1...",
+	}); err != nil {
+		t.Fatalf("InsertBooking large 64-bit badge: %v", err)
+	}
+	lastExec := h.execs[len(h.execs)-1]
+	if got, ok := lastExec.args["aus"].(int64); !ok || got != largeBadge {
+		t.Fatalf("BUCHUNGSDATEI BDAUS arg = %#v (%T), want exact int64(%d)", lastExec.args["aus"], lastExec.args["aus"], largeBadge)
+	}
+	for _, badBadge := range []string{"NaN", "Inf", "-1", "12.5", "1e5", "abc"} {
+		if err := store.InsertBooking(t.Context(), ParsedBooking{
+			Kind: BookingKindTime, Code: "B1",
+			CompanyID: "1", BadgeID: badBadge, TerminalIdx: 1, Timestamp: ts, Raw: "@@0B1...",
+		}); err == nil {
+			t.Fatalf("expected invalid badge %q to fail closed", badBadge)
+		}
+	}
 }
 
 func TestMSSQLStoreQueueFlagsGroupsAndNilGuard(t *testing.T) {

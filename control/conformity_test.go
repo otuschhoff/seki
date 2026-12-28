@@ -300,3 +300,91 @@ func TestResetTerminalIPCEndpoint(t *testing.T) {
 		t.Fatalf("expected not found error, got %v", err)
 	}
 }
+
+func TestRuntimeConfigEndpointsStrictJSONAndSizeLimit(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	rec, err := recorder.New(tmp, false, 1<<20, 64<<10, logger)
+	if err != nil {
+		t.Fatalf("recorder.New: %v", err)
+	}
+	defer func() { _ = rec.Close() }()
+	aud, err := audit.New(tmp, false, false, 1<<20, logger)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	defer func() { _ = aud.Close() }()
+
+	d := &fullFakeDaemon{rec: rec, audit: aud}
+	d.cfg = config.DefaultConfig()
+	srv := NewServer(filepath.Join(tmp, "strict.sock"), "test", d, nil, logger)
+
+	cases := []struct {
+		name       string
+		handler    func(http.ResponseWriter, *http.Request)
+		path       string
+		body       string
+		wantStatus int
+	}{
+		{
+			name:       "recording trailing garbage rejected",
+			handler:    srv.handleRecordingConfig,
+			path:       "/v1/recording/config",
+			body:       `{"enabled":false} trailing`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "recording second JSON object rejected",
+			handler:    srv.handleRecordingConfig,
+			path:       "/v1/recording/config",
+			body:       `{"enabled":false}{"enabled":true}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "recording unknown field rejected",
+			handler:    srv.handleRecordingConfig,
+			path:       "/v1/recording/config",
+			body:       `{"enabled":false,"unknown_field":1}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "recording oversized body returns 413",
+			handler:    srv.handleRecordingConfig,
+			path:       "/v1/recording/config",
+			body:       `{"enabled":false}` + strings.Repeat(" ", maxConfigReqBytes+64),
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "audit trailing garbage rejected",
+			handler:    srv.handleAuditConfig,
+			path:       "/v1/audit/config",
+			body:       `{"config_enabled":false} garbage`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "audit oversized body returns 413",
+			handler:    srv.handleAuditConfig,
+			path:       "/v1/audit/config",
+			body:       `{"config_enabled":false}` + strings.Repeat(" ", maxConfigReqBytes+64),
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "valid recording JSON succeeds",
+			handler:    srv.handleRecordingConfig,
+			path:       "/v1/recording/config",
+			body:       `{"enabled":false}`,
+			wantStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		tc.handler(rr, req)
+		if rr.Code != tc.wantStatus {
+			t.Errorf("%s: status = %d, want %d (body=%q)", tc.name, rr.Code, tc.wantStatus, rr.Body.String())
+		}
+	}
+}

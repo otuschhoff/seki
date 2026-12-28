@@ -220,9 +220,18 @@ func TestConfigDataLiveCaptureGoldenFrame(t *testing.T) {
 		t.Fatalf("ConfigData wire mismatch:\n got: %x\nwant: %x", buf[:n], wantWire)
 	}
 
-	health := eng.Health()
-	if len(health) != 1 || !health[0].Configured || health[0].ConfigRequests != 1 {
-		t.Fatalf("expected Configured=true ConfigRequests=1, got %+v", health)
+	// Actor updates PacketsOut and Configured right after sendUDP returns; poll
+	// briefly so loopback UDP delivery never races the post-send state update.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		health := eng.Health()
+		if len(health) == 1 && health[0].Configured && health[0].ConfigRequests == 1 && health[0].PacketsOut == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected Configured=true ConfigRequests=1 PacketsOut=1, got %+v", health)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

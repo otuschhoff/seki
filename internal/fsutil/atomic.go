@@ -49,5 +49,8 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("rename temp file to %q: %w", path, err)
 	}
 	cleanup = false
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("sync parent directory %q: %w", dir, err)
+	}
 	return nil
 }

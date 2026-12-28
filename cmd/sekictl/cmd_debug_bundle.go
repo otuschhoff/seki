@@ -111,15 +111,126 @@ func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
 
 func addBundleJSON(files *[]bundleFile, errs map[string]string, name string, val any, err error) {
 	if err != nil {
-		errs[name] = err.Error()
+		errs[name] = sanitizeBundleError(err.Error())
 		return
 	}
 	raw, merr := json.MarshalIndent(val, "", "  ")
 	if merr != nil {
-		errs[name] = merr.Error()
+		errs[name] = sanitizeBundleError(merr.Error())
 		return
 	}
 	*files = append(*files, bundleFile{name: name, data: raw})
+}
+
+// sanitizeBundleError scrubs credentials that may appear inside wrapped
+// driver/config errors (URL userinfo passwords, ODBC/query password/pwd/token/
+// secret/apikey parameters, and Bearer tokens) before writing meta.json into a
+// shareable support bundle. Always applied regardless of --redact-pii.
+func sanitizeBundleError(raw string) string {
+	return redactKVSecrets(redactURLCredentials(raw))
+}
+
+func redactURLCredentials(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		rel := strings.Index(s[i:], "://")
+		if rel < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		schemeEnd := i + rel + len("://")
+		out.WriteString(s[i:schemeEnd])
+		authEnd := schemeEnd
+		for authEnd < len(s) && !isURLAuthDelim(s[authEnd]) {
+			authEnd++
+		}
+		auth := s[schemeEnd:authEnd]
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			userInfo := auth[:at]
+			if colon := strings.IndexByte(userInfo, ':'); colon >= 0 {
+				out.WriteString(userInfo[:colon+1])
+				out.WriteString(redactedPlaceholder)
+				out.WriteString(auth[at:])
+			} else {
+				out.WriteString(auth)
+			}
+		} else {
+			out.WriteString(auth)
+		}
+		i = authEnd
+	}
+	return out.String()
+}
+
+func isURLAuthDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '/', '?', '#', '"', '\'', ';', ',', ')', ']':
+		return true
+	default:
+		return false
+	}
+}
+
+func redactKVSecrets(s string) string {
+	lower := strings.ToLower(s)
+	var out strings.Builder
+	out.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if matchLen := matchSecretPrefixAt(lower, i); matchLen > 0 {
+			out.WriteString(s[i : i+matchLen])
+			valStart := i + matchLen
+			valEnd := valStart
+			for valEnd < len(s) && !isSecretValDelim(s[valEnd]) {
+				valEnd++
+			}
+			if valEnd > valStart {
+				out.WriteString(redactedPlaceholder)
+			}
+			i = valEnd
+			continue
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+func matchSecretPrefixAt(lower string, idx int) int {
+	if idx > 0 && !isSecretKeyBoundary(lower[idx-1]) {
+		return 0
+	}
+	for _, prefix := range []string{
+		"password=", "passwd=", "pwd=", "secret=", "token=", "apikey=", "api_key=", "bearer ",
+	} {
+		if strings.HasPrefix(lower[idx:], prefix) {
+			return len(prefix)
+		}
+	}
+	return 0
+}
+
+func isSecretKeyBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ';', '&', '?', ',', '"', '\'', '(', '[', ':':
+		return true
+	default:
+		return false
+	}
+}
+
+func isSecretValDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ';', '&', ',', '"', '\'', ')', ']':
+		return true
+	default:
+		return false
+	}
 }
 
 func redactConfigAuditEntries(entries []audit.ConfigEntry) []audit.ConfigEntry {

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bufio"
 	"cmp"
 	"fmt"
 	"os"
@@ -39,12 +38,13 @@ func decodeINIBytes(raw []byte) string {
 	}
 }
 
-func parseINISections(text string) (map[string]map[string]string, error) {
+func parseINISections(text string) map[string]map[string]string {
 	sections := make(map[string]map[string]string)
 	curSec := ""
-	sc := bufio.NewScanner(strings.NewReader(text))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	// Iterate lines directly over the in-memory string (avoiding bufio.Scanner's
+	// 64 KiB token cap and buffer allocation).
+	for rawLine := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -70,10 +70,7 @@ func parseINISections(text string) (map[string]map[string]string, error) {
 		}
 		secMap[key] = strings.TrimSpace(v)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan ini: %w", err)
-	}
-	return sections, nil
+	return sections
 }
 
 func parseINITerminal(sec string, kv map[string]string, sections map[string]map[string]string, defaultPort int) (TerminalConfig, bool, error) {
@@ -188,10 +185,7 @@ func ImportStreamINI(path, clientName, streamName string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read ini %q: %w", path, err)
 	}
-	sections, err := parseINISections(decodeINIBytes(raw))
-	if err != nil {
-		return Config{}, fmt.Errorf("parse ini %q: %w", path, err)
-	}
+	sections := parseINISections(decodeINIBytes(raw))
 
 	cfg := DefaultConfig()
 	cfg.ClientName = clientName

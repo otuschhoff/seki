@@ -2,6 +2,8 @@ package termproto
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"testing"
 
 	"github.com/otuschhoff/seki/charset"
@@ -99,5 +101,35 @@ func TestDataBlockRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDecodeToRejectsOversizedDatagrams(t *testing.T) {
+	t.Parallel()
+
+	// Exact MaxPacketLen (512 B) DataEight packet must decode cleanly into a pooled 512 B buffer.
+	exact := make([]byte, MaxPacketLen)
+	binary.BigEndian.PutUint16(exact[0:2], 7)
+	binary.BigEndian.PutUint16(exact[2:4], uint16(BlockDataEight))
+	for i := StatusLen; i < MaxPacketLen-1; i++ {
+		exact[i] = 'A'
+	}
+	exact[MaxPacketLen-1] = 0
+	var pooled [MaxPacketLen]byte
+	pkt, err := DecodeTo(pooled[:0], exact)
+	if err != nil || !pkt.HasPayload || len(pkt.RawPayload) != MaxDataEightPayload {
+		t.Fatalf("DecodeTo(512B DataEight) = (%+v, %v), want payload len %d", pkt, err, MaxDataEightPayload)
+	}
+
+	// Any datagram > MaxPacketLen (513 B, 1500 B) must fail closed with ErrInvalidLength.
+	for _, btype := range []BlockType{BlockDataEight, BlockDataEleven, BlockDataTwelve} {
+		for _, sz := range []int{MaxPacketLen + 1, 1500} {
+			oversized := make([]byte, sz)
+			binary.BigEndian.PutUint16(oversized[0:2], 9)
+			binary.BigEndian.PutUint16(oversized[2:4], uint16(btype))
+			if _, derr := DecodeTo(pooled[:0], oversized); !errors.Is(derr, ErrInvalidLength) {
+				t.Fatalf("DecodeTo(type=%v len=%d) err = %v, want ErrInvalidLength", btype, sz, derr)
+			}
+		}
 	}
 }

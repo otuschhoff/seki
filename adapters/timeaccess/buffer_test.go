@@ -333,6 +333,15 @@ func TestBufferedStoreSkipsOversizedCorruptLineAndPreservesPartialEOF(t *testing
 	}
 	defer func() { _ = bs.Close() }()
 
+	// PendingCount on restart MUST be non-zero (1 oversized + 1 complete valid1)
+	// so replayLoop wakes up to skip the oversized line and drain valid1.
+	if got := bs.Stats().PendingCount; got != 2 {
+		t.Fatalf("expected PendingCount=2 on restart with leading oversized line, got %d", got)
+	}
+	if got := ReadBufferStats(bufPath).PendingCount; got != 2 {
+		t.Fatalf("ReadBufferStats().PendingCount = %d, want 2", got)
+	}
+
 	n, derr := bs.DrainOnce(t.Context())
 	if derr != nil {
 		t.Fatalf("DrainOnce 1: %v", derr)

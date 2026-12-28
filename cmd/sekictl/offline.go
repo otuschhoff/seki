@@ -182,27 +182,45 @@ func (r *offlineReader) loadTimeAccessConfig() (timeaccess.Config, error) {
 	return loadTimeAccessConfigWithFallback(r.bridgeCfgPath, r.cfgPath)
 }
 
+func isContextCancellation(ctx context.Context, err error) bool {
+	return (ctx != nil && ctx.Err() != nil) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 func (r *offlineReader) openSQLStore(ctx context.Context) (*timeaccess.MSSQLStore, error) {
 	r.sqlMu.Lock()
 	defer r.sqlMu.Unlock()
 	if r.sqlOpened {
 		return r.sqlStore, r.sqlStoreErr
 	}
-	r.sqlOpened = true
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if r.bridgeCfgPath == "" {
+		r.sqlOpened = true
 		r.sqlStoreErr = errors.New("offline SQL inspection requires --bridge-config <path>")
 		return nil, r.sqlStoreErr
 	}
 	accCfg, err := r.loadTimeAccessConfig()
 	if err != nil {
+		r.sqlOpened = true
 		r.sqlStoreErr = fmt.Errorf("load timeaccess config %q: %w", r.bridgeCfgPath, err)
 		return nil, r.sqlStoreErr
 	}
 	st, err := timeaccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
 	if err != nil {
-		r.sqlStoreErr = fmt.Errorf("open timeaccess SQL store: %w", err)
-		return nil, r.sqlStoreErr
+		wrapped := fmt.Errorf("open timeaccess SQL store: %w", err)
+		// Memoize non-cancellation failures per CLI invocation so multi-section
+		// commands like `debug bundle --offline` do not repeat dial timeouts, but
+		// never poison subsequent calls when only the caller's context was canceled.
+		if !isContextCancellation(ctx, err) {
+			r.sqlOpened = true
+			r.sqlStoreErr = wrapped
+		}
+		return nil, wrapped
 	}
+	r.sqlOpened = true
 	r.sqlStore = st
 	return st, nil
 }
@@ -215,16 +233,22 @@ func (r *offlineReader) loadSQLTerminals(ctx context.Context) ([]timeaccess.Term
 	}
 	st, err := r.openSQLStore(ctx)
 	if err != nil {
-		r.termsLoaded = true
-		r.sqlTermsErr = err
+		if !isContextCancellation(ctx, err) {
+			r.termsLoaded = true
+			r.sqlTermsErr = err
+		}
 		return nil, err
 	}
 	terms, err := st.LoadActiveTerminals(ctx)
-	r.termsLoaded = true
 	if err != nil {
-		r.sqlTermsErr = fmt.Errorf("load active SQL terminals: %w", err)
-		return nil, r.sqlTermsErr
+		wrapped := fmt.Errorf("load active SQL terminals: %w", err)
+		if !isContextCancellation(ctx, err) {
+			r.termsLoaded = true
+			r.sqlTermsErr = wrapped
+		}
+		return nil, wrapped
 	}
+	r.termsLoaded = true
 	r.sqlTerms = terms
 	return terms, nil
 }

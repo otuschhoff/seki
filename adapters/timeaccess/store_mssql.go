@@ -409,16 +409,19 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		return nil
 	}
 
-	badgeNum, err := strconv.ParseFloat(strings.TrimSpace(b.BadgeID), 64)
-	if err != nil {
-		return fmt.Errorf("parse numeric badge ID for BUCHUNGSDATEI: %w", err)
+	// Parse badge ID as an exact non-negative base-10 int64 rather than float64
+	// so badge IDs > 2^53 never lose precision and NaN/Inf/scientific/negative
+	// inputs fail closed; SQL Server implicitly converts bigint to numeric/float.
+	badgeNum, err := strconv.ParseInt(strings.TrimSpace(b.BadgeID), 10, 64)
+	if err != nil || badgeNum < 0 {
+		return fmt.Errorf("parse numeric badge ID %q for BUCHUNGSDATEI: expected non-negative integer", b.BadgeID)
 	}
 	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
 		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
 	_, err = s.db.ExecContext(qCtx, q,
-		sql.Named("finr", float64(finr)),
+		sql.Named("finr", finr),
 		sql.Named("aus", badgeNum),
-		sql.Named("penr", float64(penr)),
+		sql.Named("penr", penr),
 		sql.Named("datum", b.Timestamp),
 		sql.Named("kz", b.Code),
 		sql.Named("term", b.TerminalIdx),

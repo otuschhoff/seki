@@ -2,6 +2,7 @@ package timeaccess
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -657,12 +658,19 @@ func countPendingFromFile(bufferPath string, offset int64) int64 {
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return 0
 	}
+	// Reuse readBoundedBufferLine (same bounded reader as replay) so an oversized
+	// corrupted line (>64 KiB) never terminates scanning early and strands valid
+	// bookings behind it on restart. Count oversized lines as pending work so the
+	// replay worker wakes up, skips/logs them, and advances the offset cursor.
 	var count int64
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 4096), bufferScannerMaxBytes)
-	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) != "" {
+	r := bufio.NewReaderSize(f, bufferScannerMaxBytes)
+	for {
+		line, _, complete, oversized, rerr := readBoundedBufferLine(r, bufferScannerMaxBytes)
+		if complete && (oversized || len(bytes.TrimSpace(line)) > 0) {
 			count++
+		}
+		if !complete || rerr != nil {
+			break
 		}
 	}
 	return count

@@ -127,3 +127,55 @@ func TestDebugBundleLiveAndPIIRedaction(t *testing.T) {
 		t.Fatalf("expected unredacted badge in audit_changes.json, got:\n%s", string(rawEntries["audit_changes.json"]))
 	}
 }
+
+func TestSanitizeBundleErrorRedactsCredentials(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		in      string
+		secrets []string
+		keep    []string
+	}{
+		{
+			name:    "SQL Server URL userinfo password",
+			in:      `open store: dial sqlserver://svc_seki:SuperSecret!42@sql01.corp.example.com:1433?database=TimeAccess: i/o timeout`,
+			secrets: []string{"SuperSecret!42"},
+			keep:    []string{"sqlserver://svc_seki:[REDACTED]@sql01.corp.example.com:1433", "i/o timeout"},
+		},
+		{
+			name:    "ODBC password and pwd parameters",
+			in:      `connect failed: server=sql01;user id=sa;password=TopSecret1;pwd=AlsoSecret2;encrypt=true`,
+			secrets: []string{"TopSecret1", "AlsoSecret2"},
+			keep:    []string{"server=sql01", "password=[REDACTED]", "pwd=[REDACTED]", "encrypt=true"},
+		},
+		{
+			name:    "Query token, secret, api_key, and Bearer header",
+			in:      `POST https://api.example.com/v1?token=tok_live_999&api_key=key_abc failed: Authorization: Bearer eyJhbGciOi.secret.sig`,
+			secrets: []string{"tok_live_999", "key_abc", "eyJhbGciOi.secret.sig"},
+			keep:    []string{"token=[REDACTED]", "api_key=[REDACTED]", "Bearer [REDACTED]"},
+		},
+		{
+			name:    "URL without password stays untouched",
+			in:      `dial sqlserver://svc_seki@sql01.corp.example.com:1433?authenticator=krb5: kdc unreachable`,
+			secrets: nil,
+			keep:    []string{"sqlserver://svc_seki@sql01.corp.example.com:1433?authenticator=krb5", "kdc unreachable"},
+		},
+	}
+	for _, tc := range cases {
+		var files []bundleFile
+		errs := make(map[string]string)
+		addBundleJSON(&files, errs, "db_health.json", nil, os.ErrInvalid)
+		got := sanitizeBundleError(tc.in)
+		for _, sec := range tc.secrets {
+			if strings.Contains(got, sec) {
+				t.Errorf("%s: secret %q leaked in %q", tc.name, sec, got)
+			}
+		}
+		for _, want := range tc.keep {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: expected %q to remain in %q", tc.name, want, got)
+			}
+		}
+	}
+}

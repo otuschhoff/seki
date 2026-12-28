@@ -3,7 +3,6 @@
 package orders
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -21,8 +20,6 @@ const (
 	minRecordLineLen    = termproto.AddrLen + 1
 	utf16BytesPerUnit   = 2
 	crlfLen             = 2
-	scannerInitBuf      = 4096
-	scannerMaxBuf       = 64 * 1024
 	maxStagingFileSz    = 32 * 1024 * 1024 // 32 MiB safety cap for staging files
 
 	bomUTF16LE = "\xFF\xFE"
@@ -75,10 +72,8 @@ func SplitBytes(raw []byte) (SplitResult, error) {
 	res := SplitResult{
 		ByAddress: make(map[string][]string),
 	}
-	sc := bufio.NewScanner(strings.NewReader(text))
-	sc.Buffer(make([]byte, scannerInitBuf), scannerMaxBuf)
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r\n")
+	for rawLine := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimRight(rawLine, "\r\n")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -97,9 +92,6 @@ func SplitBytes(raw []byte) (SplitResult, error) {
 			continue
 		}
 		res.ByAddress[addr] = append(res.ByAddress[addr], line)
-	}
-	if err := sc.Err(); err != nil {
-		return SplitResult{}, fmt.Errorf("scan staging file: %w", err)
 	}
 	return res, nil
 }

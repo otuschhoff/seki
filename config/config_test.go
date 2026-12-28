@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,5 +142,22 @@ ProgramNumber=666-00-X-001
 	term := cfg.Terminals[0]
 	if term.BPS != 9600 || term.Mode != Mode7E1 || term.Type != TypeRS485FourWire || term.Flags != FlagSubtermSupport || term.DeviceRangeEnd != 16 {
 		t.Fatalf("unexpected imported serial/flags config: %+v", term)
+	}
+}
+
+func TestImportStreamINILongLineExceeding64KiB(t *testing.T) {
+	t.Parallel()
+	longComment := "; " + strings.Repeat("A", 80*1024) + "\n"
+	ini := longComment + "[HOST]\nHostIPAddress=192.0.2.10\nUDPPort=30464\n\n[TERMINAL_0000]\nName=LongLineTerm\nIPAddress=192.0.2.101\nGID=0\nDID=0\n"
+	p := filepath.Join(t.TempDir(), "longline.ini")
+	if err := os.WriteFile(p, []byte(ini), 0o600); err != nil {
+		t.Fatalf("write longline.ini: %v", err)
+	}
+	cfg, err := ImportStreamINI(p, "EXAMPLE", "STREAM01")
+	if err != nil {
+		t.Fatalf("ImportStreamINI(80KiB line): %v", err)
+	}
+	if len(cfg.Terminals) != 1 || cfg.Terminals[0].Name != "LongLineTerm" {
+		t.Fatalf("unexpected terminals: %+v", cfg.Terminals)
 	}
 }

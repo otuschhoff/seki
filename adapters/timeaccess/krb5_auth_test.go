@@ -64,8 +64,26 @@ func TestIntegratedAuthRegistration(t *testing.T) {
 	// SQL authenticator fails fast when both Host and ServerSPN are empty.
 	if _, err := integratedauth.GetIntegratedAuthenticator(msdsn.Config{
 		Parameters: map[string]string{dsnParamAuthenticator: dsnAuthKrb5},
-	}); !errors.Is(err, errKrb5MissingSP) {
-		t.Fatalf("expected errKrb5MissingSP for empty host/SPN, got %v", err)
+	}); !errors.Is(err, errKrb5MissingSPN) {
+		t.Fatalf("expected errKrb5MissingSPN for empty host/SPN, got %v", err)
+	}
+
+	// Nil provider receiver is panic-safe and falls back to an unpooled exchange,
+	// and validation errors carry the consistent "krb5: " prefix.
+	var nilProvider *krb5AuthProvider
+	unpooledAuth, err := nilProvider.GetIntegratedAuthenticator(msdsn.Config{
+		Host: "sql01.corp.example.com",
+		Port: 1433,
+	})
+	if err != nil || unpooledAuth == nil {
+		t.Fatalf("nilProvider.GetIntegratedAuthenticator = (%v, %v), want non-nil auth", unpooledAuth, err)
+	}
+	unpooledAuth.Free()
+	if _, err := nilProvider.GetIntegratedAuthenticator(msdsn.Config{
+		Host: "sql01.corp.example.com",
+		Port: 70000,
+	}); err == nil || !strings.HasPrefix(err.Error(), "krb5: ") {
+		t.Fatalf("expected krb5-prefixed error from GetIntegratedAuthenticator, got %v", err)
 	}
 }
 
@@ -162,11 +180,12 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		t.Fatal("expected error for mismatched IPv6 bracket in host")
 	}
 
-	// 4. DialTimeout clamping via parseKrb5Login.
+	// 4. DialTimeout clamping via parseKrb5Login (negative DialTimeout stays bounded at default).
 	for _, tc := range []struct {
 		in   time.Duration
 		want time.Duration
 	}{
+		{-5 * time.Second, krb5DefaultAuthTimeout},
 		{0, krb5DefaultAuthTimeout},
 		{50 * time.Millisecond, krb5MinAuthTimeout},
 		{10 * time.Minute, krb5MaxAuthTimeout},
@@ -192,7 +211,8 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		t.Fatal("expected error for control characters in ServerSPN")
 	}
 
-	// 6. Invalid explicit AD realms fail fast without krb5-configfile, while static
+	// 6. Invalid explicit AD realms fail fast whenever DNS KDC discovery is active
+	//    (no krb5-configfile OR explicit krb5-dnslookupkdc=true), while static
 	//    non-DNS realms backed by an explicit krb5-configfile remain permitted.
 	for _, badRealm := range []string{"192.0.2.1", "localhost", "bad realm!"} {
 		if _, err := parseKrb5Login(msdsn.Config{
@@ -200,6 +220,16 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 			Parameters: map[string]string{krb5ParamRealm: badRealm},
 		}); err == nil {
 			t.Fatalf("expected parseKrb5Login to fail fast on explicit realm %q", badRealm)
+		}
+		if _, err := parseKrb5Login(msdsn.Config{
+			Host: "sql01.corp.example.com",
+			Parameters: map[string]string{
+				krb5ParamRealm:        badRealm,
+				krb5ParamConfigFile:   "/etc/krb5.conf",
+				krb5ParamDNSLookupKDC: "true",
+			},
+		}); err == nil {
+			t.Fatalf("expected krb5-dnslookupkdc=true to fail fast on non-DNS realm %q even with krb5-configfile", badRealm)
 		}
 	}
 	if staticLogin, err := parseKrb5Login(msdsn.Config{

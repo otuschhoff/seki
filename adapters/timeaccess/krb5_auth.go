@@ -43,8 +43,8 @@ type krb5Error string
 func (e krb5Error) Error() string { return string(e) }
 
 const (
-	errKrb5NilAuth   krb5Error = "krb5: authenticator is nil"
-	errKrb5MissingSP krb5Error = "krb5: SQL server SPN or host is required"
+	errKrb5NilAuth    krb5Error = "krb5: authenticator is nil"
+	errKrb5MissingSPN krb5Error = "krb5: SQL server SPN or host is required"
 )
 
 // kdcLookupMode encodes the three valid states of the optional
@@ -93,12 +93,16 @@ var _ integratedauth.Provider = (*krb5AuthProvider)(nil)
 func (p *krb5AuthProvider) GetIntegratedAuthenticator(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, error) {
 	login, err := parseKrb5Login(cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("krb5: %w", err)
 	}
 	if login.serverSPN == "" {
-		return nil, errKrb5MissingSP
+		return nil, errKrb5MissingSPN
 	}
-	return &krb5Auth{exchange: p.pool.NewExchange(login.gssapiOptions(), login.serverSPN)}, nil
+	var pool *adcli.GSSAPIPool
+	if p != nil {
+		pool = p.pool
+	}
+	return &krb5Auth{exchange: pool.NewExchange(login.gssapiOptions(), login.serverSPN)}, nil
 }
 
 // krb5Auth adapts [*adcli.GSSAPIExchange] to go-mssqldb's
@@ -142,6 +146,8 @@ func (k *krb5Auth) Free() {
 }
 
 func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
+	// Keep Kerberos KDC auth bounded even when msdsn.Config.DialTimeout is zero
+	// or negative (go-mssqldb uses negative DialTimeout to disable dial timeouts).
 	authTimeout := krb5DefaultAuthTimeout
 	if cfg.DialTimeout > 0 {
 		authTimeout = min(max(cfg.DialTimeout, krb5MinAuthTimeout), krb5MaxAuthTimeout)
@@ -164,9 +170,15 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 		{krb5ParamKeytabFile, login.keytabFile},
 		{krb5ParamCredCacheFile, login.credCache},
 	} {
-		if strings.ContainsRune(pf.val, 0) {
+		if strings.ContainsRune(pf.val, '\x00') {
 			return krb5Login{}, fmt.Errorf("invalid %q parameter: contains NUL byte", pf.name)
 		}
+	}
+
+	// Parse transport options before domain resolution so krb5-dnslookupkdc=true
+	// enforces strict AD DNS realm syntax even when krb5-configfile is also set.
+	if tpErr := parseKrb5TransportParams(cfg.Parameters, &login); tpErr != nil {
+		return krb5Login{}, tpErr
 	}
 
 	user, normRealm, err := adkrb.NormalizePrincipalAndRealm(cfg.User, cfg.Parameters[krb5ParamRealm])
@@ -178,19 +190,17 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 	login.password = cfg.Password
 
 	dom, domErr := hostinfo.ResolveDomain(login.realm, cfg.Host)
+	requiresDNSRealm := login.configFile == "" || login.kdcLookup == kdcLookupDNS
 	switch {
 	case domErr == nil:
 		login.domain = dom
-	case login.realm != "" && login.configFile == "" && !errors.Is(domErr, hostinfo.ErrHostDomainUnavailable):
+	case login.realm != "" && requiresDNSRealm && !errors.Is(domErr, hostinfo.ErrHostDomainUnavailable):
 		// Fail fast on syntactically invalid explicit AD realms (e.g. IP literals
-		// or "localhost") while still permitting non-DNS realms backed by an
-		// explicit static krb5-configfile.
+		// or "localhost") when DNS KDC discovery will be used, while permitting
+		// non-DNS realms backed by an explicit static krb5-configfile.
 		return krb5Login{}, fmt.Errorf("invalid kerberos realm %q: %w", login.realm, domErr)
 	}
 
-	if err := parseKrb5TransportParams(cfg.Parameters, &login); err != nil {
-		return krb5Login{}, err
-	}
 	return login, nil
 }
 
