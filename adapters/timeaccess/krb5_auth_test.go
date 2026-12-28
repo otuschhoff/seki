@@ -5,8 +5,11 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/microsoft/go-mssqldb/integratedauth"
 	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/otuschhoff/adkit/adcli"
 	adkrb "github.com/otuschhoff/adkit/kerberos"
@@ -43,6 +46,96 @@ func writeTestKeytab(t *testing.T, path, principal, realm string) {
 	}
 }
 
+func TestIntegratedAuthRegistration(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := msdsn.Parse("sqlserver://svc_seki@sql01.corp.example.com:1433?database=TimeAccess&authenticator=krb5&krb5-realm=CORP.EXAMPLE.COM")
+	if err != nil {
+		t.Fatalf("msdsn.Parse: %v", err)
+	}
+	auth, err := integratedauth.GetIntegratedAuthenticator(cfg)
+	if err != nil || auth == nil {
+		t.Fatalf("GetIntegratedAuthenticator(krb5) = (%v, %v)", auth, err)
+	}
+	auth.Free()
+}
+
+func TestParseKrb5Login_Conformity(t *testing.T) {
+	t.Parallel()
+
+	// 1. user@REALM splits cleanly and derives standard MS-TDS default SPN.
+	login, err := parseKrb5Login(msdsn.Config{
+		User:        "svc_seki@corp.example.com",
+		Host:        "sql01.corp.example.com.",
+		DialTimeout: 25 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("parseKrb5Login(user@realm): %v", err)
+	}
+	if login.username != "svc_seki" || login.realm != "CORP.EXAMPLE.COM" ||
+		login.domain != "corp.example.com" ||
+		login.serverSPN != "MSSQLSvc/sql01.corp.example.com:1433" ||
+		login.authTimeout != 25*time.Second {
+		t.Fatalf("unexpected parsed login: %+v", login)
+	}
+
+	// 2. SPN derivation matrix: explicit ServerSPN, custom port, named instance, IPv6, empty host.
+	spnCases := []struct {
+		name string
+		cfg  msdsn.Config
+		want string
+	}{
+		{name: "explicit ServerSPN wins", cfg: msdsn.Config{Host: "sql01.corp.example.com", Port: 1433, ServerSPN: "MSSQLSvc/custom.example.com:5000"}, want: "MSSQLSvc/custom.example.com:5000"},
+		{name: "custom TCP port", cfg: msdsn.Config{Host: "sql01.corp.example.com", Port: 14330}, want: "MSSQLSvc/sql01.corp.example.com:14330"},
+		{name: "named instance", cfg: msdsn.Config{Host: "sql01.corp.example.com", Instance: "SQLEXPRESS"}, want: "MSSQLSvc/sql01.corp.example.com:SQLEXPRESS"},
+		{name: "IPv6 host bracketed", cfg: msdsn.Config{Host: "2001:db8::10", Port: 1433}, want: "MSSQLSvc/[2001:db8::10]:1433"},
+		{name: "empty host yields empty SPN", cfg: msdsn.Config{}, want: ""},
+	}
+	for _, tc := range spnCases {
+		if got := deriveServerSPN(tc.cfg); got != tc.want {
+			t.Errorf("%s: deriveServerSPN = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// 3. DialTimeout clamping.
+	if got := clampAuthTimeout(0); got != krb5DefaultAuthTimeout {
+		t.Fatalf("clampAuthTimeout(0) = %v, want %v", got, krb5DefaultAuthTimeout)
+	}
+	if got := clampAuthTimeout(50 * time.Millisecond); got != krb5MinAuthTimeout {
+		t.Fatalf("clampAuthTimeout(50ms) = %v, want %v", got, krb5MinAuthTimeout)
+	}
+	if got := clampAuthTimeout(10 * time.Minute); got != krb5MaxAuthTimeout {
+		t.Fatalf("clampAuthTimeout(10m) = %v, want %v", got, krb5MaxAuthTimeout)
+	}
+
+	// 4. Legacy krb5-udppreferencelimit accepts non-negative ints, rejects negative or non-numeric.
+	if _, err := parseKrb5Login(msdsn.Config{
+		Host:       "sql01.corp.example.com",
+		Parameters: map[string]string{krb5ParamUDPPreferenceLimit: "1"},
+	}); err != nil {
+		t.Fatalf("valid udp preference limit rejected: %v", err)
+	}
+	for _, badUDP := range []string{"-1", "abc"} {
+		if _, err := parseKrb5Login(msdsn.Config{
+			Parameters: map[string]string{krb5ParamUDPPreferenceLimit: badUDP},
+		}); err == nil {
+			t.Fatalf("expected error for invalid %s=%q", krb5ParamUDPPreferenceLimit, badUDP)
+		}
+	}
+
+	// 5. krb5-dnslookupkdc=false without krb5-configfile fails closed; invalid bool fails closed.
+	if _, err := parseKrb5Login(msdsn.Config{
+		Parameters: map[string]string{krb5ParamDNSLookupKDC: "false"},
+	}); err == nil {
+		t.Fatal("expected error when krb5-dnslookupkdc=false without krb5-configfile")
+	}
+	if _, err := parseKrb5Login(msdsn.Config{
+		Parameters: map[string]string{krb5ParamDNSLookupKDC: "notabool"},
+	}); err == nil {
+		t.Fatal("expected error for invalid krb5-dnslookupkdc boolean")
+	}
+}
+
 func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	// Point KRB5_CONFIG at a nonexistent path to prove default auto-discovery
 	// never reads any ambient external krb5.conf / krb5.ini file.
@@ -54,7 +147,7 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
 
 	// 1. Explicit keytab with FILE: prefix takes precedence and infers principal & realm.
-	plan, err := adcli.PlanGSSAPI((&krb5V9Login{
+	plan, err := adcli.PlanGSSAPI((krb5Login{
 		keytabFile: "FILE:" + ktPath,
 		credCache:  "/nonexistent/ccache",
 		password:   "ignored",
@@ -71,7 +164,7 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	}
 
 	// 2. Short username + explicit realm normalizes to user@REALM.
-	plan2, err := adcli.PlanGSSAPI((&krb5V9Login{
+	plan2, err := adcli.PlanGSSAPI((krb5Login{
 		keytabFile: ktPath,
 		username:   "svc_seki",
 		realm:      "CORP.EXAMPLE.COM",
@@ -83,10 +176,10 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 		t.Fatalf("short user principal = %q, want svc_seki@CORP.EXAMPLE.COM", plan2.ADOptions.Credentials.Principal)
 	}
 
-	// 3. Ambient KRB5_CLIENT_KTNAME is preferred over default ccache.
+	// 3. Ambient KRB5_CLIENT_KTNAME is preferred over default ccache (and also honored by AD lookup).
 	t.Setenv("KRB5_CLIENT_KTNAME", "FILE:"+ktPath)
 	t.Setenv("KRB5CCNAME", "/nonexistent/ccache")
-	planAmbient, err := adcli.PlanGSSAPI((&krb5V9Login{}).gssapiOptions())
+	planAmbient, err := adcli.PlanGSSAPI((krb5Login{}).gssapiOptions())
 	if err != nil {
 		t.Fatalf("PlanGSSAPI(KRB5_CLIENT_KTNAME): %v", err)
 	}
@@ -94,10 +187,18 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 		planAmbient.ADOptions.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
 		t.Fatalf("unexpected ambient keytab plan: %+v", planAmbient.ADOptions.Credentials)
 	}
+	adCfg, ok := parseADDirectoryConfigFromDSN("sqlserver://sql01.corp.example.com:1433?database=db&authenticator=krb5", false)
+	if !ok || adCfg == nil {
+		t.Fatal("expected parseADDirectoryConfigFromDSN to succeed with KRB5_CLIENT_KTNAME")
+	}
+	adOpts, err := adCfg.clientCfg.BuildWithCredentials(adCfg.credCfg)
+	if err != nil || adOpts.Credentials.Source != adkrb.SourceKeytab || adOpts.Credentials.Principal != "svc_seki@CORP.EXAMPLE.COM" {
+		t.Fatalf("AD lookup did not honor KRB5_CLIENT_KTNAME: (%+v, %v)", adOpts.Credentials, err)
+	}
 	t.Setenv("KRB5_CLIENT_KTNAME", "")
 
 	// 4. Username + password builds SourcePassword with normalized principal.
-	planPW, err := adcli.PlanGSSAPI((&krb5V9Login{
+	planPW, err := adcli.PlanGSSAPI((krb5Login{
 		username: "svc_seki",
 		password: "secret",
 		realm:    "CORP.EXAMPLE.COM",
@@ -116,14 +217,14 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	if err := os.WriteFile(customINI, []byte(iniText), 0o600); err != nil {
 		t.Fatalf("write krb5.ini: %v", err)
 	}
-	loginFile, err := parseKrb5V9Login(msdsn.Config{
+	loginFile, err := parseKrb5Login(msdsn.Config{
 		Parameters: map[string]string{
 			krb5ParamConfigFile: customINI,
 			krb5ParamKeytabFile: ktPath,
 		},
 	})
 	if err != nil {
-		t.Fatalf("parseKrb5V9Login explicit file: %v", err)
+		t.Fatalf("parseKrb5Login explicit file: %v", err)
 	}
 	filePlan, err := adcli.PlanGSSAPI(loginFile.gssapiOptions())
 	if err != nil {
@@ -138,7 +239,7 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	}
 
 	// 6. Explicit DSN krb5-dnslookupkdc=true overrides static KDCs in krb5.ini.
-	loginDNS, err := parseKrb5V9Login(msdsn.Config{
+	loginDNS, err := parseKrb5Login(msdsn.Config{
 		Parameters: map[string]string{
 			krb5ParamConfigFile:   customINI,
 			krb5ParamKeytabFile:   ktPath,
@@ -146,7 +247,7 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("parseKrb5V9Login dns override: %v", err)
+		t.Fatalf("parseKrb5Login dns override: %v", err)
 	}
 	dnsPlan, err := adcli.PlanGSSAPI(loginDNS.gssapiOptions())
 	if err != nil {
@@ -157,13 +258,60 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 	}
 
 	// 7. Missing explicit krb5-configfile and invalid realm fail closed.
-	if _, err := adcli.PlanGSSAPI((&krb5V9Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}).gssapiOptions()); err == nil {
+	if _, err := adcli.PlanGSSAPI((krb5Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}).gssapiOptions()); err == nil {
 		t.Fatal("expected error for missing explicit krb5-configfile")
 	}
-	if _, err := parseKrb5V9Login(msdsn.Config{
+	if _, err := parseKrb5Login(msdsn.Config{
 		Parameters: map[string]string{krb5ParamRealm: "bad realm!"},
 	}); err == nil {
-		t.Fatal("expected parseKrb5V9Login to reject invalid realm")
+		t.Fatal("expected parseKrb5Login to reject invalid realm")
+	}
+}
+
+func TestKrb5Auth_LifecyclePanicRecoveryAndBounds(t *testing.T) {
+	t.Parallel()
+
+	// 1. Nil receiver safety.
+	var nilAuth *krb5Auth
+	if _, err := nilAuth.InitialBytes(); err == nil {
+		t.Fatal("expected error from nil InitialBytes")
+	}
+	if _, err := nilAuth.NextBytes([]byte{0x01}); err == nil {
+		t.Fatal("expected error from nil NextBytes")
+	}
+	nilAuth.Free()
+
+	// 2. NextBytes before InitialBytes returns (nil, nil).
+	a := &krb5Auth{login: krb5Login{password: "top-secret"}}
+	if out, err := a.NextBytes([]byte{0x60, 0x01}); err != nil || out != nil {
+		t.Fatalf("NextBytes before InitialBytes = (%v, %v), want (nil, nil)", out, err)
+	}
+
+	// 3. Oversized >1 MiB server token is rejected fail-closed via adkit GSSAPIInitiator.Step.
+	ktPath := filepath.Join(t.TempDir(), "svc.keytab")
+	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
+	initr, err := adcli.NewGSSAPIInitiator((krb5Login{keytabFile: ktPath}).gssapiOptions())
+	if err != nil {
+		t.Fatalf("NewGSSAPIInitiator: %v", err)
+	}
+	a.initiator = initr
+	oversized := make([]byte, (1<<20)+1)
+	if _, err := a.NextBytes(oversized); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized NextBytes rejection, got %v", err)
+	}
+
+	// 4. Free closes initiator, wipes plaintext password, and is idempotent.
+	a.Free()
+	a.Free()
+	if a.login.password != "" || a.initiator != nil {
+		t.Fatal("expected Free to wipe plaintext password and clear initiator")
+	}
+
+	// 5. recoverKrb5Error converts panics into descriptive errors with stack traces.
+	if _, err := recoverKrb5Error(func() ([]byte, error) {
+		panic("simulated gssapi panic")
+	}); err == nil || !strings.Contains(err.Error(), "recovered panic") {
+		t.Fatalf("expected recovered panic error, got %v", err)
 	}
 }
 

@@ -43,10 +43,10 @@ func parseADDirectoryConfigFromDSN(dsn string, sspiSupported bool) (*adDirectory
 	if err != nil {
 		return nil, false
 	}
-	auth := strings.ToLower(strings.TrimSpace(cfg.Parameters["authenticator"]))
+	auth := strings.ToLower(strings.TrimSpace(cfg.Parameters[dsnParamAuthenticator]))
 	switch {
-	case auth == "krb5":
-		login, lerr := parseKrb5V9Login(cfg)
+	case auth == dsnAuthKrb5:
+		login, lerr := parseKrb5Login(cfg)
 		if lerr != nil || (login.domain == "" && login.realm == "") {
 			return nil, false
 		}
@@ -55,23 +55,15 @@ func parseADDirectoryConfigFromDSN(dsn string, sspiSupported bool) (*adDirectory
 				Domain:      login.domain,
 				ReadProfile: adclient.BulkReadProfile(),
 			},
-			credCfg: adcli.CredentialConfig{
-				Realm:                login.realm,
-				Principal:            strings.TrimSpace(login.username),
-				Keytab:               login.keytabFile,
-				CCache:               login.credCache,
-				Password:             login.password,
-				AllowFallback:        true,
-				InferKeytabPrincipal: true,
-			},
+			credCfg: login.credentialConfig(),
 		}, true
-	case sspiSupported && (auth == "winsspi" || (auth == "" && cfg.User == "" && cfg.Password == "")):
+	case sspiSupported && (auth == dsnAuthWinSSPI || (auth == "" && cfg.User == "" && cfg.Password == "")):
 		domain, derr := hostinfo.ResolveDomain(cfg.Parameters[krb5ParamRealm], cfg.Host)
 		if derr != nil || domain == "" {
 			return nil, false
 		}
 		var sourceOverride string
-		if auth == "winsspi" {
+		if auth == dsnAuthWinSSPI {
 			sourceOverride = string(adkrb.SourceSSPI)
 		}
 		return &adDirectoryConfig{
