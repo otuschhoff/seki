@@ -24,6 +24,22 @@ const (
 	groupTools  = "tools"
 	groupMeta   = "meta"
 
+	// Shared subcommand names, format identifiers, and table labels.
+	cmdList   = "list"
+	cmdSet    = "set"
+	cmdAdd    = "add"
+	cmdMod    = "mod"
+	cmdEdit   = "edit"
+	cmdRemove = "remove"
+	cmdDebug  = "debug"
+
+	formatJSON = "json"
+	formatYAML = "yaml"
+
+	labelTermProtoAddress = "TermProto Address"
+	labelDisabled       = "Disabled"
+	labelConfigured     = "Configured"
+
 	simStartupDelay = 150 * time.Millisecond
 	isoDateTimeFmt  = "2006-01-02 15:04:05"
 )
@@ -83,7 +99,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 				Format: opts.logFormat,
 			}, cmd.ErrOrStderr())
 			if err != nil {
-				return err
+				return fmt.Errorf("setup logging: %w", err)
 			}
 			opts.logger = l
 			return nil
@@ -100,10 +116,10 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
 	_ = root.RegisterFlagCompletionFunc("log-level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{"debug", "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{cmdDebug, "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
 	})
 	_ = root.RegisterFlagCompletionFunc("log-format", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{"json", "text"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{formatJSON, "text"}, cobra.ShellCompDirectiveNoFileComp
 	})
 
 	root.AddGroup(
@@ -140,8 +156,10 @@ func newVersionCmd() *cobra.Command {
 		GroupID: groupMeta,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "sekictl %s\n", version)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "sekictl %s\n", version); err != nil {
+				return fmt.Errorf("write version: %w", err)
+			}
+			return nil
 		},
 	}
 }

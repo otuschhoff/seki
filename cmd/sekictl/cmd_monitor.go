@@ -55,18 +55,25 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 				if jsonOut {
 					raw, merr := json.Marshal(ev)
 					if merr != nil {
-						return merr
+						return fmt.Errorf("marshal monitor event: %w", merr)
 					}
-					_, werr := fmt.Fprintln(out, string(raw))
-					return werr
+					if _, werr := fmt.Fprintln(out, string(raw)); werr != nil {
+						return fmt.Errorf("write json event: %w", werr)
+					}
+					return nil
 				}
-				_, werr := fmt.Fprintln(out, formatMonitorEvent(ev, &keysBuf))
-				return werr
+				if _, werr := fmt.Fprintln(out, formatMonitorEvent(ev, &keysBuf)); werr != nil {
+					return fmt.Errorf("write monitor event: %w", werr)
+				}
+				return nil
 			})
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
-			return err
+			if err != nil {
+				return fmt.Errorf("stream events: %w", err)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().IntVar(&history, "history", defaultMonitorHistory, "Number of recent buffered events to replay on connect")
@@ -74,7 +81,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&component, "component", "", "Filter by component substring (e.g. TermProto, TimeAccess-bridge, control-ipc)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit raw NDJSON event lines")
 	_ = cmd.RegisterFlagCompletionFunc("level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{"debug", "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{cmdDebug, "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
 	})
 	return cmd
 }

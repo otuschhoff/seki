@@ -71,15 +71,175 @@ type diffSampleRow struct {
 	Record string
 }
 
+type diffSyncFlags struct {
+	sendRecPath  string
+	zutrittDir   string
+	bookingPaths []string
+	pcapPath     string
+	pcapPort     uint16
+	sampleLimit  int
+}
+
+type diffSQLSnapshot struct {
+	accCfg    TimeAccess.Config
+	terminals []TimeAccess.Terminal
+	employees []TimeAccess.Employee
+	rules     []TimeAccess.AccessRule
+}
+
+type diffSyncResults struct {
+	summaryRows []tblx.Row
+	samples     []diffSampleRow
+	hasFailures bool
+}
+
+func loadDiffSQLSnapshot(ctx context.Context, opts *rootOpts, f diffSyncFlags) (diffSQLSnapshot, error) {
+	needSQL := f.sendRecPath != "" || f.zutrittDir != "" || f.pcapPath != ""
+	cfgPath := resolveConfigPath(opts.configPath)
+	accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath)
+	var snap diffSQLSnapshot
+	switch {
+	case accPath != "":
+		var err error
+		snap.accCfg, err = TimeAccess.LoadConfig(accPath)
+		if err != nil {
+			if needSQL {
+				return snap, fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
+			}
+			snap.accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+		}
+	case needSQL:
+		return snap, errors.New("TimeAccess config required for SQL parity checks (pass --bridge-config or set SEKI_BRIDGE_CONFIG)")
+	default:
+		snap.accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
+	}
+	if !needSQL {
+		return snap, nil
+	}
+	store, err := TimeAccess.OpenMSSQLStore(ctx, snap.accCfg.SQLDSN)
+	if err != nil {
+		return snap, fmt.Errorf("connect TimeAccess SQL: %w", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if snap.terminals, err = store.LoadActiveTerminals(ctx); err != nil {
+		return snap, fmt.Errorf("load active terminals from SQL: %w", err)
+	}
+	if f.sendRecPath != "" || f.pcapPath != "" {
+		if snap.employees, err = store.LoadActiveEmployees(ctx, nil); err != nil {
+			return snap, fmt.Errorf("load active employees from SQL: %w", err)
+		}
+	}
+	if f.zutrittDir != "" || f.pcapPath != "" {
+		if snap.rules, err = store.LoadAccessRules(ctx); err != nil {
+			return snap, fmt.Errorf("load access rules from SQL: %w", err)
+		}
+	}
+	return snap, nil
+}
+
+func (r *diffSyncResults) appendLineDiff(name string, rep lineDiffReport, sampleLimit int) {
+	status := tblx.Cell{Value: diffStatusMatch, Text: diffStatusMatch, Tone: tblx.ToneSuccess}
+	if len(rep.LegacyOnly) > 0 || len(rep.SekiOnly) > 0 {
+		status = tblx.Cell{Value: diffStatusMismatch, Text: diffStatusMismatch, Tone: tblx.ToneWarning}
+		r.hasFailures = true
+	}
+	r.summaryRows = append(r.summaryRows, tblx.Row{
+		name,
+		status,
+		fmt.Sprintf("legacy=%d seki=%d matched=%d legacy_only=%d seki_only=%d",
+			rep.LegacyCount, rep.SekiCount, rep.Matched, len(rep.LegacyOnly), len(rep.SekiOnly)),
+	})
+	r.samples = appendDiffSamples(r.samples, name, "legacy-only", rep.LegacyOnly, sampleLimit)
+	r.samples = appendDiffSamples(r.samples, name, "seki-only", rep.SekiOnly, sampleLimit)
+}
+
+func (r *diffSyncResults) runChecks(ctx context.Context, f diffSyncFlags, snap diffSQLSnapshot) error {
+	if f.sendRecPath != "" {
+		rep, err := compareSendRec(f.sendRecPath, snap.employees, snap.terminals)
+		if err != nil {
+			return err
+		}
+		r.appendLineDiff("SEND.REC", rep, f.sampleLimit)
+	}
+	if f.zutrittDir != "" {
+		perFile, err := compareZutrittDir(f.zutrittDir, snap.rules, snap.terminals)
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(perFile))
+		for name := range perFile {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			r.appendLineDiff(name, perFile[name], f.sampleLimit)
+		}
+	}
+	if len(f.bookingPaths) > 0 {
+		rep, err := replayBookingFiles(f.bookingPaths, snap.accCfg.Layout, snap.accCfg.Location())
+		if err != nil {
+			return err
+		}
+		status := tblx.Cell{Value: diffStatusPass, Text: diffStatusPass, Tone: tblx.ToneSuccess}
+		if len(rep.ErrorLines) > 0 {
+			status = tblx.Cell{Value: diffStatusFail, Text: diffStatusFail, Tone: tblx.ToneCritical}
+			r.hasFailures = true
+		}
+		r.summaryRows = append(r.summaryRows, tblx.Row{
+			"Bookings Replay",
+			status,
+			fmt.Sprintf("files=%d lines=%d time=%d access=%d status=%d errors=%d",
+				rep.Files, rep.TotalLines, rep.TimeCount, rep.AccessCount, rep.StatusCount, len(rep.ErrorLines)),
+		})
+		r.samples = appendDiffSamples(r.samples, "Bookings", "parse-error", rep.ErrorLines, f.sampleLimit)
+	}
+	if f.pcapPath != "" {
+		if err := r.runPCAPCheck(ctx, f, snap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *diffSyncResults) runPCAPCheck(ctx context.Context, f diffSyncFlags, snap diffSQLSnapshot) error {
+	rep, err := comparePCAPSync(ctx, f.pcapPath, f.pcapPort, snap.employees, snap.rules, snap.terminals)
+	if err != nil {
+		return err
+	}
+	rtStatus := tblx.Cell{Value: diffStatusPass, Text: diffStatusPass, Tone: tblx.ToneSuccess}
+	if len(rep.Verify.DecodeErrors) > 0 || len(rep.Verify.Mismatches) > 0 {
+		rtStatus = tblx.Cell{Value: diffStatusFail, Text: diffStatusFail, Tone: tblx.ToneCritical}
+		r.hasFailures = true
+	}
+	r.summaryRows = append(r.summaryRows, tblx.Row{
+		"PCAP Round-Trip",
+		rtStatus,
+		fmt.Sprintf("udp=%d decoded=%d exact=%d decode_err=%d mismatch=%d",
+			rep.Verify.UDPMatched, rep.Verify.DecodedOK, rep.Verify.RoundTripExact,
+			len(rep.Verify.DecodeErrors), len(rep.Verify.Mismatches)),
+	})
+	r.samples = appendDiffSamples(r.samples, "PCAP Round-Trip", "decode-err", rep.Verify.DecodeErrors, f.sampleLimit)
+	r.samples = appendDiffSamples(r.samples, "PCAP Round-Trip", "mismatch", rep.Verify.Mismatches, f.sampleLimit)
+
+	wireStatus := tblx.Cell{Value: diffStatusMatch, Text: diffStatusMatch, Tone: tblx.ToneSuccess}
+	if len(rep.UnmatchedRecords) > 0 {
+		wireStatus = tblx.Cell{Value: diffStatusWarn, Text: diffStatusWarn, Tone: tblx.ToneWarning}
+	}
+	r.summaryRows = append(r.summaryRows, tblx.Row{
+		"PCAP DataEleven",
+		wireStatus,
+		fmt.Sprintf("total=%d master_match=%d rule_match=%d control=%d unmatched=%d",
+			rep.DataElevenTotal, rep.MatchedMaster, rep.MatchedRule, rep.ControlCommands, len(rep.UnmatchedRecords)),
+	})
+	r.samples = appendDiffSamples(r.samples, "PCAP DataEleven", "unmatched", rep.UnmatchedRecords, f.sampleLimit)
+	return nil
+}
+
 func newDebugDiffSyncCmd(opts *rootOpts) *cobra.Command {
 	var (
-		sendRecPath  string
-		zutrittDir   string
-		bookingPaths []string
-		pcapPath     string
-		pcapPort     uint16
-		sampleLimit  int
-		tf           tableFlags
+		f  diffSyncFlags
+		tf tableFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "diff-sync",
@@ -96,220 +256,68 @@ Supported artifacts (combine any or all):
 `),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if sendRecPath == "" && zutrittDir == "" && len(bookingPaths) == 0 && pcapPath == "" {
+			if f.sendRecPath == "" && f.zutrittDir == "" && len(f.bookingPaths) == 0 && f.pcapPath == "" {
 				return errors.New("specify at least one artifact flag: --send-rec, --zutritt-dir, --bookings, or --pcap")
 			}
-
-			ctx := cmd.Context()
-			needSQL := sendRecPath != "" || zutrittDir != "" || pcapPath != ""
-
-			var (
-				accCfg    TimeAccess.Config
-				terminals []TimeAccess.Terminal
-				employees []TimeAccess.Employee
-				rules     []TimeAccess.AccessRule
-			)
-			cfgPath := resolveConfigPath(opts.configPath)
-			accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath)
-			if accPath != "" {
-				var err error
-				accCfg, err = TimeAccess.LoadConfig(accPath)
-				if err != nil {
-					if needSQL {
-						return fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
-					}
-					accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
-				}
-			} else {
-				if needSQL {
-					return errors.New("TimeAccess config required for SQL parity checks (pass --bridge-config or set SEKI_BRIDGE_CONFIG)")
-				}
-				accCfg = TimeAccess.DefaultConfig(TimeAccess.ModeInMemory)
-			}
-
-			if needSQL {
-				store, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
-				if err != nil {
-					return fmt.Errorf("connect TimeAccess SQL: %w", err)
-				}
-				defer func() { _ = store.Close() }()
-
-				terminals, err = store.LoadActiveTerminals(ctx)
-				if err != nil {
-					return fmt.Errorf("load active terminals from SQL: %w", err)
-				}
-				if sendRecPath != "" || pcapPath != "" {
-					employees, err = store.LoadActiveEmployees(ctx, nil)
-					if err != nil {
-						return fmt.Errorf("load active employees from SQL: %w", err)
-					}
-				}
-				if zutrittDir != "" || pcapPath != "" {
-					rules, err = store.LoadAccessRules(ctx)
-					if err != nil {
-						return fmt.Errorf("load access rules from SQL: %w", err)
-					}
-				}
-			}
-
-			var (
-				summaryRows []tblx.Row
-				samples     []diffSampleRow
-				hasFailures bool
-			)
-
-			// 1. SEND.REC parity diff
-			if sendRecPath != "" {
-				rep, err := compareSendRec(sendRecPath, employees, terminals)
-				if err != nil {
-					return err
-				}
-				status := tblx.Cell{Value: diffStatusMatch, Text: diffStatusMatch, Tone: tblx.ToneSuccess}
-				if len(rep.LegacyOnly) > 0 || len(rep.SekiOnly) > 0 {
-					status = tblx.Cell{Value: diffStatusMismatch, Text: diffStatusMismatch, Tone: tblx.ToneWarning}
-					hasFailures = true
-				}
-				summaryRows = append(summaryRows, tblx.Row{
-					"SEND.REC",
-					status,
-					fmt.Sprintf("legacy=%d seki=%d matched=%d legacy_only=%d seki_only=%d",
-						rep.LegacyCount, rep.SekiCount, rep.Matched, len(rep.LegacyOnly), len(rep.SekiOnly)),
-				})
-				samples = appendDiffSamples(samples, "SEND.REC", "legacy-only", rep.LegacyOnly, sampleLimit)
-				samples = appendDiffSamples(samples, "SEND.REC", "seki-only", rep.SekiOnly, sampleLimit)
-			}
-
-			// 2. ZUTRITT.* directory parity diff
-			if zutrittDir != "" {
-				perFile, err := compareZutrittDir(zutrittDir, rules, terminals)
-				if err != nil {
-					return err
-				}
-				names := make([]string, 0, len(perFile))
-				for name := range perFile {
-					names = append(names, name)
-				}
-				sort.Strings(names)
-				for _, name := range names {
-					rep := perFile[name]
-					status := tblx.Cell{Value: diffStatusMatch, Text: diffStatusMatch, Tone: tblx.ToneSuccess}
-					if len(rep.LegacyOnly) > 0 || len(rep.SekiOnly) > 0 {
-						status = tblx.Cell{Value: diffStatusMismatch, Text: diffStatusMismatch, Tone: tblx.ToneWarning}
-						hasFailures = true
-					}
-					summaryRows = append(summaryRows, tblx.Row{
-						name,
-						status,
-						fmt.Sprintf("legacy=%d seki=%d matched=%d legacy_only=%d seki_only=%d",
-							rep.LegacyCount, rep.SekiCount, rep.Matched, len(rep.LegacyOnly), len(rep.SekiOnly)),
-					})
-					samples = appendDiffSamples(samples, name, "legacy-only", rep.LegacyOnly, sampleLimit)
-					samples = appendDiffSamples(samples, name, "seki-only", rep.SekiOnly, sampleLimit)
-				}
-			}
-
-			// 3. Historical booking replay
-			if len(bookingPaths) > 0 {
-				rep, err := replayBookingFiles(bookingPaths, accCfg.Layout, accCfg.Location())
-				if err != nil {
-					return err
-				}
-				status := tblx.Cell{Value: diffStatusPass, Text: diffStatusPass, Tone: tblx.ToneSuccess}
-				if len(rep.ErrorLines) > 0 {
-					status = tblx.Cell{Value: diffStatusFail, Text: diffStatusFail, Tone: tblx.ToneCritical}
-					hasFailures = true
-				}
-				summaryRows = append(summaryRows, tblx.Row{
-					"Bookings Replay",
-					status,
-					fmt.Sprintf("files=%d lines=%d time=%d access=%d status=%d errors=%d",
-						rep.Files, rep.TotalLines, rep.TimeCount, rep.AccessCount, rep.StatusCount, len(rep.ErrorLines)),
-				})
-				samples = appendDiffSamples(samples, "Bookings", "parse-error", rep.ErrorLines, sampleLimit)
-			}
-
-			// 4. PCAP round-trip + DataEleven wire parity
-			if pcapPath != "" {
-				rep, err := comparePCAPSync(ctx, pcapPath, pcapPort, employees, rules, terminals)
-				if err != nil {
-					return err
-				}
-				rtStatus := tblx.Cell{Value: diffStatusPass, Text: diffStatusPass, Tone: tblx.ToneSuccess}
-				if len(rep.Verify.DecodeErrors) > 0 || len(rep.Verify.Mismatches) > 0 {
-					rtStatus = tblx.Cell{Value: diffStatusFail, Text: diffStatusFail, Tone: tblx.ToneCritical}
-					hasFailures = true
-				}
-				summaryRows = append(summaryRows, tblx.Row{
-					"PCAP Round-Trip",
-					rtStatus,
-					fmt.Sprintf("udp=%d decoded=%d exact=%d decode_err=%d mismatch=%d",
-						rep.Verify.UDPMatched, rep.Verify.DecodedOK, rep.Verify.RoundTripExact,
-						len(rep.Verify.DecodeErrors), len(rep.Verify.Mismatches)),
-				})
-				samples = appendDiffSamples(samples, "PCAP Round-Trip", "decode-err", rep.Verify.DecodeErrors, sampleLimit)
-				samples = appendDiffSamples(samples, "PCAP Round-Trip", "mismatch", rep.Verify.Mismatches, sampleLimit)
-
-				wireStatus := tblx.Cell{Value: diffStatusMatch, Text: diffStatusMatch, Tone: tblx.ToneSuccess}
-				if len(rep.UnmatchedRecords) > 0 {
-					wireStatus = tblx.Cell{Value: diffStatusWarn, Text: diffStatusWarn, Tone: tblx.ToneWarning}
-				}
-				summaryRows = append(summaryRows, tblx.Row{
-					"PCAP DataEleven",
-					wireStatus,
-					fmt.Sprintf("total=%d master_match=%d rule_match=%d control=%d unmatched=%d",
-						rep.DataElevenTotal, rep.MatchedMaster, rep.MatchedRule, rep.ControlCommands, len(rep.UnmatchedRecords)),
-				})
-				samples = appendDiffSamples(samples, "PCAP DataEleven", "unmatched", rep.UnmatchedRecords, sampleLimit)
-			}
-
-			summaryModel := tblx.Table{
-				Title: "Reference Artifact vs seki Parity Verification (Read-Only)",
-				Columns: []tblx.Column{
-					tblx.LeftColumn("Check"),
-					tblx.LeftColumn("Status"),
-					tblx.LeftColumn("Details"),
-				},
-				Rows: summaryRows,
-			}
-			if err := renderAndExport(cmd, summaryModel, tf); err != nil {
+			snap, err := loadDiffSQLSnapshot(cmd.Context(), opts, f)
+			if err != nil {
 				return err
 			}
-
-			if len(samples) > 0 {
-				diffRows := make([]tblx.Row, 0, len(samples))
-				for _, s := range samples {
-					diffRows = append(diffRows, tblx.Row{s.Check, s.Source, s.Record})
-				}
-				diffModel := tblx.Table{
-					Title: fmt.Sprintf("Sample Differences / Errors (%d shown)", len(diffRows)),
-					Columns: []tblx.Column{
-						tblx.LeftColumn("Check"),
-						tblx.LeftColumn("Category"),
-						tblx.LeftColumn("Record / Detail"),
-					},
-					Rows: diffRows,
-				}
-				_, _ = fmt.Fprintln(cmd.OutOrStdout())
-				if err := renderAndExport(cmd, diffModel, tableFlags{}); err != nil {
-					return err
-				}
+			var res diffSyncResults
+			if err := res.runChecks(cmd.Context(), f, snap); err != nil {
+				return err
 			}
-
-			if hasFailures {
-				return errors.New("parity verification detected differences or parse errors")
-			}
-			return nil
+			return renderDiffSyncOutput(cmd, res, tf)
 		},
 	}
-
-	cmd.Flags().StringVar(&sendRecPath, "send-rec", "", "Path to legacy SEND.REC file to compare against live SQL BuildSendRec")
-	cmd.Flags().StringVar(&zutrittDir, "zutritt-dir", "", "Directory containing legacy ZUTRITT.<TEINDEX> files to compare against live SQL")
-	cmd.Flags().StringSliceVar(&bookingPaths, "bookings", nil, "Path(s) to bookings_YYYYMMDD.dat or stream01.booking files to replay through ParseBooking")
-	cmd.Flags().StringVar(&pcapPath, "pcap", "", "Path to .pcap/.pcapng capture (UDP :30464) for round-trip and DataEleven wire parity")
-	cmd.Flags().Uint16VarP(&pcapPort, "port", "p", config.DefaultUDPPort, "TermProto UDP port to filter when --pcap is set")
-	cmd.Flags().IntVarP(&sampleLimit, "limit", "n", defaultDiffSampleLimit, "Maximum sample diff/error lines per category (0 = all)")
+	cmd.Flags().StringVar(&f.sendRecPath, "send-rec", "", "Path to legacy SEND.REC file to compare against live SQL BuildSendRec")
+	cmd.Flags().StringVar(&f.zutrittDir, "zutritt-dir", "", "Directory containing legacy ZUTRITT.<TEINDEX> files to compare against live SQL")
+	cmd.Flags().StringSliceVar(&f.bookingPaths, "bookings", nil, "Path(s) to bookings_YYYYMMDD.dat or stream01.booking files to replay through ParseBooking")
+	cmd.Flags().StringVar(&f.pcapPath, "pcap", "", "Path to .pcap/.pcapng capture (UDP :30464) for round-trip and DataEleven wire parity")
+	cmd.Flags().Uint16VarP(&f.pcapPort, "port", "p", config.DefaultUDPPort, "TermProto UDP port to filter when --pcap is set")
+	cmd.Flags().IntVarP(&f.sampleLimit, "limit", "n", defaultDiffSampleLimit, "Maximum sample diff/error lines per category (0 = all)")
 	addTableFlags(cmd, &tf, "sekid-diff-sync")
 	return cmd
+}
+
+func renderDiffSyncOutput(cmd *cobra.Command, res diffSyncResults, tf tableFlags) error {
+	summaryModel := tblx.Table{
+		Title: "Reference Artifact vs seki Parity Verification (Read-Only)",
+		Columns: []tblx.Column{
+			tblx.LeftColumn("Check"),
+			tblx.LeftColumn("Status"),
+			tblx.LeftColumn("Details"),
+		},
+		Rows: res.summaryRows,
+	}
+	if err := renderAndExport(cmd, summaryModel, tf); err != nil {
+		return err
+	}
+
+	if len(res.samples) > 0 {
+		diffRows := make([]tblx.Row, 0, len(res.samples))
+		for _, s := range res.samples {
+			diffRows = append(diffRows, tblx.Row{s.Check, s.Source, s.Record})
+		}
+		diffModel := tblx.Table{
+			Title: fmt.Sprintf("Sample Differences / Errors (%d shown)", len(diffRows)),
+			Columns: []tblx.Column{
+				tblx.LeftColumn("Check"),
+				tblx.LeftColumn("Category"),
+				tblx.LeftColumn("Record / Detail"),
+			},
+			Rows: diffRows,
+		}
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
+		if err := renderAndExport(cmd, diffModel, tableFlags{}); err != nil {
+			return err
+		}
+	}
+
+	if res.hasFailures {
+		return errors.New("parity verification detected differences or parse errors")
+	}
+	return nil
 }
 
 func appendDiffSamples(dst []diffSampleRow, check, source string, items []string, limit int) []diffSampleRow {
@@ -326,12 +334,17 @@ func appendDiffSamples(dst []diffSampleRow, check, source string, items []string
 func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat %q: %w", path, err)
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("file %q size %d bytes exceeds limit %d bytes", path, info.Size(), maxBytes)
 	}
-	return os.ReadFile(path)
+	//nolint:gosec // G304: path is an operator-supplied CLI diff artifact path
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %q: %w", path, err)
+	}
+	return raw, nil
 }
 
 // decodeTextAuto decodes UTF-16LE (BOM), UTF-16BE (BOM), UTF-8 (BOM), or ISO-8859-1 bytes.
@@ -468,6 +481,51 @@ func extractBookingRecord(line string) string {
 	return TimeAccess.NormalizeArchivedBooking(s)
 }
 
+const (
+	utf16BOMLen     = 2
+	utf8BOMLen      = 3
+	minControlLen   = 4
+	scanInitBufSize = 4096
+)
+
+func replayOneBookingFile(p string, processLine func(baseName string, lineNo int, rawLine string)) error {
+	//nolint:gosec // G304: p is an operator-supplied CLI booking archive path
+	f, err := os.Open(p)
+	if err != nil {
+		return fmt.Errorf("open booking file %q: %w", p, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	baseName := filepath.Base(p)
+	br := bufio.NewReader(f)
+	bom, _ := br.Peek(utf8BOMLen)
+	isUTF16 := len(bom) >= utf16BOMLen && ((bom[0] == 0xFF && bom[1] == 0xFE) || (bom[0] == 0xFE && bom[1] == 0xFF))
+	if isUTF16 {
+		raw, rerr := io.ReadAll(io.LimitReader(br, maxStagingDiffBytes))
+		if rerr != nil {
+			return fmt.Errorf("read booking file %q: %w", p, rerr)
+		}
+		for idx, line := range strings.Split(strings.ReplaceAll(decodeTextAuto(raw), "\r\n", "\n"), "\n") {
+			processLine(baseName, idx+1, line)
+		}
+		return nil
+	}
+	if len(bom) == utf8BOMLen && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+		_, _ = br.Discard(utf8BOMLen)
+	}
+	sc := bufio.NewScanner(br)
+	sc.Buffer(make([]byte, scanInitBufSize), bookingScannerMaxBytes)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		processLine(baseName, lineNo, charset.Decode(sc.Bytes(), charset.ISO88591))
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("scan booking file %q: %w", p, err)
+	}
+	return nil
+}
+
 func replayBookingFiles(paths []string, layout TimeAccess.BookingLayout, loc *time.Location) (bookingReplayReport, error) {
 	var rep bookingReplayReport
 	processLine := func(baseName string, lineNo int, rawLine string) {
@@ -492,50 +550,19 @@ func replayBookingFiles(paths []string, layout TimeAccess.BookingLayout, loc *ti
 	}
 
 	for _, p := range paths {
-		f, err := os.Open(p)
-		if err != nil {
-			return rep, fmt.Errorf("open booking file %q: %w", p, err)
+		if err := replayOneBookingFile(p, processLine); err != nil {
+			return rep, err
 		}
 		rep.Files++
-		baseName := filepath.Base(p)
-		br := bufio.NewReader(f)
-		bom, _ := br.Peek(3)
-		isUTF16 := len(bom) >= 2 && ((bom[0] == 0xFF && bom[1] == 0xFE) || (bom[0] == 0xFE && bom[1] == 0xFF))
-		if isUTF16 {
-			raw, rerr := io.ReadAll(io.LimitReader(br, maxStagingDiffBytes))
-			_ = f.Close()
-			if rerr != nil {
-				return rep, fmt.Errorf("read booking file %q: %w", p, rerr)
-			}
-			for idx, line := range strings.Split(strings.ReplaceAll(decodeTextAuto(raw), "\r\n", "\n"), "\n") {
-				processLine(baseName, idx+1, line)
-			}
-			continue
-		}
-		if len(bom) == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
-			_, _ = br.Discard(3)
-		}
-		sc := bufio.NewScanner(br)
-		sc.Buffer(make([]byte, 4096), bookingScannerMaxBytes)
-		lineNo := 0
-		for sc.Scan() {
-			lineNo++
-			processLine(baseName, lineNo, charset.Decode(sc.Bytes(), charset.ISO88591))
-		}
-		serr := sc.Err()
-		_ = f.Close()
-		if serr != nil {
-			return rep, fmt.Errorf("scan booking file %q: %w", p, serr)
-		}
 	}
 	return rep, nil
 }
 
 func isControlDataElevenRecord(rec string) bool {
-	if len(rec) < 4 {
+	if len(rec) < minControlLen {
 		return false
 	}
-	body := strings.TrimSpace(rec[2:])
+	body := strings.TrimSpace(rec[TermProto.AddrLen:])
 	for _, pfx := range []string{"-00", "Y9", ">9", ">8E", "U1", "U7", "T0", "T1", "T2", "T8", ">3"} {
 		if strings.HasPrefix(body, pfx) && !strings.HasPrefix(body, ">3p") {
 			return true
@@ -544,19 +571,7 @@ func isControlDataElevenRecord(rec string) bool {
 	return false
 }
 
-func comparePCAPSync(
-	ctx context.Context,
-	pcapPath string,
-	port uint16,
-	employees []TimeAccess.Employee,
-	rules []TimeAccess.AccessRule,
-	terminals []TimeAccess.Terminal,
-) (pcapParityReport, error) {
-	vrep, frames, err := pcapverify.VerifyAndDecodeFile(pcapPath, port)
-	if err != nil {
-		return pcapParityReport{}, fmt.Errorf("verify pcap %q: %w", pcapPath, err)
-	}
-
+func buildExpectedWireSets(employees []TimeAccess.Employee, rules []TimeAccess.AccessRule, terminals []TimeAccess.Terminal) (map[string]struct{}, map[string]struct{}) {
 	masterSet := make(map[string]struct{})
 	if byAddr, err := TimeAccess.BuildMasterRecordBatches(employees, terminals); err == nil {
 		for _, recs := range byAddr {
@@ -571,6 +586,22 @@ func comparePCAPSync(
 			ruleSet[rec] = struct{}{}
 		}
 	}
+	return masterSet, ruleSet
+}
+
+func comparePCAPSync(
+	ctx context.Context,
+	pcapPath string,
+	port uint16,
+	employees []TimeAccess.Employee,
+	rules []TimeAccess.AccessRule,
+	terminals []TimeAccess.Terminal,
+) (pcapParityReport, error) {
+	vrep, frames, err := pcapverify.VerifyAndDecodeFile(pcapPath, port)
+	if err != nil {
+		return pcapParityReport{}, fmt.Errorf("verify pcap %q: %w", pcapPath, err)
+	}
+	masterSet, ruleSet := buildExpectedWireSets(employees, rules, terminals)
 
 	rep := pcapParityReport{Verify: vrep}
 	for _, f := range frames {
@@ -585,19 +616,21 @@ func comparePCAPSync(
 			continue
 		}
 		rep.DataElevenTotal++
-		if _, ok := masterSet[rec]; ok {
+		switch {
+		case hasKey(masterSet, rec):
 			rep.MatchedMaster++
-			continue
-		}
-		if _, ok := ruleSet[rec]; ok {
+		case hasKey(ruleSet, rec):
 			rep.MatchedRule++
-			continue
-		}
-		if isControlDataElevenRecord(rec) {
+		case isControlDataElevenRecord(rec):
 			rep.ControlCommands++
-			continue
+		default:
+			rep.UnmatchedRecords = append(rep.UnmatchedRecords, fmt.Sprintf("frame=%d seq=%d %s", f.FrameIndex, f.Seq, rec))
 		}
-		rep.UnmatchedRecords = append(rep.UnmatchedRecords, fmt.Sprintf("frame=%d seq=%d %s", f.FrameIndex, f.Seq, rec))
 	}
 	return rep, nil
+}
+
+func hasKey(m map[string]struct{}, k string) bool {
+	_, ok := m[k]
+	return ok
 }

@@ -66,6 +66,49 @@ func findAccessRuleConfigIndex(rules []config.AccessRuleConfig, query string) (i
 	return -1, fmt.Errorf("config-managed access rule %q not found (SQL rules are read-only from TimeAccess)", q)
 }
 
+func ruleDoorID(dr control.AccessGroupDoorRule) string {
+	if dr.Wildcard {
+		return "*"
+	}
+	return dr.DoorID
+}
+
+func ruleMatchesDoorFilter(dr control.AccessGroupDoorRule, wantDoor string) bool {
+	if wantDoor == "" {
+		return true
+	}
+	return strings.EqualFold(ruleDoorID(dr), wantDoor) ||
+		strings.EqualFold(dr.Address, wantDoor) ||
+		strconv.Itoa(dr.TerminalIdx) == wantDoor ||
+		strings.Contains(strings.ToLower(dr.DoorName), wantDoor)
+}
+
+func buildGroupRuleRows(groups []control.AccessGroupInfo, wantGroup, wantDoor, wantSource string, activeOnly bool) []tblx.Row {
+	var rows []tblx.Row
+	for _, g := range groups {
+		if (wantGroup != "" && !control.MatchAccessGroup(g, wantGroup)) || (activeOnly && !g.Active) {
+			continue
+		}
+		for _, dr := range g.Doors {
+			if (activeOnly && (dr.Disabled || dr.Days == control.DayMaskNoneLabel)) ||
+				(wantSource != "" && !strings.EqualFold(dr.Source, wantSource)) ||
+				!ruleMatchesDoorFilter(dr, wantDoor) {
+				continue
+			}
+			row := tblx.Row{
+				dr.RuleID, g.ID, g.Name, ruleDoorID(dr), dr.Address, dr.DoorName,
+				formatRuleController(dr), fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM),
+				dr.Days, dr.ValidFrom, dr.Source,
+			}
+			if !g.Active || dr.Disabled || dr.Days == control.DayMaskNoneLabel {
+				muteRow(row)
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
 func newGroupRuleListCmd(opts *rootOpts) *cobra.Command {
 	var (
 		doorFilter   string
@@ -89,62 +132,7 @@ func newGroupRuleListCmd(opts *rootOpts) *cobra.Command {
 			if len(args) == 1 {
 				wantGroup = strings.TrimSpace(args[0])
 			}
-			wantDoor := strings.ToLower(strings.TrimSpace(doorFilter))
-			wantSource := strings.ToLower(strings.TrimSpace(sourceFilter))
-
-			var rows []tblx.Row
-			for _, g := range groups {
-				if wantGroup != "" && !control.MatchAccessGroup(g, wantGroup) {
-					continue
-				}
-				if activeOnly && !g.Active {
-					continue
-				}
-				for _, dr := range g.Doors {
-					if activeOnly && (dr.Disabled || dr.Days == control.DayMaskNoneLabel) {
-						continue
-					}
-					if wantSource != "" && !strings.EqualFold(dr.Source, wantSource) {
-						continue
-					}
-					doorID := dr.DoorID
-					if dr.Wildcard {
-						doorID = "*"
-					}
-					if wantDoor != "" &&
-						!strings.EqualFold(doorID, wantDoor) &&
-						!strings.EqualFold(dr.Address, wantDoor) &&
-						strconv.Itoa(dr.TerminalIdx) != wantDoor &&
-						!strings.Contains(strings.ToLower(dr.DoorName), wantDoor) {
-						continue
-					}
-					ctrl := dr.ControllerID
-					if dr.ControllerName != "" {
-						if ctrl != "" {
-							ctrl = fmt.Sprintf("%s (%s)", ctrl, dr.ControllerName)
-						} else {
-							ctrl = dr.ControllerName
-						}
-					}
-					row := tblx.Row{
-						dr.RuleID,
-						g.ID,
-						g.Name,
-						doorID,
-						dr.Address,
-						dr.DoorName,
-						ctrl,
-						fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM),
-						dr.Days,
-						dr.ValidFrom,
-						dr.Source,
-					}
-					if !g.Active || dr.Disabled || dr.Days == control.DayMaskNoneLabel {
-						muteRow(row)
-					}
-					rows = append(rows, row)
-				}
-			}
+			rows := buildGroupRuleRows(groups, wantGroup, strings.ToLower(strings.TrimSpace(doorFilter)), strings.ToLower(strings.TrimSpace(sourceFilter)), activeOnly)
 			title := fmt.Sprintf("Access Rules (%d)", len(rows))
 			if wantGroup != "" {
 				title = fmt.Sprintf("Access Rules for Group %q (%d)", wantGroup, len(rows))
@@ -176,12 +164,43 @@ func newGroupRuleListCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
+func findGroupRuleByArgs(groups []control.AccessGroupInfo, args []string) (control.AccessGroupInfo, control.AccessGroupDoorRule, error) {
+	if len(args) == 1 {
+		want := strings.TrimSpace(args[0])
+		for _, g := range groups {
+			for _, dr := range g.Doors {
+				if strings.EqualFold(dr.RuleID, want) {
+					return g, dr, nil
+				}
+			}
+		}
+		return control.AccessGroupInfo{}, control.AccessGroupDoorRule{}, fmt.Errorf("access rule %q not found", want)
+	}
+	wantGroup := strings.TrimSpace(args[0])
+	wantTarget := strings.TrimSpace(args[1])
+	for _, g := range groups {
+		if !control.MatchAccessGroup(g, wantGroup) {
+			continue
+		}
+		for _, dr := range g.Doors {
+			if strings.EqualFold(dr.RuleID, wantTarget) ||
+				strings.EqualFold(ruleDoorID(dr), wantTarget) ||
+				strings.EqualFold(dr.Address, wantTarget) ||
+				strconv.Itoa(dr.TerminalIdx) == wantTarget {
+				return g, dr, nil
+			}
+		}
+	}
+	return control.AccessGroupInfo{}, control.AccessGroupDoorRule{}, fmt.Errorf("access rule matching group %q and target %q not found", wantGroup, wantTarget)
+}
+
 func newGroupRuleShowCmd(opts *rootOpts) *cobra.Command {
+	const maxRuleShowArgs = 2
 	var tf tableFlags
 	cmd := &cobra.Command{
 		Use:   "show <rule-id> | show <group-id> <door-id|rule-id>",
 		Short: "Show full details for a single door access rule",
-		Args:  cobra.RangeArgs(1, 2),
+		Args:  cobra.RangeArgs(1, maxRuleShowArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			groups, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.AccessGroupInfo, error) {
 				return r.ListGroups(cmd.Context())
@@ -189,71 +208,9 @@ func newGroupRuleShowCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var (
-				matchedGroup *control.AccessGroupInfo
-				matchedRule  *control.AccessGroupDoorRule
-			)
-			if len(args) == 1 {
-				want := strings.TrimSpace(args[0])
-				for gi := range groups {
-					for ri := range groups[gi].Doors {
-						if strings.EqualFold(groups[gi].Doors[ri].RuleID, want) {
-							matchedGroup = &groups[gi]
-							matchedRule = &groups[gi].Doors[ri]
-							break
-						}
-					}
-					if matchedRule != nil {
-						break
-					}
-				}
-				if matchedRule == nil {
-					return fmt.Errorf("access rule %q not found", want)
-				}
-			} else {
-				wantGroup := strings.TrimSpace(args[0])
-				wantTarget := strings.TrimSpace(args[1])
-				for gi := range groups {
-					if !control.MatchAccessGroup(groups[gi], wantGroup) {
-						continue
-					}
-					for ri := range groups[gi].Doors {
-						dr := &groups[gi].Doors[ri]
-						doorID := dr.DoorID
-						if dr.Wildcard {
-							doorID = "*"
-						}
-						if strings.EqualFold(dr.RuleID, wantTarget) ||
-							strings.EqualFold(doorID, wantTarget) ||
-							strings.EqualFold(dr.Address, wantTarget) ||
-							strconv.Itoa(dr.TerminalIdx) == wantTarget {
-							matchedGroup = &groups[gi]
-							matchedRule = dr
-							break
-						}
-					}
-					if matchedRule != nil {
-						break
-					}
-				}
-				if matchedRule == nil {
-					return fmt.Errorf("access rule matching group %q and target %q not found", wantGroup, wantTarget)
-				}
-			}
-
-			g := *matchedGroup
-			dr := *matchedRule
-			doorID := dr.DoorID
-			if dr.Wildcard {
-				doorID = "*"
-			}
-			ctrl := dr.ControllerID
-			if dr.ControllerName != "" {
-				if ctrl != "" {
-					ctrl = fmt.Sprintf("%s (%s)", ctrl, dr.ControllerName)
-				} else {
-					ctrl = dr.ControllerName
-				}
+			g, dr, err := findGroupRuleByArgs(groups, args)
+			if err != nil {
+				return err
 			}
 			model := tblx.Table{
 				Title:   "Access Rule " + dr.RuleID,
@@ -265,18 +222,18 @@ func newGroupRuleShowCmd(opts *rootOpts) *cobra.Command {
 					{"Group Code (ZGBEZGR)", g.Code},
 					{"Group Name", g.Name},
 					{"Group State", g.State},
-					{"Door ID", doorID},
-					{"TermProto Address", dr.Address},
+					{"Door ID", ruleDoorID(dr)},
+					{labelTermProtoAddress, dr.Address},
 					{"TimeAccess TEINDEX", dr.TerminalIdx},
 					{"Door Name", dr.DoorName},
-					{"Controller", ctrl},
+					{"Controller", formatRuleController(dr)},
 					{"Wildcard (All Doors)", dr.Wildcard},
 					{"Time Window", fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM)},
 					{"Days", dr.Days},
 					{"Day Mask (Mon..Sun)", dr.DayMask},
 					{"Sub-Reader Mask (ZUL01..16)", dr.SubReader},
 					{"Valid From", dr.ValidFrom},
-					{"Disabled", dr.Disabled},
+					{labelDisabled, dr.Disabled},
 				},
 			}
 			return renderAndExport(cmd, model, tf)
@@ -312,7 +269,7 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 			}
 			dayMask, err := config.ParseDayMask(days)
 			if err != nil {
-				return err
+				return fmt.Errorf("parse --days %q: %w", days, err)
 			}
 			vf := strings.TrimSpace(validFrom)
 			if vf == "" {
@@ -332,18 +289,9 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 				rc.ID = rc.EffectiveID()
 			}
 			cfg.AccessRules = append(cfg.AccessRules, rc)
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
 			added := cfg.AccessRules[len(cfg.AccessRules)-1]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Added access rule %s (group %d -> door %s, %s-%s %s) to %s", added.EffectiveID(), added.GroupID, added.Door, added.FromHHMM, added.ToHHMM, control.FormatDayMask(added.DayMask), cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Added access rule %s (group %d -> door %s, %s-%s %s) to %s", added.EffectiveID(), added.GroupID, added.Door, added.FromHHMM, added.ToHHMM, control.FormatDayMask(added.DayMask), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&ruleID, "id", "", "Optional unique rule ID (auto-generated if omitted)")
@@ -358,26 +306,78 @@ func newGroupRuleAddCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
+type ruleModifyFlags struct {
+	groupRef  string
+	door      string
+	fromHHMM  string
+	toHHMM    string
+	days      string
+	validFrom string
+	disabled  bool
+	enable    bool
+	disable   bool
+	noReload  bool
+}
+
+func applyRuleModifyFlags(cmd *cobra.Command, opts *rootOpts, rc *config.AccessRuleConfig, f ruleModifyFlags) (bool, error) {
+	fl := cmd.Flags()
+	changed := false
+	if fl.Changed("group") {
+		gid, err := resolveGroupIDForRule(cmd.Context(), opts, cmd.ErrOrStderr(), f.groupRef)
+		if err != nil {
+			return false, err
+		}
+		rc.GroupID = gid
+		changed = true
+	}
+	if fl.Changed("door") {
+		rc.Door = strings.TrimSpace(f.door)
+		changed = true
+	}
+	if fl.Changed("from") {
+		rc.FromHHMM = strings.TrimSpace(f.fromHHMM)
+		changed = true
+	}
+	if fl.Changed("to") {
+		rc.ToHHMM = strings.TrimSpace(f.toHHMM)
+		changed = true
+	}
+	if fl.Changed("days") {
+		mask, err := config.ParseDayMask(f.days)
+		if err != nil {
+			return false, fmt.Errorf("parse --days %q: %w", f.days, err)
+		}
+		rc.DayMask = mask
+		changed = true
+	}
+	if fl.Changed("valid-from") {
+		rc.ValidFrom = strings.TrimSpace(f.validFrom)
+		changed = true
+	}
+	if fl.Changed("disabled") {
+		rc.Disabled = f.disabled
+		changed = true
+	}
+	if f.enable {
+		rc.Disabled = false
+		changed = true
+	}
+	if f.disable {
+		rc.Disabled = true
+		changed = true
+	}
+	return changed, nil
+}
+
 func newGroupRuleModifyCmd(opts *rootOpts) *cobra.Command {
-	var (
-		groupRef  string
-		door      string
-		fromHHMM  string
-		toHHMM    string
-		days      string
-		validFrom string
-		disabled  bool
-		enable    bool
-		disable   bool
-		noReload  bool
-	)
+	var f ruleModifyFlags
 	cmd := &cobra.Command{
 		Use:     "modify <rule-id>",
-		Aliases: []string{"mod", "edit", "set"},
+		Aliases: []string{cmdMod, cmdEdit, cmdSet},
 		Short:   "Modify a config-managed door access rule and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if enable && disable {
+			if f.enable && f.disable {
 				return errors.New("cannot specify both --enable and --disable")
 			}
 			cfg, cfgPath, err := loadEditableConfig(opts)
@@ -389,81 +389,29 @@ func newGroupRuleModifyCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			rc := cfg.AccessRules[idx]
-			fl := cmd.Flags()
-			changed := false
-			if fl.Changed("group") {
-				gid, gErr := resolveGroupIDForRule(cmd.Context(), opts, cmd.ErrOrStderr(), groupRef)
-				if gErr != nil {
-					return gErr
-				}
-				rc.GroupID = gid
-				changed = true
-			}
-			if fl.Changed("door") {
-				rc.Door = strings.TrimSpace(door)
-				changed = true
-			}
-			if fl.Changed("from") {
-				rc.FromHHMM = strings.TrimSpace(fromHHMM)
-				changed = true
-			}
-			if fl.Changed("to") {
-				rc.ToHHMM = strings.TrimSpace(toHHMM)
-				changed = true
-			}
-			if fl.Changed("days") {
-				mask, mErr := config.ParseDayMask(days)
-				if mErr != nil {
-					return mErr
-				}
-				rc.DayMask = mask
-				changed = true
-			}
-			if fl.Changed("valid-from") {
-				rc.ValidFrom = strings.TrimSpace(validFrom)
-				changed = true
-			}
-			if fl.Changed("disabled") {
-				rc.Disabled = disabled
-				changed = true
-			}
-			if enable {
-				rc.Disabled = false
-				changed = true
-			}
-			if disable {
-				rc.Disabled = true
-				changed = true
+			changed, err := applyRuleModifyFlags(cmd, opts, &rc, f)
+			if err != nil {
+				return err
 			}
 			if !changed {
 				return errors.New("no modification flags specified")
 			}
-
 			cfg.AccessRules[idx] = rc
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
 			updated := cfg.AccessRules[idx]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Modified access rule %s (group %d -> door %s, %s-%s %s) in %s", updated.EffectiveID(), updated.GroupID, updated.Door, updated.FromHHMM, updated.ToHHMM, control.FormatDayMask(updated.DayMask), cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, f.noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Modified access rule %s (group %d -> door %s, %s-%s %s) in %s", updated.EffectiveID(), updated.GroupID, updated.Door, updated.FromHHMM, updated.ToHHMM, control.FormatDayMask(updated.DayMask), cfgPath))
 		},
 	}
-	cmd.Flags().StringVar(&groupRef, "group", "", "New target group ID, code, or name")
-	cmd.Flags().StringVar(&door, "door", "", "New target Door ID, address, TEINDEX, or '*'")
-	cmd.Flags().StringVar(&fromHHMM, "from", "", "New start time (HH:MM)")
-	cmd.Flags().StringVar(&toHHMM, "to", "", "New end time (HH:MM)")
-	cmd.Flags().StringVar(&days, "days", "", "New allowed days (Mon-Sun, Mon-Fri, Mon,Wed,Fri, None, or 7-bit mask)")
-	cmd.Flags().StringVar(&validFrom, "valid-from", "", "New valid-from date (YYYY-MM-DD)")
-	cmd.Flags().BoolVar(&disabled, "disabled", false, "Set disabled state explicitly (true/false)")
-	cmd.Flags().BoolVar(&enable, "enable", false, "Enable the rule (sets disabled=false)")
-	cmd.Flags().BoolVar(&disable, "disable", false, "Disable the rule (sets disabled=true)")
-	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")
+	cmd.Flags().StringVar(&f.groupRef, "group", "", "New target group ID, code, or name")
+	cmd.Flags().StringVar(&f.door, "door", "", "New target Door ID, address, TEINDEX, or '*'")
+	cmd.Flags().StringVar(&f.fromHHMM, "from", "", "New start time (HH:MM)")
+	cmd.Flags().StringVar(&f.toHHMM, "to", "", "New end time (HH:MM)")
+	cmd.Flags().StringVar(&f.days, "days", "", "New allowed days (Mon-Sun, Mon-Fri, Mon,Wed,Fri, None, or 7-bit mask)")
+	cmd.Flags().StringVar(&f.validFrom, "valid-from", "", "New valid-from date (YYYY-MM-DD)")
+	cmd.Flags().BoolVar(&f.disabled, "disabled", false, "Set disabled state explicitly (true/false)")
+	cmd.Flags().BoolVar(&f.enable, "enable", false, "Enable the rule (sets disabled=false)")
+	cmd.Flags().BoolVar(&f.disable, "disable", false, "Disable the rule (sets disabled=true)")
+	cmd.Flags().BoolVar(&f.noReload, "no-reload", false, "Update config file without triggering live sekid reload")
 	return cmd
 }
 
@@ -471,7 +419,7 @@ func newGroupRuleDeleteCmd(opts *rootOpts) *cobra.Command {
 	var noReload bool
 	cmd := &cobra.Command{
 		Use:     "delete <rule-id>",
-		Aliases: []string{"rm", "remove"},
+		Aliases: []string{"rm", cmdRemove},
 		Short:   "Remove a config-managed door access rule and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -485,17 +433,8 @@ func newGroupRuleDeleteCmd(opts *rootOpts) *cobra.Command {
 			}
 			removed := cfg.AccessRules[idx]
 			cfg.AccessRules = append(cfg.AccessRules[:idx], cfg.AccessRules[idx+1:]...)
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Deleted access rule %s from %s", removed.EffectiveID(), cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Deleted access rule %s from %s", removed.EffectiveID(), cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")

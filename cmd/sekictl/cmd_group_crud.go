@@ -35,7 +35,7 @@ func findAccessGroupConfigIndex(groups []config.AccessGroupConfig, query string)
 	return matches[0], nil
 }
 
-func resolveOrCreateGroupOverride(cmd *cobra.Command, opts *rootOpts, cfg *config.Config, query string) (idx int, gc config.AccessGroupConfig, isNew bool, err error) {
+func resolveOrCreateGroupOverride(cmd *cobra.Command, opts *rootOpts, cfg *config.Config, query string) (int, config.AccessGroupConfig, bool, error) {
 	if i, findErr := findAccessGroupConfigIndex(cfg.AccessGroups, query); findErr == nil {
 		return i, cfg.AccessGroups[i], false, nil
 	}
@@ -57,6 +57,21 @@ func resolveOrCreateGroupOverride(cmd *cobra.Command, opts *rootOpts, cfg *confi
 	return -1, config.AccessGroupConfig{}, false, fmt.Errorf("access group %q not found", query)
 }
 
+func nextFreeGroupID(cmd *cobra.Command, opts *rootOpts, cfgGroups []config.AccessGroupConfig) int {
+	maxID := 0
+	for _, g := range cfgGroups {
+		maxID = max(maxID, g.ID)
+	}
+	if groups, _, qErr := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.AccessGroupInfo, error) {
+		return r.ListGroups(cmd.Context())
+	}); qErr == nil {
+		for _, g := range groups {
+			maxID = max(maxID, g.ID)
+		}
+	}
+	return maxID + 1
+}
+
 func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 	var (
 		id       int
@@ -66,7 +81,7 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 		noReload bool
 	)
 	cmd := &cobra.Command{
-		Use:   "add",
+		Use:   cmdAdd,
 		Short: "Add a config-managed access group and hot-reload sekid",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -76,22 +91,7 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 			}
 			groupID := id
 			if groupID <= 0 {
-				maxID := 0
-				for _, g := range cfg.AccessGroups {
-					if g.ID > maxID {
-						maxID = g.ID
-					}
-				}
-				if groups, _, qErr := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.AccessGroupInfo, error) {
-					return r.ListGroups(cmd.Context())
-				}); qErr == nil {
-					for _, g := range groups {
-						if g.ID > maxID {
-							maxID = g.ID
-						}
-					}
-				}
-				groupID = maxID + 1
+				groupID = nextFreeGroupID(cmd, opts, cfg.AccessGroups)
 			}
 			gc := config.AccessGroupConfig{
 				ID:   groupID,
@@ -106,18 +106,9 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 				gc.Disabled = &v
 			}
 			cfg.AccessGroups = append(cfg.AccessGroups, gc)
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
 			added := cfg.AccessGroups[len(cfg.AccessGroups)-1]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Added access group %d (%s, code %s) to %s", added.ID, added.Name, added.Code, cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Added access group %d (%s, code %s) to %s", added.ID, added.Name, added.Code, cfgPath))
 		},
 	}
 	cmd.Flags().IntVar(&id, "id", 0, "Numeric group ID (ZGLNR; auto-assigned next free ID if omitted)")
@@ -127,6 +118,35 @@ func newGroupsAddCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")
 	_ = cmd.MarkFlagRequired("name")
 	return cmd
+}
+
+func applyGroupModifyFlags(cmd *cobra.Command, gc *config.AccessGroupConfig, code, name string, disabled, enable, disable bool) bool {
+	fl := cmd.Flags()
+	changed := false
+	if fl.Changed("code") {
+		gc.Code = strings.TrimSpace(code)
+		changed = true
+	}
+	if fl.Changed("name") {
+		gc.Name = strings.TrimSpace(name)
+		changed = true
+	}
+	if fl.Changed("disabled") {
+		v := disabled
+		gc.Disabled = &v
+		changed = true
+	}
+	if enable {
+		v := false
+		gc.Disabled = &v
+		changed = true
+	}
+	if disable {
+		v := true
+		gc.Disabled = &v
+		changed = true
+	}
+	return changed
 }
 
 func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
@@ -140,7 +160,7 @@ func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "modify <id|code|name>",
-		Aliases: []string{"mod", "edit", "set"},
+		Aliases: []string{cmdMod, cmdEdit, cmdSet},
 		Short:   "Modify an access group (or create a config override for a SQL group) and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -155,32 +175,7 @@ func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fl := cmd.Flags()
-			changed := false
-			if fl.Changed("code") {
-				gc.Code = strings.TrimSpace(code)
-				changed = true
-			}
-			if fl.Changed("name") {
-				gc.Name = strings.TrimSpace(name)
-				changed = true
-			}
-			if fl.Changed("disabled") {
-				v := disabled
-				gc.Disabled = &v
-				changed = true
-			}
-			if enable {
-				v := false
-				gc.Disabled = &v
-				changed = true
-			}
-			if disable {
-				v := true
-				gc.Disabled = &v
-				changed = true
-			}
-			if !changed {
+			if !applyGroupModifyFlags(cmd, &gc, code, name, disabled, enable, disable) {
 				return errors.New("no modification flags specified")
 			}
 			if isNew {
@@ -189,18 +184,9 @@ func newGroupsModifyCmd(opts *rootOpts) *cobra.Command {
 			} else {
 				cfg.AccessGroups[idx] = gc
 			}
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
 			updated := cfg.AccessGroups[idx]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Modified access group %d (%s) in %s", updated.ID, updated.Name, cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Modified access group %d (%s) in %s", updated.ID, updated.Name, cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&code, "code", "", "New TermProto access group code (ZGBEZGR)")
@@ -220,7 +206,7 @@ func newGroupsSetDisabledCmd(opts *rootOpts, disableVal bool) *cobra.Command {
 	if disableVal {
 		use = "disable <id|code|name>"
 		short = "Disable an access group in the config file and hot-reload sekid"
-		verb = "Disabled"
+		verb = labelDisabled
 	}
 	cmd := &cobra.Command{
 		Use:   use,
@@ -243,18 +229,9 @@ func newGroupsSetDisabledCmd(opts *rootOpts, disableVal bool) *cobra.Command {
 			} else {
 				cfg.AccessGroups[idx] = gc
 			}
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
 			updated := cfg.AccessGroups[idx]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("%s access group %d (%s) in %s", verb, updated.ID, updated.Name, cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("%s access group %d (%s) in %s", verb, updated.ID, updated.Name, cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")
@@ -268,7 +245,7 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "delete <id|code|name>",
-		Aliases: []string{"rm", "remove"},
+		Aliases: []string{"rm", cmdRemove},
 		Short:   "Remove a config-managed access group (or SQL override) and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -294,21 +271,12 @@ func newGroupsDeleteCmd(opts *rootOpts) *cobra.Command {
 				}
 				cfg.AccessRules = kept
 			}
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadGroups)
-			if err != nil {
-				return err
-			}
 			extra := ""
 			if removedRules > 0 {
 				extra = fmt.Sprintf(" (also removed %d config rule(s))", removedRules)
 			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Deleted access group %d (%s)%s from %s", removed.ID, removed.Name, extra, cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadGroups,
+				fmt.Sprintf("Deleted access group %d (%s)%s from %s", removed.ID, removed.Name, extra, cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&withRules, "with-rules", false, "Also delete any config-managed access_rules belonging to this group")

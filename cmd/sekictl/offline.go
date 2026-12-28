@@ -28,8 +28,8 @@ const (
 	offlineTerminalStatus = "daemon-stopped"
 )
 
-var (
-	defaultSekiConfigCandidates = []string{
+func defaultSekiConfigCandidates() []string {
+	return []string{
 		"seki.yaml",
 		"seki.yml",
 		"seki.json",
@@ -40,7 +40,10 @@ var (
 		"/etc/seki/seki.yml",
 		"/etc/seki/seki.json",
 	}
-	defaultTimeAccessConfigCandidates = []string{
+}
+
+func defaultTimeAccessConfigCandidates() []string {
+	return []string{
 		"bridge.yaml",
 		"TimeAccess.yml",
 		"TimeAccess.json",
@@ -51,7 +54,7 @@ var (
 		"/etc/seki/TimeAccess.yml",
 		"/etc/seki/TimeAccess.json",
 	}
-)
+}
 
 func firstExistingFile(paths ...string) string {
 	for _, p := range paths {
@@ -74,7 +77,7 @@ func resolveConfigPath(explicit string) string {
 	if p := strings.TrimSpace(os.Getenv(envConfigPath)); p != "" {
 		return p
 	}
-	return firstExistingFile(defaultSekiConfigCandidates...)
+	return firstExistingFile(defaultSekiConfigCandidates()...)
 }
 
 // resolveTimeAccessConfigPath returns explicit --bridge-config, SEKI_BRIDGE_CONFIG,
@@ -97,12 +100,14 @@ func resolveTimeAccessConfigPath(explicit, sekiCfgPath string) string {
 			return p
 		}
 	}
-	return firstExistingFile(defaultTimeAccessConfigCandidates...)
+	return firstExistingFile(defaultTimeAccessConfigCandidates()...)
 }
 
 // stateReader abstracts read-only state inspection so sekictl can query either
 // a live sekid daemon over IPC (*control.Client) or persistent local files/DB
 // directly when sekid is stopped (*offlineReader).
+//
+//nolint:interfacebloat // unified live-IPC / offline-disk facade mirroring control.Client read endpoints
 type stateReader interface {
 	ListTerminals(ctx context.Context) ([]control.TerminalInfo, error)
 	GetTerminal(ctx context.Context, id string) (control.TerminalInfo, error)
@@ -169,13 +174,13 @@ func (r *offlineReader) openSQLStore(ctx context.Context) (*TimeAccess.MSSQLStor
 	}
 	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
 	if err != nil {
-		r.sqlStoreErr = err
-		return nil, err
+		r.sqlStoreErr = fmt.Errorf("load TimeAccess config %q: %w", r.TimeAccessCfgPath, err)
+		return nil, r.sqlStoreErr
 	}
 	st, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
 	if err != nil {
-		r.sqlStoreErr = err
-		return nil, err
+		r.sqlStoreErr = fmt.Errorf("open TimeAccess SQL store: %w", err)
+		return nil, r.sqlStoreErr
 	}
 	r.sqlStore = st
 	return st, nil
@@ -195,9 +200,12 @@ func (r *offlineReader) loadSQLTerminals(ctx context.Context) ([]TimeAccess.Term
 	}
 	terms, err := st.LoadActiveTerminals(ctx)
 	r.termsLoaded = true
+	if err != nil {
+		r.sqlTermsErr = fmt.Errorf("load active SQL terminals: %w", err)
+		return nil, r.sqlTermsErr
+	}
 	r.sqlTerms = terms
-	r.sqlTermsErr = err
-	return terms, err
+	return terms, nil
 }
 
 func (o *rootOpts) offline(errOut io.Writer) *offlineReader {
@@ -224,14 +232,16 @@ func (o *rootOpts) offline(errOut io.Writer) *offlineReader {
 // If live IPC is unreachable, it gracefully falls back to offline local-disk/DB
 // inspection using explicit flags, environment variables, or auto-discovered
 // local config files.
-func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, error)) (res T, isOffline bool, err error) {
+//
+//nolint:ireturn // generic IPC-with-offline-fallback wrapper returns caller's concrete T
+func queryState[T any](o *rootOpts, errOut io.Writer, fn func(stateReader) (T, error)) (T, bool, error) {
 	if o.offlineMode || o.offlineFallbackNoted {
-		res, err = fn(o.offline(errOut))
+		res, err := fn(o.offline(errOut))
 		return res, true, err
 	}
 	cl := o.client()
 	defer cl.Close()
-	res, err = fn(cl)
+	res, err := fn(cl)
 	if err == nil {
 		return res, false, nil
 	}
@@ -291,7 +301,7 @@ func (r *offlineReader) ListOrders(_ context.Context) (control.OrdersResponse, e
 	}
 	store, err := orders.NewStore(cfg.OrdersPath())
 	if err != nil {
-		return control.OrdersResponse{}, err
+		return control.OrdersResponse{}, fmt.Errorf("open order store: %w", err)
 	}
 	return control.OrdersResponse{
 		Orders: store.List(cfg.ClientName, cfg.StreamName),
@@ -306,7 +316,7 @@ func (r *offlineReader) RecordingStatus(_ context.Context) (recorder.Status, err
 	dir := cfg.RecordingDir()
 	files, err := recorder.ListFilesInDir(dir)
 	if err != nil {
-		return recorder.Status{}, err
+		return recorder.Status{}, fmt.Errorf("list recording files: %w", err)
 	}
 	var totalBytes int64
 	for _, f := range files {
@@ -335,7 +345,11 @@ func (r *offlineReader) RecordingFiles(_ context.Context) ([]recorder.FileInfo, 
 	if err != nil {
 		return nil, err
 	}
-	return recorder.ListFilesInDir(cfg.RecordingDir())
+	files, err := recorder.ListFilesInDir(cfg.RecordingDir())
+	if err != nil {
+		return nil, fmt.Errorf("list recording files: %w", err)
+	}
+	return files, nil
 }
 
 func (r *offlineReader) RecordingEntries(_ context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error) {
@@ -343,7 +357,11 @@ func (r *offlineReader) RecordingEntries(_ context.Context, fileName string, lim
 	if err != nil {
 		return nil, err
 	}
-	return recorder.ReadEntriesFromDir(cfg.RecordingDir(), fileName, limit, dirFilter)
+	entries, err := recorder.ReadEntriesFromDir(cfg.RecordingDir(), fileName, limit, dirFilter)
+	if err != nil {
+		return nil, fmt.Errorf("read recording entries: %w", err)
+	}
+	return entries, nil
 }
 
 func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
@@ -354,7 +372,7 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 	dir := cfg.AuditDir()
 	files, err := audit.ListFilesInDir(dir, "")
 	if err != nil {
-		return audit.Status{}, err
+		return audit.Status{}, fmt.Errorf("list audit files: %w", err)
 	}
 	var totalBytes int64
 	var cfgFiles, termFiles int
@@ -387,7 +405,11 @@ func (r *offlineReader) AuditFiles(_ context.Context, stream string) ([]audit.Fi
 	if err != nil {
 		return nil, err
 	}
-	return audit.ListFilesInDir(cfg.AuditDir(), stream)
+	files, err := audit.ListFilesInDir(cfg.AuditDir(), stream)
+	if err != nil {
+		return nil, fmt.Errorf("list audit files: %w", err)
+	}
+	return files, nil
 }
 
 func (r *offlineReader) AuditConfigEntries(_ context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error) {
@@ -395,7 +417,11 @@ func (r *offlineReader) AuditConfigEntries(_ context.Context, fileName string, l
 	if err != nil {
 		return nil, err
 	}
-	return audit.ReadConfigEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, changeType)
+	entries, err := audit.ReadConfigEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, changeType)
+	if err != nil {
+		return nil, fmt.Errorf("read config audit entries: %w", err)
+	}
+	return entries, nil
 }
 
 func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error) {
@@ -403,7 +429,11 @@ func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string,
 	if err != nil {
 		return nil, err
 	}
-	return audit.ReadTerminalEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, eventType)
+	entries, err := audit.ReadTerminalEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, eventType)
+	if err != nil {
+		return nil, fmt.Errorf("read terminal audit entries: %w", err)
+	}
+	return entries, nil
 }
 
 func (r *offlineReader) resolveTimeAccessBufferPath(accCfg TimeAccess.Config) string {
@@ -427,7 +457,7 @@ func (r *offlineReader) DBConfig(_ context.Context) (control.DBConfigResponse, e
 	}
 	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
 	if err != nil {
-		return control.DBConfigResponse{}, err
+		return control.DBConfigResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}
 	dsn := TimeAccess.SanitizeDSN(accCfg.SQLDSN)
 	return control.DBConfigResponse{
@@ -457,11 +487,11 @@ func (r *offlineReader) DBHealth(ctx context.Context) (control.DBHealthResponse,
 	}
 	accCfg, err := TimeAccess.LoadConfig(r.TimeAccessCfgPath)
 	if err != nil {
-		return control.DBHealthResponse{}, err
+		return control.DBHealthResponse{}, fmt.Errorf("load TimeAccess config: %w", err)
 	}
 	rawStore, err := TimeAccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
 	if err != nil {
-		return control.DBHealthResponse{}, err
+		return control.DBHealthResponse{}, fmt.Errorf("open TimeAccess SQL store: %w", err)
 	}
 	defer func() { _ = rawStore.Close() }()
 
@@ -498,7 +528,25 @@ func (r *offlineReader) ListBadges(ctx context.Context) ([]TimeAccess.BadgeDirec
 	if err != nil {
 		return nil, err
 	}
-	return rawStore.LoadBadgeDirectory(ctx)
+	badges, err := rawStore.LoadBadgeDirectory(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load badge directory: %w", err)
+	}
+	return badges, nil
+}
+
+func (r *offlineReader) tryLoadSQLTerminals(ctx context.Context) []TimeAccess.Terminal {
+	if r.TimeAccessCfgPath == "" {
+		return nil
+	}
+	terms, err := r.loadSQLTerminals(ctx)
+	if err != nil {
+		if r.errOut != nil {
+			_, _ = fmt.Fprintf(r.errOut, "note: SQL door enrichment unavailable (%v); showing config-only doors\n", err)
+		}
+		return nil
+	}
+	return terms
 }
 
 func (r *offlineReader) ListDoors(ctx context.Context) ([]control.DoorInfo, error) {
@@ -506,18 +554,7 @@ func (r *offlineReader) ListDoors(ctx context.Context) ([]control.DoorInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	var sqlTerms []TimeAccess.Terminal
-	if r.TimeAccessCfgPath != "" {
-		terms, terr := r.loadSQLTerminals(ctx)
-		if terr != nil {
-			if r.errOut != nil {
-				_, _ = fmt.Fprintf(r.errOut, "note: SQL door enrichment unavailable (%v); showing config-only doors\n", terr)
-			}
-		} else {
-			sqlTerms = terms
-		}
-	}
-	return control.BuildDoorMappings(cfg, sqlTerms), nil
+	return control.BuildDoorMappings(cfg, r.tryLoadSQLTerminals(ctx)), nil
 }
 
 func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupInfo, error) {
@@ -549,21 +586,44 @@ func (r *offlineReader) ListGroups(ctx context.Context) ([]control.AccessGroupIn
 		wg       sync.WaitGroup
 	)
 	runSafe := func(label string, errDst *error, fn func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() {
 				if rec := recover(); rec != nil {
 					*errDst = fmt.Errorf("internal panic in %s: %v", label, rec)
 				}
 			}()
 			*errDst = fn()
-		}()
+		})
 	}
-	runSafe("LoadAccessGroups", &gErr, func() error { var e error; groups, e = rawStore.LoadAccessGroups(ctx); return e })
-	runSafe("LoadAccessRules", &rErr, func() error { var e error; rules, e = rawStore.LoadAccessRules(ctx); return e })
-	runSafe("LoadBadgeDirectory", &bErr, func() error { var e error; badges, e = rawStore.LoadBadgeDirectory(ctx); return e })
-	runSafe("loadSQLTerminals", &tErr, func() error { var e error; sqlTerms, e = r.loadSQLTerminals(ctx); return e })
+	runSafe("LoadAccessGroups", &gErr, func() error {
+		var e error
+		groups, e = rawStore.LoadAccessGroups(ctx)
+		if e != nil {
+			return fmt.Errorf("load access groups: %w", e)
+		}
+		return nil
+	})
+	runSafe("LoadAccessRules", &rErr, func() error {
+		var e error
+		rules, e = rawStore.LoadAccessRules(ctx)
+		if e != nil {
+			return fmt.Errorf("load access rules: %w", e)
+		}
+		return nil
+	})
+	runSafe("LoadBadgeDirectory", &bErr, func() error {
+		var e error
+		badges, e = rawStore.LoadBadgeDirectory(ctx)
+		if e != nil {
+			return fmt.Errorf("load badge directory: %w", e)
+		}
+		return nil
+	})
+	runSafe("loadSQLTerminals", &tErr, func() error {
+		var e error
+		sqlTerms, e = r.loadSQLTerminals(ctx)
+		return e
+	})
 	wg.Wait()
 
 	if gErr != nil {

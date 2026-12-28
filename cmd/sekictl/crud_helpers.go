@@ -21,7 +21,7 @@ func loadEditableConfig(opts *rootOpts) (config.Config, string, error) {
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return config.Config{}, "", err
+		return config.Config{}, "", fmt.Errorf("load config %q: %w", cfgPath, err)
 	}
 	return cfg, cfgPath, nil
 }
@@ -29,7 +29,7 @@ func loadEditableConfig(opts *rootOpts) (config.Config, string, error) {
 func saveEditedConfig(cmd *cobra.Command, cfg *config.Config, cfgPath string) error {
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
-		return err
+		return fmt.Errorf("validate updated config: %w", err)
 	}
 	return writeConfigOutput(cmd, *cfg, "", cfgPath)
 }
@@ -40,30 +40,46 @@ func maybeReloadLive(
 	noReload bool,
 	stderr io.Writer,
 	reload func(*control.Client, context.Context) (control.ReloadResponse, error),
-) (*control.ReloadResponse, error) {
+) (control.ReloadResponse, bool, error) {
 	if opts.offlineMode || noReload {
-		return nil, nil
+		return control.ReloadResponse{}, false, nil
 	}
 	cl := opts.client()
 	defer cl.Close()
 	if _, pingErr := cl.Ping(ctx); pingErr != nil {
 		_, _ = fmt.Fprintf(stderr, "Note: sekid is not reachable (%v); config saved to disk only.\n", pingErr)
-		return nil, nil
+		return control.ReloadResponse{}, false, nil
 	}
 	resp, err := reload(cl, ctx)
 	if err != nil {
-		return nil, fmt.Errorf("config saved, but live reload failed: %w", err)
+		return control.ReloadResponse{}, false, fmt.Errorf("config saved, but live reload failed: %w", err)
 	}
-	return &resp, nil
+	return resp, true, nil
 }
 
-func printCRUDResult(out io.Writer, summary string, reloaded *control.ReloadResponse) {
-	if reloaded != nil {
-		_, _ = fmt.Fprintf(out, "%s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
-			summary, reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
-		return
+func saveAndReloadConfig(
+	cmd *cobra.Command,
+	opts *rootOpts,
+	cfg *config.Config,
+	cfgPath string,
+	noReload bool,
+	reload func(*control.Client, context.Context) (control.ReloadResponse, error),
+	summary string,
+) error {
+	if err := saveEditedConfig(cmd, cfg, cfgPath); err != nil {
+		return err
 	}
-	_, _ = fmt.Fprintf(out, "%s.\n", summary)
+	reloaded, didReload, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), reload)
+	if err != nil {
+		return err
+	}
+	if didReload {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s and reloaded sekid (added=%d updated=%d removed=%d total=%d).\n",
+			summary, reloaded.Added, reloaded.Updated, reloaded.Removed, reloaded.Total)
+		return nil
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s.\n", summary)
+	return nil
 }
 
 func newReloadCmd[R any](
@@ -88,10 +104,13 @@ func newReloadCmd[R any](
 			if err != nil {
 				return err
 			}
-			if strings.EqualFold(strings.TrimSpace(output), "json") {
+			if strings.EqualFold(strings.TrimSpace(output), formatJSON) {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(resp)
+				if err := enc.Encode(resp); err != nil {
+					return fmt.Errorf("encode reload response: %w", err)
+				}
+				return nil
 			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), formatText(resp))
 			return nil

@@ -63,24 +63,35 @@ func renderAuditStatus(cmd *cobra.Command, st audit.Status, tf tableFlags) error
 	return renderAndExport(cmd, model, tf)
 }
 
-func newAuditStatusCmd(opts *rootOpts) *cobra.Command {
+func newStatusCmd[T any](
+	opts *rootOpts,
+	short string,
+	exportBase string,
+	load func(stateReader, context.Context) (T, error),
+	render func(*cobra.Command, T, tableFlags) error,
+) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show runtime status of both audit trails",
+		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (audit.Status, error) {
-				return r.AuditStatus(cmd.Context())
+			st, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (T, error) {
+				return load(r, cmd.Context())
 			})
 			if err != nil {
 				return err
 			}
-			return renderAuditStatus(cmd, st, tf)
+			return render(cmd, st, tf)
 		},
 	}
-	addTableFlags(cmd, &tf, "sekid-audit-status")
+	addTableFlags(cmd, &tf, exportBase)
 	return cmd
+}
+
+func newAuditStatusCmd(opts *rootOpts) *cobra.Command {
+	return newStatusCmd(opts, "Show runtime status of both audit trails", "sekid-audit-status",
+		stateReader.AuditStatus, renderAuditStatus)
 }
 
 func buildAuditToggleReq(stream string, on bool) (control.AuditConfigRequest, error) {
@@ -99,91 +110,99 @@ func buildAuditToggleReq(stream string, on bool) (control.AuditConfigRequest, er
 	return req, nil
 }
 
+type auditConfigFlags struct {
+	stream        string
+	enable        bool
+	disable       bool
+	configEnable  bool
+	configDisable bool
+	termEnable    bool
+	termDisable   bool
+	maxSize       string
+}
+
+func applyBoolToggle(dst **bool, on, off bool, flagPair string) (bool, error) {
+	if on && off {
+		return false, fmt.Errorf("cannot specify both %s", flagPair)
+	}
+	if !on && !off {
+		return false, nil
+	}
+	v := on
+	*dst = &v
+	return true, nil
+}
+
+func buildAuditConfigRequest(f auditConfigFlags, maxSizeChanged bool) (control.AuditConfigRequest, error) {
+	if f.enable && f.disable {
+		return control.AuditConfigRequest{}, errors.New("cannot specify both --enable and --disable")
+	}
+	var req control.AuditConfigRequest
+	changed := false
+	if f.enable || f.disable {
+		r, err := buildAuditToggleReq(f.stream, f.enable)
+		if err != nil {
+			return req, err
+		}
+		req = r
+		changed = true
+	}
+	if ok, err := applyBoolToggle(&req.ConfigEnabled, f.configEnable, f.configDisable, "--config-enable and --config-disable"); err != nil {
+		return req, err
+	} else if ok {
+		changed = true
+	}
+	if ok, err := applyBoolToggle(&req.TerminalEnabled, f.termEnable, f.termDisable, "--terminal-enable and --terminal-disable"); err != nil {
+		return req, err
+	} else if ok {
+		changed = true
+	}
+	if maxSizeChanged {
+		b, err := parseByteSize(f.maxSize)
+		if err != nil {
+			return req, err
+		}
+		req.MaxBytes = &b
+		changed = true
+	}
+	if !changed {
+		return req, errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, or --max-size")
+	}
+	return req, nil
+}
+
 func newAuditConfigCmd(opts *rootOpts) *cobra.Command {
 	var (
-		stream        string
-		enable        bool
-		disable       bool
-		configEnable  bool
-		configDisable bool
-		termEnable    bool
-		termDisable   bool
-		maxSize       string
-		tf            tableFlags
+		f  auditConfigFlags
+		tf tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "config",
-		Aliases: []string{"set"},
+		Use:     groupConfig,
+		Aliases: []string{cmdSet},
 		Short:   "Configure audit trail streams and storage retention at runtime",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if enable && disable {
-				return errors.New("cannot specify both --enable and --disable")
-			}
-			if configEnable && configDisable {
-				return errors.New("cannot specify both --config-enable and --config-disable")
-			}
-			if termEnable && termDisable {
-				return errors.New("cannot specify both --terminal-enable and --terminal-disable")
-			}
-			var req control.AuditConfigRequest
-			changed := false
-			if enable || disable {
-				r, err := buildAuditToggleReq(stream, enable)
-				if err != nil {
-					return err
-				}
-				req = r
-				changed = true
-			}
-			if configEnable {
-				on := true
-				req.ConfigEnabled = &on
-				changed = true
-			}
-			if configDisable {
-				off := false
-				req.ConfigEnabled = &off
-				changed = true
-			}
-			if termEnable {
-				on := true
-				req.TerminalEnabled = &on
-				changed = true
-			}
-			if termDisable {
-				off := false
-				req.TerminalEnabled = &off
-				changed = true
-			}
-			if cmd.Flags().Changed("max-size") {
-				b, err := parseByteSize(maxSize)
-				if err != nil {
-					return err
-				}
-				req.MaxBytes = &b
-				changed = true
-			}
-			if !changed {
-				return errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, or --max-size")
+			req, err := buildAuditConfigRequest(f, cmd.Flags().Changed("max-size"))
+			if err != nil {
+				return err
 			}
 			cl := opts.client()
 			defer cl.Close()
 			st, err := cl.SetAuditConfig(cmd.Context(), req)
 			if err != nil {
-				return err
+				return fmt.Errorf("set audit config: %w", err)
 			}
 			return renderAuditStatus(cmd, st, tf)
 		},
 	}
-	cmd.Flags().StringVar(&stream, "stream", "all", "Stream targeted by --enable/--disable: all, config, terminal")
-	cmd.Flags().BoolVar(&enable, "enable", false, "Enable the selected audit stream(s)")
-	cmd.Flags().BoolVar(&disable, "disable", false, "Disable the selected audit stream(s)")
-	cmd.Flags().BoolVar(&configEnable, "config-enable", false, "Enable the config/authorization audit stream")
-	cmd.Flags().BoolVar(&configDisable, "config-disable", false, "Disable the config/authorization audit stream")
-	cmd.Flags().BoolVar(&termEnable, "terminal-enable", false, "Enable the terminal-event audit stream")
-	cmd.Flags().BoolVar(&termDisable, "terminal-disable", false, "Disable the terminal-event audit stream")
-	cmd.Flags().StringVar(&maxSize, "max-size", "", "Max combined storage cap (e.g. 512MB, 1GB, or 0 for unlimited)")
+	cmd.Flags().StringVar(&f.stream, "stream", "all", "Stream targeted by --enable/--disable: all, config, terminal")
+	cmd.Flags().BoolVar(&f.enable, "enable", false, "Enable the selected audit stream(s)")
+	cmd.Flags().BoolVar(&f.disable, "disable", false, "Disable the selected audit stream(s)")
+	cmd.Flags().BoolVar(&f.configEnable, "config-enable", false, "Enable the config/authorization audit stream")
+	cmd.Flags().BoolVar(&f.configDisable, "config-disable", false, "Disable the config/authorization audit stream")
+	cmd.Flags().BoolVar(&f.termEnable, "terminal-enable", false, "Enable the terminal-event audit stream")
+	cmd.Flags().BoolVar(&f.termDisable, "terminal-disable", false, "Disable the terminal-event audit stream")
+	cmd.Flags().StringVar(&f.maxSize, "max-size", "", "Max combined storage cap (e.g. 512MB, 1GB, or 0 for unlimited)")
 	addTableFlags(cmd, &tf, "sekid-audit-status")
 	return cmd
 }
@@ -195,7 +214,7 @@ func newAuditFilesCmd(opts *rootOpts) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "files",
-		Aliases: []string{"list", "ls"},
+		Aliases: []string{cmdList, "ls"},
 		Short:   "List persistent daily audit NDJSON files",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -386,12 +405,12 @@ func parseByteSize(s string) (int64, error) {
 
 func formatBytes(b int64) string {
 	switch {
-	case b >= 1<<30:
-		return fmt.Sprintf("%.2f GiB", float64(b)/(1<<30))
-	case b >= 1<<20:
-		return fmt.Sprintf("%.2f MiB", float64(b)/(1<<20))
-	case b >= 1<<10:
-		return fmt.Sprintf("%.2f KiB", float64(b)/(1<<10))
+	case b >= bytesPerGiB:
+		return fmt.Sprintf("%.2f GiB", float64(b)/float64(bytesPerGiB))
+	case b >= bytesPerMiB:
+		return fmt.Sprintf("%.2f MiB", float64(b)/float64(bytesPerMiB))
+	case b >= bytesPerKiB:
+		return fmt.Sprintf("%.2f KiB", float64(b)/float64(bytesPerKiB))
 	default:
 		return fmt.Sprintf("%d B", b)
 	}

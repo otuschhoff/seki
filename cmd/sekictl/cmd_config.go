@@ -14,7 +14,7 @@ import (
 
 func newConfigCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
-		Use:     "config",
+		Use:     groupConfig,
 		Aliases: []string{"cfg"},
 		Short:   "Initialize, import, validate, and convert seki configuration files",
 		GroupID: groupConfig,
@@ -32,9 +32,9 @@ func writeConfigOutput(cmd *cobra.Command, v any, format, outPath string) error 
 	f := strings.ToLower(strings.TrimSpace(format))
 	if f == "" {
 		if config.IsYAMLPath(outPath) {
-			f = "yaml"
+			f = formatYAML
 		} else {
-			f = "json"
+			f = formatJSON
 		}
 	}
 	var (
@@ -42,9 +42,9 @@ func writeConfigOutput(cmd *cobra.Command, v any, format, outPath string) error 
 		err error
 	)
 	switch f {
-	case "yaml", "yml":
+	case formatYAML, "yml":
 		raw, err = config.MarshalYAML(v)
-	case "json":
+	case formatJSON:
 		raw, err = json.MarshalIndent(v, "", "  ")
 		if err == nil {
 			raw = append(raw, '\n')
@@ -53,11 +53,13 @@ func writeConfigOutput(cmd *cobra.Command, v any, format, outPath string) error 
 		return fmt.Errorf("unsupported config format %q (want json or yaml)", format)
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal %s config: %w", f, err)
 	}
 	if outPath == "" {
-		_, err = cmd.OutOrStdout().Write(raw)
-		return err
+		if _, err = cmd.OutOrStdout().Write(raw); err != nil {
+			return fmt.Errorf("write config output: %w", err)
+		}
+		return nil
 	}
 	perm := fsutil.FilePerm
 	if info, statErr := os.Stat(outPath); statErr == nil {
@@ -65,7 +67,10 @@ func writeConfigOutput(cmd *cobra.Command, v any, format, outPath string) error 
 			perm = existing
 		}
 	}
-	return fsutil.AtomicWriteFile(outPath, raw, perm)
+	if err := fsutil.AtomicWriteFile(outPath, raw, perm); err != nil {
+		return fmt.Errorf("write config file %q: %w", outPath, err)
+	}
+	return nil
 }
 
 func newConfigInitCmd() *cobra.Command {
@@ -98,10 +103,12 @@ func newConfigValidateCmd(opts *rootOpts) *cobra.Command {
 			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
-				return err
+				return fmt.Errorf("validate config %q: %w", cfgPath, err)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "OK: %s/%s with %d configured terminal(s)\n", cfg.ClientName, cfg.StreamName, len(cfg.Terminals))
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "OK: %s/%s with %d configured terminal(s)\n", cfg.ClientName, cfg.StreamName, len(cfg.Terminals)); err != nil {
+				return fmt.Errorf("write validation result: %w", err)
+			}
+			return nil
 		},
 	}
 	return cmd
@@ -122,7 +129,7 @@ func newConfigImportCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.ImportStreamINI(iniPath, client, stream)
 			if err != nil {
-				return err
+				return fmt.Errorf("import INI %q: %w", iniPath, err)
 			}
 			return writeConfigOutput(cmd, cfg, format, outPath)
 		},
@@ -149,15 +156,15 @@ func newConfigConvertCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(inPath)
 			if err != nil {
-				return err
+				return fmt.Errorf("load config %q: %w", inPath, err)
 			}
 			targetFmt := format
 			if strings.TrimSpace(targetFmt) == "" && strings.TrimSpace(outPath) == "" {
 				// Toggle format automatically when writing to stdout without --format.
 				if config.IsYAMLPath(inPath) {
-					targetFmt = "json"
+					targetFmt = formatJSON
 				} else {
-					targetFmt = "yaml"
+					targetFmt = formatYAML
 				}
 			}
 			return writeConfigOutput(cmd, cfg, targetFmt, outPath)

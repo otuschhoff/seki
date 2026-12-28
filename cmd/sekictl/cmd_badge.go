@@ -22,6 +22,69 @@ func newBadgesCmd(opts *rootOpts) *cobra.Command {
 	return parent
 }
 
+func formatBadgeGroupLabel(e TimeAccess.BadgeDirectoryEntry) string {
+	if e.AccessGroupName == "" {
+		return e.AccessGroup
+	}
+	if e.AccessGroup != "" {
+		return fmt.Sprintf("%s (%s)", e.AccessGroup, e.AccessGroupName)
+	}
+	return e.AccessGroupName
+}
+
+func matchesBadgeSearch(e TimeAccess.BadgeDirectoryEntry, company, groupLabel, wantSearch string) bool {
+	if wantSearch == "" {
+		return true
+	}
+	fields := [...]string{
+		e.DisplayName, e.FirstName, e.ADUsername, e.LoginName,
+		e.Email, e.BadgeID, company, groupLabel, strconv.Itoa(e.EmployeeNo),
+	}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), wantSearch) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterBadgeRows(entries []TimeAccess.BadgeDirectoryEntry, badgeFilter, search, groupFilter string, activeOnly, showAll bool) []tblx.Row {
+	hasBadgeFilter := strings.TrimSpace(badgeFilter) != ""
+	wantBadge := strings.TrimLeft(strings.TrimSpace(badgeFilter), "0")
+	wantSearch := strings.ToLower(strings.TrimSpace(search))
+	wantGroup := strings.ToLower(strings.TrimSpace(groupFilter))
+
+	rows := make([]tblx.Row, 0, len(entries))
+	for _, e := range entries {
+		if (!showAll && !hasAssignedBadge(e.BadgeID)) || (activeOnly && !e.Active) {
+			continue
+		}
+		if hasBadgeFilter && strings.TrimLeft(e.BadgeID, "0") != wantBadge {
+			continue
+		}
+		if wantGroup != "" && !strings.EqualFold(e.AccessGroup, wantGroup) && !strings.Contains(strings.ToLower(e.AccessGroupName), wantGroup) {
+			continue
+		}
+		company := companyLabel(e.CompanyID, e.CompanyName)
+		groupLabel := formatBadgeGroupLabel(e)
+		if !matchesBadgeSearch(e, company, groupLabel, wantSearch) {
+			continue
+		}
+		row := tblx.Row{
+			displayBadgeID(e.BadgeID), company, e.EmployeeNo,
+			e.DisplayName, e.FirstName, e.ADUsername, e.LoginName, e.Email,
+			groupLabel, e.Active,
+		}
+		if !e.Active {
+			muteRow(row)
+		} else if strings.TrimSpace(e.ADUsername) == "" {
+			toneRow(row, tblx.ToneWarning)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 	var (
 		badgeFilter string
@@ -33,7 +96,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 		tf          tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "list",
+		Use:     cmdList,
 		Aliases: []string{"ls"},
 		Short:   "List badges and associated employee/user mappings from TimeAccess SQL",
 		Args:    cobra.NoArgs,
@@ -44,67 +107,7 @@ func newBadgesListCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hasBadgeFilter := strings.TrimSpace(badgeFilter) != ""
-			wantBadge := strings.TrimLeft(strings.TrimSpace(badgeFilter), "0")
-			wantSearch := strings.ToLower(strings.TrimSpace(search))
-			wantGroup := strings.ToLower(strings.TrimSpace(groupFilter))
-
-			rows := make([]tblx.Row, 0, len(entries))
-			for _, e := range entries {
-				if !showAll && !hasAssignedBadge(e.BadgeID) {
-					continue
-				}
-				if activeOnly && !e.Active {
-					continue
-				}
-				if hasBadgeFilter && strings.TrimLeft(e.BadgeID, "0") != wantBadge {
-					continue
-				}
-				if wantGroup != "" &&
-					!strings.EqualFold(e.AccessGroup, wantGroup) &&
-					!strings.Contains(strings.ToLower(e.AccessGroupName), wantGroup) {
-					continue
-				}
-				company := companyLabel(e.CompanyID, e.CompanyName)
-				groupLabel := e.AccessGroup
-				if e.AccessGroupName != "" {
-					if groupLabel != "" {
-						groupLabel = fmt.Sprintf("%s (%s)", groupLabel, e.AccessGroupName)
-					} else {
-						groupLabel = e.AccessGroupName
-					}
-				}
-				if wantSearch != "" &&
-					!strings.Contains(strings.ToLower(e.DisplayName), wantSearch) &&
-					!strings.Contains(strings.ToLower(e.FirstName), wantSearch) &&
-					!strings.Contains(strings.ToLower(e.ADUsername), wantSearch) &&
-					!strings.Contains(strings.ToLower(e.LoginName), wantSearch) &&
-					!strings.Contains(strings.ToLower(e.Email), wantSearch) &&
-					!strings.Contains(strings.ToLower(e.BadgeID), wantSearch) &&
-					!strings.Contains(strings.ToLower(company), wantSearch) &&
-					!strings.Contains(strings.ToLower(groupLabel), wantSearch) &&
-					!strings.Contains(strconv.Itoa(e.EmployeeNo), wantSearch) {
-					continue
-				}
-				row := tblx.Row{
-					displayBadgeID(e.BadgeID),
-					company,
-					e.EmployeeNo,
-					e.DisplayName,
-					e.FirstName,
-					e.ADUsername,
-					e.LoginName,
-					e.Email,
-					groupLabel,
-					e.Active,
-				}
-				if !e.Active {
-					muteRow(row)
-				} else if strings.TrimSpace(e.ADUsername) == "" {
-					toneRow(row, tblx.ToneWarning)
-				}
-				rows = append(rows, row)
-			}
+			rows := filterBadgeRows(entries, badgeFilter, search, groupFilter, activeOnly, showAll)
 			loginCol := tblx.LeftColumn("Login")
 			loginCol.Hidden = !wide
 			emailCol := tblx.LeftColumn("Email")

@@ -37,6 +37,58 @@ func findDoorConfigIndex(doors []config.DoorConfig, query string) (int, error) {
 	return matches[0], nil
 }
 
+func resolveDoorParentController(terminals []config.TerminalConfig, ctrlRef string, gid *int, did int, gidChanged bool) (string, error) {
+	if ctrlRef == "" {
+		return "", nil
+	}
+	cIdx, err := findTerminalIndex(terminals, ctrlRef)
+	if err != nil {
+		return "", fmt.Errorf("resolve --controller %q: %w", ctrlRef, err)
+	}
+	ctrl := &terminals[cIdx]
+	if !gidChanged {
+		*gid = ctrl.GID
+	}
+	if *gid == ctrl.GID && did != ctrl.DID {
+		if ctrl.DeviceRangeStart == 0 && ctrl.DeviceRangeEnd == 0 {
+			ctrl.DeviceRangeStart = did
+			ctrl.DeviceRangeEnd = did
+		} else {
+			ctrl.DeviceRangeStart = min(ctrl.DeviceRangeStart, did)
+			ctrl.DeviceRangeEnd = max(ctrl.DeviceRangeEnd, did)
+		}
+	}
+	return ctrl.TerminalID(), nil
+}
+
+func resolveOrCreateDoorOverride(cmd *cobra.Command, opts *rootOpts, cfg *config.Config, query string) (int, config.DoorConfig, bool, error) {
+	idx, findErr := findDoorConfigIndex(cfg.Doors, query)
+	if findErr == nil {
+		return idx, cfg.Doors[idx], false, nil
+	}
+	// Fallback: resolve an existing SQL or controller-derived door and create a config override entry.
+	doors, _, qErr := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.DoorInfo, error) {
+		return r.ListDoors(cmd.Context())
+	})
+	if qErr != nil {
+		return -1, config.DoorConfig{}, false, findErr
+	}
+	for i := range doors {
+		if control.MatchDoor(doors[i], query) {
+			m := doors[i]
+			return -1, config.DoorConfig{
+				Name:       m.Name,
+				GID:        m.GID,
+				DID:        m.DID,
+				Controller: m.ControllerID,
+				Type:       m.Type,
+				Disabled:   !m.Active,
+			}, true, nil
+		}
+	}
+	return -1, config.DoorConfig{}, false, fmt.Errorf("door %q not found", query)
+}
+
 func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 	var (
 		name       string
@@ -49,7 +101,7 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 		noReload   bool
 	)
 	cmd := &cobra.Command{
-		Use:   "add",
+		Use:   cmdAdd,
 		Short: "Add a door to the config file and hot-reload sekid",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -57,34 +109,12 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fl := cmd.Flags()
-			ctrlRef := strings.TrimSpace(controller)
-			if ctrlRef != "" {
-				cIdx, findErr := findTerminalIndex(cfg.Terminals, ctrlRef)
-				if findErr != nil {
-					return fmt.Errorf("resolve --controller %q: %w", ctrlRef, findErr)
-				}
-				ctrl := &cfg.Terminals[cIdx]
-				ctrlRef = ctrl.TerminalID()
-				if !fl.Changed("gid") {
-					gid = ctrl.GID
-				}
-				if gid == ctrl.GID && did != ctrl.DID {
-					if ctrl.DeviceRangeStart == 0 && ctrl.DeviceRangeEnd == 0 {
-						ctrl.DeviceRangeStart = did
-						ctrl.DeviceRangeEnd = did
-					} else {
-						if did < ctrl.DeviceRangeStart {
-							ctrl.DeviceRangeStart = did
-						}
-						if did > ctrl.DeviceRangeEnd {
-							ctrl.DeviceRangeEnd = did
-						}
-					}
-				}
+			ctrlRef, err := resolveDoorParentController(cfg.Terminals, strings.TrimSpace(controller), &gid, did, cmd.Flags().Changed("gid"))
+			if err != nil {
+				return err
 			}
 			accVal := access
-			dc := config.DoorConfig{
+			cfg.Doors = append(cfg.Doors, config.DoorConfig{
 				Name:          strings.TrimSpace(name),
 				GID:           gid,
 				DID:           did,
@@ -92,26 +122,16 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 				Type:          strings.TrimSpace(doorType),
 				AccessEnabled: &accVal,
 				Disabled:      disabled,
-			}
-			cfg.Doors = append(cfg.Doors, dc)
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
-			addedDoor := cfg.Doors[len(cfg.Doors)-1]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Added door %s (%s, addr %s) to %s", addedDoor.DoorID(), addedDoor.Name, addedDoor.TermProtoAddress(), cfgPath),
-				reloaded)
-			return nil
+			})
+			added := cfg.Doors[len(cfg.Doors)-1]
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadDoors,
+				fmt.Sprintf("Added door %s (%s, addr %s) to %s", added.DoorID(), added.Name, added.TermProtoAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Door display name (required)")
 	cmd.Flags().StringVar(&controller, "controller", "", "Parent controller terminal ID, address, name, or IP")
-	cmd.Flags().IntVar(&gid, "gid", 0, "TermProto group ID (0..95; defaults to controller GID when --controller is set)")
-	cmd.Flags().IntVar(&did, "did", 0, "TermProto device ID (0..95)")
+	cmd.Flags().IntVar(&gid, "gid", 0, "TermProto group ID (0..63; defaults to controller GID when --controller is set)")
+	cmd.Flags().IntVar(&did, "did", 0, "TermProto device ID (0..63)")
 	cmd.Flags().StringVar(&doorType, "type", "", "Optional door/reader type label")
 	cmd.Flags().BoolVar(&access, "access", true, "Enable access control on this door")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "Add door in disabled state")
@@ -120,157 +140,127 @@ func newDoorsAddCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
+type doorModifyFlags struct {
+	name       string
+	controller string
+	gid        int
+	did        int
+	doorType   string
+	access     bool
+	noAccess   bool
+	disabled   bool
+	enable     bool
+	disable    bool
+	noReload   bool
+}
+
+func applyDoorModifyFlags(cmd *cobra.Command, dc *config.DoorConfig, terminals []config.TerminalConfig, f doorModifyFlags) (bool, error) {
+	fl := cmd.Flags()
+	changed := false
+	if fl.Changed("name") {
+		dc.Name = strings.TrimSpace(f.name)
+		changed = true
+	}
+	if fl.Changed("controller") {
+		ctrlRef := strings.TrimSpace(f.controller)
+		if ctrlRef != "" {
+			cIdx, err := findTerminalIndex(terminals, ctrlRef)
+			if err != nil {
+				return false, fmt.Errorf("resolve --controller %q: %w", ctrlRef, err)
+			}
+			ctrlRef = terminals[cIdx].TerminalID()
+		}
+		dc.Controller = ctrlRef
+		changed = true
+	}
+	if fl.Changed("gid") {
+		dc.GID = f.gid
+		changed = true
+	}
+	if fl.Changed("did") {
+		dc.DID = f.did
+		changed = true
+	}
+	if fl.Changed("type") {
+		dc.Type = strings.TrimSpace(f.doorType)
+		changed = true
+	}
+	if fl.Changed("access") {
+		v := f.access
+		dc.AccessEnabled = &v
+		changed = true
+	}
+	if f.noAccess {
+		v := false
+		dc.AccessEnabled = &v
+		changed = true
+	}
+	if fl.Changed("disabled") {
+		dc.Disabled = f.disabled
+		changed = true
+	}
+	if f.enable {
+		dc.Disabled = false
+		changed = true
+	}
+	if f.disable {
+		dc.Disabled = true
+		changed = true
+	}
+	return changed, nil
+}
+
 func newDoorsModifyCmd(opts *rootOpts) *cobra.Command {
-	var (
-		name       string
-		controller string
-		gid        int
-		did        int
-		doorType   string
-		access     bool
-		noAccess   bool
-		disabled   bool
-		enable     bool
-		disable    bool
-		noReload   bool
-	)
+	var f doorModifyFlags
 	cmd := &cobra.Command{
 		Use:     "modify <door-id|addr|teindex|name>",
-		Aliases: []string{"mod", "edit", "set"},
+		Aliases: []string{cmdMod, cmdEdit, cmdSet},
 		Short:   "Modify a door in the config file and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if enable && disable {
+			if f.enable && f.disable {
 				return errors.New("cannot specify both --enable and --disable")
 			}
-			if access && noAccess {
+			if f.access && f.noAccess {
 				return errors.New("cannot specify both --access and --no-access")
 			}
 			cfg, cfgPath, err := loadEditableConfig(opts)
 			if err != nil {
 				return err
 			}
-			idx, err := findDoorConfigIndex(cfg.Doors, args[0])
-			var dc config.DoorConfig
-			isNewOverride := false
-			if err == nil {
-				dc = cfg.Doors[idx]
-			} else {
-				// Fallback: resolve an existing SQL or controller-derived door and create a config override entry.
-				doors, _, qErr := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]control.DoorInfo, error) {
-					return r.ListDoors(cmd.Context())
-				})
-				if qErr != nil {
-					return err
-				}
-				var matched *control.DoorInfo
-				for i := range doors {
-					if control.MatchDoor(doors[i], args[0]) {
-						matched = &doors[i]
-						break
-					}
-				}
-				if matched == nil {
-					return fmt.Errorf("door %q not found", args[0])
-				}
-				dc = config.DoorConfig{
-					Name:       matched.Name,
-					GID:        matched.GID,
-					DID:        matched.DID,
-					Controller: matched.ControllerID,
-					Type:       matched.Type,
-					Disabled:   !matched.Active,
-				}
-				isNewOverride = true
+			idx, dc, isNew, err := resolveOrCreateDoorOverride(cmd, opts, &cfg, args[0])
+			if err != nil {
+				return err
 			}
-
-			fl := cmd.Flags()
-			changed := false
-			if fl.Changed("name") {
-				dc.Name = strings.TrimSpace(name)
-				changed = true
-			}
-			if fl.Changed("controller") {
-				ctrlRef := strings.TrimSpace(controller)
-				if ctrlRef != "" {
-					cIdx, findErr := findTerminalIndex(cfg.Terminals, ctrlRef)
-					if findErr != nil {
-						return fmt.Errorf("resolve --controller %q: %w", ctrlRef, findErr)
-					}
-					ctrlRef = cfg.Terminals[cIdx].TerminalID()
-				}
-				dc.Controller = ctrlRef
-				changed = true
-			}
-			if fl.Changed("gid") {
-				dc.GID = gid
-				changed = true
-			}
-			if fl.Changed("did") {
-				dc.DID = did
-				changed = true
-			}
-			if fl.Changed("type") {
-				dc.Type = strings.TrimSpace(doorType)
-				changed = true
-			}
-			if fl.Changed("access") {
-				v := access
-				dc.AccessEnabled = &v
-				changed = true
-			}
-			if noAccess {
-				v := false
-				dc.AccessEnabled = &v
-				changed = true
-			}
-			if fl.Changed("disabled") {
-				dc.Disabled = disabled
-				changed = true
-			}
-			if enable {
-				dc.Disabled = false
-				changed = true
-			}
-			if disable {
-				dc.Disabled = true
-				changed = true
+			changed, err := applyDoorModifyFlags(cmd, &dc, cfg.Terminals, f)
+			if err != nil {
+				return err
 			}
 			if !changed {
 				return errors.New("no modification flags specified")
 			}
-
-			if isNewOverride {
+			if isNew {
 				cfg.Doors = append(cfg.Doors, dc)
 				idx = len(cfg.Doors) - 1
 			} else {
 				cfg.Doors[idx] = dc
 			}
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
-			updatedDoor := cfg.Doors[idx]
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Modified door %s (%s, addr %s) in %s", updatedDoor.DoorID(), updatedDoor.Name, updatedDoor.TermProtoAddress(), cfgPath),
-				reloaded)
-			return nil
+			updated := cfg.Doors[idx]
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, f.noReload, (*control.Client).ReloadDoors,
+				fmt.Sprintf("Modified door %s (%s, addr %s) in %s", updated.DoorID(), updated.Name, updated.TermProtoAddress(), cfgPath))
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "New door display name")
-	cmd.Flags().StringVar(&controller, "controller", "", "New parent controller terminal ID, address, name, or IP")
-	cmd.Flags().IntVar(&gid, "gid", 0, "New TermProto group ID (0..95)")
-	cmd.Flags().IntVar(&did, "did", 0, "New TermProto device ID (0..95)")
-	cmd.Flags().StringVar(&doorType, "type", "", "New door/reader type label")
-	cmd.Flags().BoolVar(&access, "access", false, "Set access control enabled state (true/false)")
-	cmd.Flags().BoolVar(&noAccess, "no-access", false, "Disable access control on this door")
-	cmd.Flags().BoolVar(&disabled, "disabled", false, "Set disabled state explicitly (true/false)")
-	cmd.Flags().BoolVar(&enable, "enable", false, "Enable the door (sets disabled=false)")
-	cmd.Flags().BoolVar(&disable, "disable", false, "Disable the door (sets disabled=true)")
-	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")
+	cmd.Flags().StringVar(&f.name, "name", "", "New door display name")
+	cmd.Flags().StringVar(&f.controller, "controller", "", "New parent controller terminal ID, address, name, or IP")
+	cmd.Flags().IntVar(&f.gid, "gid", 0, "New TermProto group ID (0..63)")
+	cmd.Flags().IntVar(&f.did, "did", 0, "New TermProto device ID (0..63)")
+	cmd.Flags().StringVar(&f.doorType, "type", "", "New door/reader type label")
+	cmd.Flags().BoolVar(&f.access, "access", false, "Set access control enabled state (true/false)")
+	cmd.Flags().BoolVar(&f.noAccess, "no-access", false, "Disable access control on this door")
+	cmd.Flags().BoolVar(&f.disabled, "disabled", false, "Set disabled state explicitly (true/false)")
+	cmd.Flags().BoolVar(&f.enable, "enable", false, "Enable the door (sets disabled=false)")
+	cmd.Flags().BoolVar(&f.disable, "disable", false, "Disable the door (sets disabled=true)")
+	cmd.Flags().BoolVar(&f.noReload, "no-reload", false, "Update config file without triggering live sekid reload")
 	return cmd
 }
 
@@ -278,7 +268,7 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 	var noReload bool
 	cmd := &cobra.Command{
 		Use:     "delete <door-id|addr|teindex|name>",
-		Aliases: []string{"rm", "remove"},
+		Aliases: []string{"rm", cmdRemove},
 		Short:   "Remove a door from the config file and hot-reload sekid",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -290,19 +280,10 @@ func newDoorsDeleteCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			removedDoor := cfg.Doors[idx]
+			removed := cfg.Doors[idx]
 			cfg.Doors = append(cfg.Doors[:idx], cfg.Doors[idx+1:]...)
-			if err := saveEditedConfig(cmd, &cfg, cfgPath); err != nil {
-				return err
-			}
-			reloaded, err := maybeReloadLive(cmd.Context(), opts, noReload, cmd.ErrOrStderr(), (*control.Client).ReloadDoors)
-			if err != nil {
-				return err
-			}
-			printCRUDResult(cmd.OutOrStdout(),
-				fmt.Sprintf("Deleted door %s (%s, addr %s) from %s", removedDoor.DoorID(), removedDoor.Name, removedDoor.TermProtoAddress(), cfgPath),
-				reloaded)
-			return nil
+			return saveAndReloadConfig(cmd, opts, &cfg, cfgPath, noReload, (*control.Client).ReloadDoors,
+				fmt.Sprintf("Deleted door %s (%s, addr %s) from %s", removed.DoorID(), removed.Name, removed.TermProtoAddress(), cfgPath))
 		},
 	}
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "Update config file without triggering live sekid reload")

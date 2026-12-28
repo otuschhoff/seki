@@ -107,6 +107,50 @@ func newGroupsListCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
+func formatRuleController(dr control.AccessGroupDoorRule) string {
+	if dr.ControllerName == "" {
+		return dr.ControllerID
+	}
+	if dr.ControllerID != "" {
+		return fmt.Sprintf("%s (%s)", dr.ControllerID, dr.ControllerName)
+	}
+	return dr.ControllerName
+}
+
+func renderGroupDoorRulesTable(cmd *cobra.Command, doors []control.AccessGroupDoorRule) error {
+	doorRows := make([]tblx.Row, 0, len(doors))
+	for _, dr := range doors {
+		doorID := dr.DoorID
+		if dr.Wildcard {
+			doorID = "*"
+		}
+		row := tblx.Row{
+			doorID, dr.Address, dr.TerminalIdx, dr.DoorName, formatRuleController(dr),
+			fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM), dr.Days, dr.ValidFrom,
+		}
+		if dr.Days == control.DayMaskNoneLabel {
+			muteRow(row)
+		}
+		doorRows = append(doorRows, row)
+	}
+	doorsTable := tblx.Table{
+		Title: fmt.Sprintf("Door Access Rules (%d)", len(doorRows)),
+		Columns: []tblx.Column{
+			tblx.LeftColumn("Door ID"),
+			tblx.LeftColumn("Addr"),
+			tblx.RightColumn("TEINDEX"),
+			tblx.LeftColumn("Door Name"),
+			tblx.LeftColumn("Controller"),
+			tblx.LeftColumn("Time Window"),
+			tblx.LeftColumn("Days"),
+			tblx.LeftColumn("Valid From"),
+		},
+		Rows: doorRows,
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout())
+	return renderAndExport(cmd, doorsTable, tableFlags{})
+}
+
 func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 	var (
 		activeOnly bool
@@ -153,52 +197,7 @@ func newGroupsShowCmd(opts *rootOpts) *cobra.Command {
 			if err := renderAndExport(cmd, summary, tf); err != nil {
 				return err
 			}
-
-			doorRows := make([]tblx.Row, 0, len(g.Doors))
-			for _, dr := range g.Doors {
-				ctrl := dr.ControllerID
-				if dr.ControllerName != "" {
-					if ctrl != "" {
-						ctrl = fmt.Sprintf("%s (%s)", ctrl, dr.ControllerName)
-					} else {
-						ctrl = dr.ControllerName
-					}
-				}
-				doorID := dr.DoorID
-				if dr.Wildcard {
-					doorID = "*"
-				}
-				row := tblx.Row{
-					doorID,
-					dr.Address,
-					dr.TerminalIdx,
-					dr.DoorName,
-					ctrl,
-					fmt.Sprintf("%s-%s", dr.FromHHMM, dr.ToHHMM),
-					dr.Days,
-					dr.ValidFrom,
-				}
-				if dr.Days == control.DayMaskNoneLabel {
-					muteRow(row)
-				}
-				doorRows = append(doorRows, row)
-			}
-			doorsTable := tblx.Table{
-				Title: fmt.Sprintf("Door Access Rules (%d)", len(doorRows)),
-				Columns: []tblx.Column{
-					tblx.LeftColumn("Door ID"),
-					tblx.LeftColumn("Addr"),
-					tblx.RightColumn("TEINDEX"),
-					tblx.LeftColumn("Door Name"),
-					tblx.LeftColumn("Controller"),
-					tblx.LeftColumn("Time Window"),
-					tblx.LeftColumn("Days"),
-					tblx.LeftColumn("Valid From"),
-				},
-				Rows: doorRows,
-			}
-			_, _ = fmt.Fprintln(cmd.OutOrStdout())
-			if err := renderAndExport(cmd, doorsTable, tableFlags{}); err != nil {
+			if err := renderGroupDoorRulesTable(cmd, g.Doors); err != nil {
 				return err
 			}
 

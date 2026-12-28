@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -50,7 +51,7 @@ func newCheckDaemonCmd(opts *rootOpts) *cobra.Command {
 			defer cl.Close()
 			resp, err := cl.Ping(cmd.Context())
 			if err != nil {
-				return err
+				return fmt.Errorf("ping sekid: %w", err)
 			}
 			model := tblx.Table{
 				Title:   "sekid Status",
@@ -91,7 +92,7 @@ func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
 			defer cl.Close()
 			results, err := cl.ProbeTerminals(cmd.Context(), want)
 			if err != nil {
-				return err
+				return fmt.Errorf("probe terminals: %w", err)
 			}
 			rows := make([]tblx.Row, 0, len(results))
 			failed := 0
@@ -165,17 +166,17 @@ func newCheckDBCmd(opts *rootOpts) *cobra.Command {
 			}
 			accCfg, err := TimeAccess.LoadConfig(accPath)
 			if err != nil {
-				return err
+				return fmt.Errorf("load TimeAccess config %q: %w", accPath, err)
 			}
 			store, err := TimeAccess.OpenMSSQLStore(cmd.Context(), accCfg.SQLDSN)
 			if err != nil {
-				return err
+				return fmt.Errorf("open TimeAccess SQL store: %w", err)
 			}
 			defer func() { _ = store.Close() }()
 
 			checks, err := store.VerifySchema(cmd.Context())
 			if err != nil {
-				return err
+				return fmt.Errorf("verify SQL schema: %w", err)
 			}
 			rows := make([]tblx.Row, 0, len(checks))
 			failed := 0
@@ -232,7 +233,7 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
-				return err
+				return fmt.Errorf("load config %q: %w", cfgPath, err)
 			}
 			if !cfg.InfluxDB.Enabled && strings.TrimSpace(cfg.InfluxDB.URL) == "" {
 				return errors.New("influxdb is not configured in " + cfgPath)
@@ -259,11 +260,84 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 			if err := renderAndExport(cmd, model, tf); err != nil {
 				return err
 			}
-			return checkErr
+			if checkErr != nil {
+				return fmt.Errorf("influxdb health check: %w", checkErr)
+			}
+			return nil
 		},
 	}
 	addTableFlags(cmd, &tf, "sekid-check-influx")
 	return cmd
+}
+
+func preflightInflux(ctx context.Context, cfg config.Config, cfgOK bool) (string, string) {
+	if !cfgOK || !cfg.InfluxDB.Enabled {
+		return checkStatusSkip, "disabled"
+	}
+	res, err := influx.CheckHealth(ctx, cfg.InfluxDB)
+	if err != nil {
+		return checkStatusFail, err.Error()
+	}
+	return checkStatusOK, fmt.Sprintf("%s org=%s bucket=%s (%.1f ms)", res.URL, res.Org, res.Bucket, res.LatencyMS)
+}
+
+func preflightDB(ctx context.Context, opts *rootOpts, cfgPath string) (string, string) {
+	accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath)
+	if accPath == "" {
+		return checkStatusSkip, "no --bridge-config specified"
+	}
+	accCfg, err := TimeAccess.LoadConfig(accPath)
+	if err != nil {
+		return checkStatusFail, err.Error()
+	}
+	store, err := TimeAccess.OpenMSSQLStore(ctx, accCfg.SQLDSN)
+	if err != nil {
+		return checkStatusFail, err.Error()
+	}
+	defer func() { _ = store.Close() }()
+
+	checks, err := store.VerifySchema(ctx)
+	if err != nil {
+		return checkStatusFail, err.Error()
+	}
+	bad := 0
+	for _, c := range checks {
+		if !c.OK {
+			bad++
+		}
+	}
+	if bad > 0 {
+		return checkStatusFail, fmt.Sprintf("%d/%d table/permission check(s) failed", bad, len(checks))
+	}
+	return checkStatusOK, fmt.Sprintf("all %d TimeAccess tables & permissions verified", len(checks))
+}
+
+func preflightTerminals(ctx context.Context, opts *rootOpts) (string, string) {
+	if opts.offlineMode {
+		return checkStatusSkip, "--offline mode"
+	}
+	cl := opts.client()
+	defer cl.Close()
+	start := time.Now()
+	results, err := cl.ProbeTerminals(ctx, "")
+	if err != nil {
+		return checkStatusSkip, fmt.Sprintf("sekid unreachable (%v)", err)
+	}
+	okCount, enabledCount := 0, 0
+	for _, r := range results {
+		if r.Disabled {
+			continue
+		}
+		enabledCount++
+		if r.Reachable {
+			okCount++
+		}
+	}
+	detail := fmt.Sprintf("%d/%d enabled terminal(s) reachable (%d ms)", okCount, enabledCount, time.Since(start).Milliseconds())
+	if okCount < enabledCount {
+		return checkStatusFail, detail
+	}
+	return checkStatusOK, detail
 }
 
 func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
@@ -287,87 +361,21 @@ func newCheckPreflightCmd(opts *rootOpts) *cobra.Command {
 				rows = append(rows, tblx.Row{component, status, detail})
 			}
 
-			// 1. seki config validation.
-			cfg, err := config.Load(cfgPath)
-			if err != nil {
-				addRow("config", checkStatusFail, err.Error())
+			cfg, cfgErr := config.Load(cfgPath)
+			if cfgErr != nil {
+				addRow(groupConfig, checkStatusFail, cfgErr.Error())
 			} else {
-				addRow("config", checkStatusOK, fmt.Sprintf("%s/%s (%d terminal(s)) from %s", cfg.ClientName, cfg.StreamName, len(cfg.Terminals), cfgPath))
+				addRow(groupConfig, checkStatusOK, fmt.Sprintf("%s/%s (%d terminal(s)) from %s", cfg.ClientName, cfg.StreamName, len(cfg.Terminals), cfgPath))
 			}
 
-			// 2. InfluxDB v2 check (when enabled).
-			if err == nil && cfg.InfluxDB.Enabled {
-				res, ierr := influx.CheckHealth(cmd.Context(), cfg.InfluxDB)
-				if ierr != nil {
-					addRow("influx", checkStatusFail, ierr.Error())
-				} else {
-					addRow("influx", checkStatusOK, fmt.Sprintf("%s org=%s bucket=%s (%.1f ms)", res.URL, res.Org, res.Bucket, res.LatencyMS))
-				}
-			} else {
-				addRow("influx", checkStatusSkip, "disabled")
-			}
+			st, det := preflightInflux(cmd.Context(), cfg, cfgErr == nil)
+			addRow("influx", st, det)
 
-			// 3. TimeAccess SQL connectivity & schema check (when --bridge-config or auto-discovered).
-			if accPath := resolveTimeAccessConfigPath(opts.TimeAccessConfigPath, cfgPath); accPath != "" {
-				accCfg, aerr := TimeAccess.LoadConfig(accPath)
-				if aerr != nil {
-					addRow("db", checkStatusFail, aerr.Error())
-				} else {
-					store, serr := TimeAccess.OpenMSSQLStore(cmd.Context(), accCfg.SQLDSN)
-					if serr != nil {
-						addRow("db", checkStatusFail, serr.Error())
-					} else {
-						checks, verr := store.VerifySchema(cmd.Context())
-						_ = store.Close()
-						if verr != nil {
-							addRow("db", checkStatusFail, verr.Error())
-						} else {
-							bad := 0
-							for _, c := range checks {
-								if !c.OK {
-									bad++
-								}
-							}
-							if bad > 0 {
-								addRow("db", checkStatusFail, fmt.Sprintf("%d/%d table/permission check(s) failed", bad, len(checks)))
-							} else {
-								addRow("db", checkStatusOK, fmt.Sprintf("all %d TimeAccess tables & permissions verified", len(checks)))
-							}
-						}
-					}
-				}
-			} else {
-				addRow("db", checkStatusSkip, "no --bridge-config specified")
-			}
+			st, det = preflightDB(cmd.Context(), opts, cfgPath)
+			addRow(groupDB, st, det)
 
-			// 4. Live sekid IPC & terminal reachability (skipped if --offline).
-			if opts.offlineMode {
-				addRow("terminals", checkStatusSkip, "--offline mode")
-			} else {
-				cl := opts.client()
-				defer cl.Close()
-				start := time.Now()
-				results, perr := cl.ProbeTerminals(cmd.Context(), "")
-				if perr != nil {
-					addRow("terminals", checkStatusSkip, fmt.Sprintf("sekid unreachable (%v)", perr))
-				} else {
-					okCount, enabledCount := 0, 0
-					for _, r := range results {
-						if r.Disabled {
-							continue
-						}
-						enabledCount++
-						if r.Reachable {
-							okCount++
-						}
-					}
-					if okCount < enabledCount {
-						addRow("terminals", checkStatusFail, fmt.Sprintf("%d/%d enabled terminal(s) reachable (%d ms)", okCount, enabledCount, time.Since(start).Milliseconds()))
-					} else {
-						addRow("terminals", checkStatusOK, fmt.Sprintf("%d/%d enabled terminal(s) reachable (%d ms)", okCount, enabledCount, time.Since(start).Milliseconds()))
-					}
-				}
-			}
+			st, det = preflightTerminals(cmd.Context(), opts)
+			addRow("terminals", st, det)
 
 			model := tblx.Table{
 				Title: "seki Preflight Readiness Check",

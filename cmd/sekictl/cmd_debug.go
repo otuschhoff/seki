@@ -20,9 +20,11 @@ import (
 	"github.com/otuschhoff/seki/sim"
 )
 
+const defaultPCAPDecodeLimit = 100
+
 func newDebugCmd(opts *rootOpts) *cobra.Command {
 	parent := &cobra.Command{
-		Use:     "debug",
+		Use:     cmdDebug,
 		Short:   "Packet inspection, wire recording, and terminal simulation tools",
 		GroupID: groupTools,
 	}
@@ -62,7 +64,7 @@ func newDebugPCAPDecodeCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			frames, err := pcapverify.DecodeFile(file, port, limit)
 			if err != nil {
-				return err
+				return fmt.Errorf("decode pcap %q: %w", file, err)
 			}
 			rows := make([]tblx.Row, 0, len(frames))
 			for _, f := range frames {
@@ -100,7 +102,7 @@ func newDebugPCAPDecodeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to .pcap or .pcapng capture")
 	cmd.Flags().Uint16VarP(&port, "port", "p", config.DefaultUDPPort, "TermProto UDP port to filter")
-	cmd.Flags().IntVarP(&limit, "limit", "n", 100, "Maximum frames to decode (0 = all)")
+	cmd.Flags().IntVarP(&limit, "limit", "n", defaultPCAPDecodeLimit, "Maximum frames to decode (0 = all)")
 	_ = cmd.MarkFlagRequired("file")
 	addTableFlags(cmd, &tf, "sekid-pcap-decode")
 	return cmd
@@ -141,10 +143,12 @@ func newDebugPCAPEncodeCmd() *cobra.Command {
 			}
 			wire, err := TermProto.Encode(pkt)
 			if err != nil {
-				return err
+				return fmt.Errorf("encode TermProto packet: %w", err)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), hex.EncodeToString(wire))
-			return err
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), hex.EncodeToString(wire)); err != nil {
+				return fmt.Errorf("write encoded hex: %w", err)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&blockName, "type", "t", "data11", "Block type: livepulse, configreq, reset, data8, data8ack, data11, data12, dataack")
@@ -190,14 +194,14 @@ func newDebugPCAPReEncodeCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rep, err := pcapverify.VerifyFile(file, port)
 			if err != nil {
-				return err
+				return fmt.Errorf("verify pcap %q: %w", file, err)
 			}
 			raw, err := json.MarshalIndent(rep, "", "  ")
 			if err != nil {
-				return err
+				return fmt.Errorf("marshal verification report: %w", err)
 			}
 			if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(raw)); err != nil {
-				return err
+				return fmt.Errorf("write verification report: %w", err)
 			}
 			if len(rep.DecodeErrors) > 0 || len(rep.Mismatches) > 0 {
 				return fmt.Errorf("verification failed: %d decode errors, %d mismatches", len(rep.DecodeErrors), len(rep.Mismatches))
@@ -229,7 +233,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 			}
 			t, err := sim.NewTerminal(listen, server, logger)
 			if err != nil {
-				return err
+				return fmt.Errorf("create simulated terminal: %w", err)
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -237,7 +241,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 			defer func() { _ = t.Stop() }()
 
 			if err := t.SendConfigRequest(1); err != nil {
-				return err
+				return fmt.Errorf("send ConfigRequest: %w", err)
 			}
 			if booking != "" {
 				timer := time.NewTimer(simStartupDelay)
@@ -248,7 +252,7 @@ func newDebugSimulateCmd(opts *rootOpts) *cobra.Command {
 				case <-timer.C:
 				}
 				if _, err := t.SendBooking(booking); err != nil {
-					return err
+					return fmt.Errorf("send simulated booking: %w", err)
 				}
 			}
 			logger.Info("simulated terminal running; press Ctrl-C to stop", "server", server)

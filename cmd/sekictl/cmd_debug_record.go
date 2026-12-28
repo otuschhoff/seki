@@ -45,23 +45,8 @@ func renderRecordStatus(cmd *cobra.Command, st recorder.Status, tf tableFlags) e
 }
 
 func newRecordStatusCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
-	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "Show raw I/O recorder status and storage usage",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) (recorder.Status, error) {
-				return r.RecordingStatus(cmd.Context())
-			})
-			if err != nil {
-				return err
-			}
-			return renderRecordStatus(cmd, st, tf)
-		},
-	}
-	addTableFlags(cmd, &tf, "sekid-record-status")
-	return cmd
+	return newStatusCmd(opts, "Show raw I/O recorder status and storage usage", "sekid-record-status",
+		stateReader.RecordingStatus, renderRecordStatus)
 }
 
 func newRecordConfigCmd(opts *rootOpts) *cobra.Command {
@@ -72,8 +57,8 @@ func newRecordConfigCmd(opts *rootOpts) *cobra.Command {
 		tf      tableFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "config",
-		Aliases: []string{"set"},
+		Use:     groupConfig,
+		Aliases: []string{cmdSet},
 		Short:   "Configure raw UDP I/O recording at runtime (enable/disable, max storage)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -107,7 +92,7 @@ func newRecordConfigCmd(opts *rootOpts) *cobra.Command {
 			defer cl.Close()
 			st, err := cl.SetRecordingConfig(cmd.Context(), req)
 			if err != nil {
-				return err
+				return fmt.Errorf("set recording config: %w", err)
 			}
 			return renderRecordStatus(cmd, st, tf)
 		},
@@ -123,7 +108,7 @@ func newRecordFilesCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
 		Use:     "files",
-		Aliases: []string{"list", "ls"},
+		Aliases: []string{cmdList, "ls"},
 		Short:   "List rotated raw I/O recording segment files",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

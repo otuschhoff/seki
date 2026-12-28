@@ -27,7 +27,7 @@ func newDBCmd(opts *rootOpts) *cobra.Command {
 func newDBConfigCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
-		Use:   "config",
+		Use:   groupConfig,
 		Short: "Show TimeAccess DB connection configuration (credentials redacted)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -38,7 +38,7 @@ func newDBConfigCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			rows := []tblx.Row{
-				{"Configured", cfg.Configured},
+				{labelConfigured, cfg.Configured},
 				{"Transport Mode", cfg.Mode},
 				{"Driver", cfg.Driver},
 				{"Server", cfg.Server},
@@ -81,7 +81,7 @@ func newDBHealthCmd(opts *rootOpts) *cobra.Command {
 				return err
 			}
 			rows := []tblx.Row{
-				{"Configured", h.Configured},
+				{labelConfigured, h.Configured},
 				{"Reachable", h.Reachable},
 				{"Latency (ms)", fmt.Sprintf("%.2f", h.LatencyMS)},
 				{"Checked At", formatTime(h.CheckedAt)},
@@ -115,10 +115,12 @@ func newDBSyncCmd(opts *rootOpts) *cobra.Command {
 			cl := opts.client()
 			defer cl.Close()
 			if err := cl.TriggerDBSync(cmd.Context()); err != nil {
-				return err
+				return fmt.Errorf("trigger DB sync: %w", err)
 			}
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), "TimeAccess terminal sync completed OK")
-			return err
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "TimeAccess terminal sync completed OK"); err != nil {
+				return fmt.Errorf("write sync status: %w", err)
+			}
+			return nil
 		},
 	}
 }
