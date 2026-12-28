@@ -19,15 +19,16 @@ import (
 )
 
 const (
-	actorInQueueCap   = 64
-	actorSendQueueCap = 32
-	actorAutoReplyCap = 16
-	recordTypeIdx     = 3    // index of record type in "<addr>0<type>..." DataEight payload
-	svPrefix          = "SV" // firmware status record prefix ("<addr>0SV1YYMMDDHHMM<prog>...")
-	svProgramOffset   = 16   // start offset of firmware program number in SV status records
-	svProgramMinLen   = 4    // minimum program number length following svProgramOffset
-	timeRequestMinLen = 5    // minimum length of "<addr>0U8"
-	readOnlyPrefixLen = 4
+	actorInQueueCap    = 64
+	actorSendQueueCap  = 32
+	actorResetQueueCap = 4
+	actorAutoReplyCap  = 16
+	recordTypeIdx      = 3    // index of record type in "<addr>0<type>..." DataEight payload
+	svPrefix           = "SV" // firmware status record prefix ("<addr>0SV1YYMMDDHHMM<prog>...")
+	svProgramOffset    = 16   // start offset of firmware program number in SV status records
+	svProgramMinLen    = 4    // minimum program number length following svProgramOffset
+	timeRequestMinLen  = 5    // minimum length of "<addr>0U8"
+	readOnlyPrefixLen  = 4
 )
 
 // BookingEvent represents a live record received from a terminal via DataEight.
@@ -108,7 +109,8 @@ type terminalActor struct {
 
 	inCh        chan inboundDatagram
 	sendCh      chan sendRequest
-	autoReplyCh chan string // internal queue for asynchronous protocol replies (e.g. U8 -> U1)
+	resetCh     chan chan error // serialized BlockReset (0x0003) requests
+	autoReplyCh chan string     // internal queue for asynchronous protocol replies (e.g. U8 -> U1)
 	doneCh      chan struct{}
 	txBuf       [MaxPacketLen]byte // owned by actor goroutine for inbound replies (LivePulse/DataEightAck/ConfigData)
 	cmdBuf      [MaxPacketLen]byte // owned by actor goroutine for outbound DataEleven retries (never aliases txBuf)
@@ -167,6 +169,7 @@ func newTerminalActor(
 		logger:      logger.With("terminal", cfg.Name, "ip", cfg.IP, "tid", cfg.TerminalID()),
 		inCh:        make(chan inboundDatagram, actorInQueueCap),
 		sendCh:      make(chan sendRequest, actorSendQueueCap),
+		resetCh:     make(chan chan error, actorResetQueueCap),
 		autoReplyCh: make(chan string, actorAutoReplyCap),
 		doneCh:      make(chan struct{}),
 		peerPort:    clampUint16(cfg.Port),
@@ -256,6 +259,8 @@ func (a *terminalActor) run(ctx context.Context) {
 			a.safeHandleInbound(ctx, d)
 		case req := <-a.sendCh:
 			req.respCh <- a.safeSendRecord(ctx, req.done, req.errFn, req.record)
+		case respCh := <-a.resetCh:
+			respCh <- a.safeSendReset(ctx)
 		case autoRec := <-a.autoReplyCh:
 			replyCtx, cancel := context.WithTimeout(ctx, a.ackTimeout*time.Duration(a.maxRetries+1))
 			res := a.safeSendRecord(ctx, replyCtx.Done(), replyCtx.Err, autoRec)
@@ -367,13 +372,14 @@ func clampUint32(v int) uint32 {
 }
 
 func (a *terminalActor) sendConfigData(ctx context.Context, dst netip.AddrPort) {
-	// A ConfigRequest marks a fresh terminal boot/session; reset lastRecvSeq so
-	// the controller's first post-reboot DataEight (Seq=1) is never falsely dropped
-	// as a duplicate of a pre-reboot Seq=1 booking.
+	// A ConfigRequest marks a fresh terminal boot/session; reset both sequence
+	// counters so the controller's first post-reboot DataEight (Seq=1) is never
+	// dropped as a duplicate and the next outbound DataEleven starts cleanly at Seq=1.
 	a.configRequests.Add(1)
 	a.consecutiveTimeouts.Store(0)
 	a.mu.Lock()
 	a.lastRecvSeq = 0
+	a.lastSentSeq = 0
 	a.mu.Unlock()
 
 	// When FlagSubtermSupport is set, the master controller firmware multiplexes
@@ -518,7 +524,6 @@ func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-ch
 		return sendResult{err: err}
 	}
 
-	dst := a.peerAddr()
 	timer := time.NewTimer(a.ackTimeout)
 	defer timer.Stop()
 
@@ -529,6 +534,9 @@ func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-ch
 			a.retransmits.Add(1)
 			timer.Reset(a.ackTimeout)
 		}
+		// Refresh peer address on every attempt in case the controller rebooted
+		// or changed ephemeral source port while waiting for DataAck.
+		dst := a.peerAddr()
 		sentAt := time.Now()
 		if err := a.sendUDP(dst, raw); err != nil {
 			return sendResult{err: fmt.Errorf("udp send to %s: %w", dst, err)}
@@ -593,16 +601,26 @@ func (a *terminalActor) waitForDataAck(runCtx context.Context, reqDone <-chan st
 	}
 }
 
-// SendReset transmits a 4-byte BlockReset (0x0003, Seq=0) to trigger an
-// immediate controller ConfigRequest -> ConfigData re-handshake, resetting
-// session sequence state cleanly. Suppressed in read-only mode.
-func (a *terminalActor) SendReset(ctx context.Context) error {
+func (a *terminalActor) safeSendReset(ctx context.Context) error {
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				a.logger.ErrorContext(ctx, "panic recovered sending BlockReset", "panic", r, "stack", string(debug.Stack()))
+				err = fmt.Errorf("internal panic sending BlockReset: %v", r)
+			}
+		}()
+		err = a.sendResetOnActor(ctx)
+	}()
+	return err
+}
+
+func (a *terminalActor) sendResetOnActor(ctx context.Context) error {
 	if a.readOnly {
 		a.logger.WarnContext(ctx, "read-only mode: suppressed outbound BlockReset")
 		return nil
 	}
-	var buf [HeaderLen]byte
-	raw, err := EncodeTo(buf[:], Packet{Seq: 0, Type: BlockReset})
+	raw, err := EncodeTo(a.txBuf[:], Packet{Seq: 0, Type: BlockReset})
 	if err != nil {
 		return fmt.Errorf("encode BlockReset: %w", err)
 	}
@@ -614,9 +632,32 @@ func (a *terminalActor) SendReset(ctx context.Context) error {
 	a.mu.Lock()
 	a.configured = false
 	a.lastRecvSeq = 0
+	a.lastSentSeq = 0
 	a.mu.Unlock()
 	a.logger.InfoContext(ctx, "sent BlockReset", "dst", dst.String())
 	return nil
+}
+
+// SendReset queues a 4-byte BlockReset (0x0003, Seq=0) through the actor
+// goroutine so it never races with an in-flight DataEleven retry loop,
+// resetting both sequence counters and triggering a ConfigRequest re-handshake.
+func (a *terminalActor) SendReset(ctx context.Context) error {
+	respCh := make(chan error, 1)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.doneCh:
+		return ErrEngineStopped
+	case a.resetCh <- respCh:
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.doneCh:
+		return ErrEngineStopped
+	case err := <-respCh:
+		return err
+	}
 }
 
 // SendRecord synchronously delivers a TermProto record to this terminal.

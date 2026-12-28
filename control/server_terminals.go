@@ -114,6 +114,44 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
 }
 
+type terminalResetter interface {
+	ResetTerminal(ctx context.Context, addr string) error
+}
+
+func (s *Server) handleResetTerminal(w http.ResponseWriter, r *http.Request) {
+	want := strings.TrimSpace(r.PathValue("id"))
+	cfg := s.daemon.Config()
+	for _, tc := range cfg.Terminals {
+		ti := TerminalInfoFromConfig(tc, nil)
+		if !MatchTerminal(ti, want) {
+			continue
+		}
+		if tc.Disabled {
+			writeErrorJSON(w, http.StatusConflict, fmt.Sprintf("terminal %s (%s) is disabled", ti.Name, ti.TerminalID))
+			return
+		}
+		resetter, ok := s.daemon.(terminalResetter)
+		if !ok {
+			writeErrorJSON(w, http.StatusNotImplemented, "terminal reset not supported by daemon")
+			return
+		}
+		if err := resetter.ResetTerminal(r.Context(), ti.Address); err != nil {
+			writeErrorJSON(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, TerminalResetResponse{
+			TerminalID: ti.TerminalID,
+			Address:    ti.Address,
+			Name:       ti.Name,
+			IP:         ti.IP,
+			ReadOnly:   cfg.ReadOnly,
+			ResetSent:  !cfg.ReadOnly,
+		})
+		return
+	}
+	writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
+}
+
 func probeFlightKey(want string, targets []config.TerminalConfig) string {
 	if want == "" {
 		return "*"

@@ -259,3 +259,44 @@ func TestControlIPCFullSurfaceAndCoalescing(t *testing.T) {
 		t.Fatalf("expected recovered panic error from ListBadges, got %v", err)
 	}
 }
+
+type resetStubDaemon struct {
+	fakeDaemon
+	resetAddrs []string
+}
+
+func (r *resetStubDaemon) ResetTerminal(_ context.Context, addr string) error {
+	r.resetAddrs = append(r.resetAddrs, addr)
+	return nil
+}
+
+func TestResetTerminalIPCEndpoint(t *testing.T) {
+	t.Parallel()
+	cfg := config.DefaultConfig()
+	cfg.Terminals = []config.TerminalConfig{
+		{Name: "ActiveCtrl", IP: "192.0.2.101", Port: 30464, GID: 0, DID: 0},
+		{Name: "DisabledCtrl", IP: "192.0.2.102", Port: 30464, GID: 1, DID: 0, Disabled: true},
+	}
+	d := &resetStubDaemon{}
+	d.cfg = cfg
+	sock := filepath.Join(t.TempDir(), "reset.sock")
+	srv := NewServer(sock, "test", d, nil, nil)
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Stop(t.Context()) }()
+
+	cli := NewClient(sock)
+	defer cli.Close()
+
+	res, err := cli.ResetTerminal(t.Context(), "0000")
+	if err != nil || !res.ResetSent || res.ReadOnly || res.Address != "@@" || len(d.resetAddrs) != 1 || d.resetAddrs[0] != "@@" {
+		t.Fatalf("ResetTerminal(0000) = (%+v, %v) addrs=%v", res, err, d.resetAddrs)
+	}
+	if _, err := cli.ResetTerminal(t.Context(), "DisabledCtrl"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("expected disabled conflict error, got %v", err)
+	}
+	if _, err := cli.ResetTerminal(t.Context(), "nonexistent"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected not found error, got %v", err)
+	}
+}

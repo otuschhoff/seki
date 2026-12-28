@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/charset"
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
 )
 
 func TestBuildAuditConfigRequestValidation(t *testing.T) {
@@ -82,5 +88,44 @@ func TestFilterBadgeRowsAndReplayEncodings(t *testing.T) {
 	}
 	if rep.Files != 2 || rep.TimeCount != 2 || len(rep.ErrorLines) != 0 {
 		t.Fatalf("unexpected booking replay report: %+v", rep)
+	}
+}
+
+type resettableStubDaemon struct {
+	stubDaemon
+	lastReset string
+}
+
+func (r *resettableStubDaemon) ResetTerminal(_ context.Context, addr string) error {
+	r.lastReset = addr
+	return nil
+}
+
+func TestTerminalResetCLI(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "sekid.sock")
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+
+	stub := &resettableStubDaemon{}
+	stub.cfg = cfg
+	srv := control.NewServer(sock, "test", stub, nil, nil)
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatalf("control.Start: %v", err)
+	}
+	defer func() { _ = srv.Stop(t.Context()) }()
+
+	var out bytes.Buffer
+	opts := &rootOpts{}
+	root := newRootCmd(opts)
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	root.SetArgs([]string{"--socket", sock, "terminal", "reset", "0000"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("terminal reset failed: %v", err)
+	}
+	if stub.lastReset != "@@" || !strings.Contains(out.String(), "BlockReset (0x0003) sent") {
+		t.Fatalf("unexpected reset result: addr=%q out=%q", stub.lastReset, out.String())
 	}
 }

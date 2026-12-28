@@ -102,6 +102,14 @@ func (c *Client) ProbeTerminals(ctx context.Context, id string) ([]TerminalProbe
 	return resp.Results, err
 }
 
+// ResetTerminal sends a 4-byte TermProto BlockReset (0x0003) via sekid to force
+// the matched controller into a fresh ConfigRequest -> ConfigData re-handshake.
+func (c *Client) ResetTerminal(ctx context.Context, id string) (TerminalResetResponse, error) {
+	var resp TerminalResetResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/terminals/"+url.PathEscape(strings.TrimSpace(id))+"/reset", nil, &resp)
+	return resp, err
+}
+
 // ReloadTerminals requests sekid to reload terminal definitions from its config file.
 func (c *Client) ReloadTerminals(ctx context.Context) (TerminalReloadResponse, error) {
 	var resp TerminalReloadResponse

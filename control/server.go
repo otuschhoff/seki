@@ -170,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
 	mux.HandleFunc("GET /v1/terminals", s.handleListTerminals)
 	mux.HandleFunc("POST /v1/terminals/probe", s.handleProbeTerminals)
+	mux.HandleFunc("POST /v1/terminals/{id}/reset", s.handleResetTerminal)
 	mux.HandleFunc("GET /v1/terminals/{id}", s.handleGetTerminal)
 	mux.HandleFunc("GET /v1/db/config", s.handleDBConfig)
 	mux.HandleFunc("GET /v1/db/health", s.handleDBHealth)

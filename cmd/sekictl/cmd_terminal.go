@@ -19,6 +19,7 @@ func newTerminalsCmd(opts *rootOpts) *cobra.Command {
 	parent.AddCommand(
 		newTerminalsListCmd(opts),
 		newTerminalsShowCmd(opts),
+		newTerminalsResetCmd(opts),
 		newTerminalsAddCmd(opts),
 		newTerminalsModifyCmd(opts),
 		newTerminalsDeleteCmd(opts),
@@ -94,6 +95,31 @@ func newTerminalsListCmd(opts *rootOpts) *cobra.Command {
 	}
 	addTableFlags(cmd, &tf, "sekid-terminals")
 	return cmd
+}
+
+func newTerminalsResetCmd(opts *rootOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "reset <id|name|addr|ip>",
+		Short: "Send a TermProto BlockReset (0x0003) to force a controller ConfigRequest re-handshake",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cl := opts.client()
+			defer cl.Close()
+			res, err := cl.ResetTerminal(cmd.Context(), args[0])
+			if err != nil {
+				return fmt.Errorf("reset terminal %q: %w", args[0], err)
+			}
+			status := "BlockReset (0x0003) sent"
+			if res.ReadOnly {
+				status = "suppressed (read-only mode)"
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s (%s / %s @ %s): %s\n",
+				res.Name, res.TerminalID, res.Address, res.IP, status); err != nil {
+				return fmt.Errorf("write reset result: %w", err)
+			}
+			return nil
+		},
+	}
 }
 
 func newTerminalsShowCmd(opts *rootOpts) *cobra.Command {

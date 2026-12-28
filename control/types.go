@@ -95,6 +95,16 @@ type TerminalProbeResponse struct {
 	Results []TerminalProbeResult `json:"results"`
 }
 
+// TerminalResetResponse is returned by POST /v1/terminals/{id}/reset.
+type TerminalResetResponse struct {
+	TerminalID string `json:"terminal_id"`
+	Address    string `json:"address"`
+	Name       string `json:"name"`
+	IP         string `json:"ip"`
+	ReadOnly   bool   `json:"read_only"`
+	ResetSent  bool   `json:"reset_sent"`
+}
+
 // ReloadResponse summarizes a hot-reload operation across terminals, doors, or groups/rules.
 type ReloadResponse struct {
 	Added   int `json:"added"`

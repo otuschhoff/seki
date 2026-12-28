@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"time"
+	_ "time/tzdata" // embed IANA timezone database so Europe/Berlin works on Windows without ZONEINFO
 
 	"github.com/spf13/cobra"
 

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Windows runtime hardening, LegacyBridge conflict guard & `terminal reset` (`cmd/sekid`, `cmd/sekictl`, `TermProto`, `control`):**
+  - Embedded `time/tzdata` in `sekid` and `sekictl` so IANA timezones (e.g. `Europe/Berlin`) work out of the box on Windows Server without `ZONEINFO`, and disabled Windows UDP `SIO_UDP_CONNRESET` (`WSAECONNRESET` 10054) in `TermProto/socket_windows.go` to prevent read-error log floods when a terminal is offline.
+  - Added local LegacyBridge startup conflict detection (`cmd/sekid/conflict_check*.go`) refusing startup with `--bridge-config` when a running local LegacyBridge service/process or active TCP `:3005` booking listener is detected (with explicit `--allow-legacy-conflict` override).
+  - Exposed `POST /v1/terminals/{id}/reset` (`control.Client.ResetTerminal`) and `sekictl terminal reset <id>`, serialized `terminalActor.SendReset` through the actor goroutine, cleared `lastSentSeq = 0` alongside `lastRecvSeq = 0` on reboot/reset, and refreshed `peerAddr()` on every `DataEleven` retry attempt.
 - **Controller reset command & Windows cutover runbook (`TermProto`, `seki`, `docs/windows-cutover.md`):**
   - Added `TermProto.Engine.ResetTerminal` and `seki.Daemon.ResetTerminal` transmitting the 4-byte `BlockReset` (`0x0003`, `Seq=0`) frame to trigger an immediate controller `ConfigRequest` → `ConfigData` re-handshake (suppressed safely in read-only mode), plus `TermProto` conformity tests for `BlockReset`, `FlagSubtermSupport` `ConfigData` ranges, and interleaved full-duplex `DataEight` handling during in-flight `DataEleven` commands.
   - Added [docs/windows-cutover.md](docs/windows-cutover.md) covering Windows Service SCM deployment, least-privilege ACLs, `pktmon` passive shadow validation, single-terminal canary checklist, and rollback steps.

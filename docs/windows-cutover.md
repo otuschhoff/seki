@@ -176,8 +176,8 @@ New-NetFirewallRule -DisplayName "Seki TermProto UDP 30464" `
 ```
 
 Cutover sequence during a maintenance window:
-1. Stop and disable the legacy TermProto service (confirm UDP `30464` is free via `Get-NetUDPEndpoint -LocalPort 30464`).
-2. Start `sekid` (`Start-Service sekid`).
+1. Stop and disable the legacy TermProto service **and** legacy LegacyBridge service (confirm UDP `30464` and TCP `3005` are free via `Get-NetUDPEndpoint -LocalPort 30464` and `Get-NetTCPConnection -LocalPort 3005 -State Listen`). Note that `sekid.exe` with `--bridge-config` automatically checks local Windows services and TCP `:3005` at startup and refuses to start if a conflicting LegacyBridge is still running (override only if intentional via `--allow-legacy-conflict`).
+2. Start `sekid` (`Start-Service sekid`). Physical controllers do **not** require a reboot or automatic reset on cutover — `sekid` immediately echoes their live sequence numbers on `Status` → `LivePulse` and `DataEight` → `DataEightAck`. If any controller ever needs a clean remote resync (for example after changing serial `ConfigData` settings), run `sekictl.exe terminal reset <id>` to send a 4-byte `BlockReset` (`0x0003`) on demand.
 3. Verify all controllers report `Online = true` within one heartbeat cycle:
    ```powershell
    & "C:\Program Files\seki\sekictl.exe" check preflight

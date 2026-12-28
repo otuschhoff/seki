@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // embed IANA timezone database so Europe/Berlin works on Windows without ZONEINFO
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
@@ -25,19 +26,20 @@ import (
 var version = "0.5.25"
 
 type daemonFlags struct {
-	cfgPath        string
-	TimeAccessCfgPath string
-	controlSocket  string
-	foreground     bool
-	readOnly       bool
-	logLevel       string
-	logFormat      string
-	osLog          bool
-	syslogAddr     string
-	syslogNetwork  string
-	syslogFacility string
-	syslogTag      string
-	showVersion    bool
+	cfgPath             string
+	TimeAccessCfgPath      string
+	controlSocket       string
+	foreground          bool
+	readOnly            bool
+	allowOnlineConflict bool
+	logLevel            string
+	logFormat           string
+	osLog               bool
+	syslogAddr          string
+	syslogNetwork       string
+	syslogFacility      string
+	syslogTag           string
+	showVersion         bool
 }
 
 func main() {
@@ -50,6 +52,7 @@ func main() {
 	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
 	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
 	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals")
+	fs.BoolVar(&f.allowOnlineConflict, "allow-online-dienst-conflict", false, "Override startup safety check when a local LegacyBridge service or TCP :3005 listener is detected")
 	fs.StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
 	fs.StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
 	fs.BoolVar(&f.osLog, "os-log", true, "Enable native OS logging (Windows Event Log / systemd journald)")
@@ -119,6 +122,12 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 	accCfg, err := TimeAccess.LoadConfig(f.TimeAccessCfgPath)
 	if err != nil {
 		return TimeAccessRuntime{}, fmt.Errorf("load TimeAccess config: %w", err)
+	}
+	if conflictErr := checkLocalLegacyBridgeConflict(ctx, cfg, accCfg, defaultLegacyBridgeProbeDeps()); conflictErr != nil {
+		if !f.allowOnlineConflict {
+			return TimeAccessRuntime{}, conflictErr
+		}
+		logger.WarnContext(ctx, "starting despite detected local LegacyBridge conflict (--allow-legacy-conflict)", "err", conflictErr)
 	}
 	if accCfg.Mode == TimeAccess.ModeInMemory && accCfg.Seki == nil {
 		cfgCopy := cfg

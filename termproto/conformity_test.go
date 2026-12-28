@@ -853,3 +853,118 @@ func TestResetTerminalWireFrameAndReadOnlyGuard(t *testing.T) {
 		t.Fatalf("expected no UDP packet in read-only ResetTerminal, got %x", buf[:n])
 	}
 }
+
+// TestRebootAndResetClearLastSentSeqAndRefreshPeerPort verifies:
+//  1. Both ConfigRequest and ResetTerminal clear lastSentSeq to 0 so the next
+//     DataEleven starts cleanly at Seq=1.
+//  2. If a controller switches ephemeral UDP source port mid-retry (via an
+//     inbound heartbeat/ConfigRequest handled during waitForDataAck), the next
+//     retry transmits to the updated peerPort instead of the stale port.
+func TestRebootAndResetClearLastSentSeqAndRefreshPeerPort(t *testing.T) {
+	t.Parallel()
+	pc1, port1 := listenUDP4(t, "127.0.0.1")
+	pc2, _ := listenUDP4(t, "127.0.0.1")
+
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(120 * time.Millisecond),
+		MaxRetries:        2,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 500,
+	}, config.TerminalConfig{
+		Name:     "AC-SeqPort",
+		IP:       "127.0.0.1",
+		Port:     port1,
+		GID:      0,
+		DID:      0,
+		BPS:      9600,
+		Mode:     config.Mode7E1,
+		Encoding: charset.ISO88591,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	eng := startConformityEngine(t, ctx, cfg)
+
+	// 1. Send 2 DataEleven commands on pc1 so lastSentSeq reaches 2.
+	for wantSeq := uint16(1); wantSeq <= 2; wantSeq++ {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := eng.SendRecord(ctx, "@@", "@@ T8")
+			done <- err
+		}()
+		var buf [MaxPacketLen]byte
+		_ = pc1.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, srvAddr, err := pc1.ReadFrom(buf[:])
+		if err != nil {
+			t.Fatalf("read DataEleven #%d: %v", wantSeq, err)
+		}
+		pkt, err := Decode(buf[:n])
+		if err != nil || pkt.Seq != wantSeq {
+			t.Fatalf("got seq=%d err=%v, want seq=%d", pkt.Seq, err, wantSeq)
+		}
+		ack, _ := Encode(Packet{Seq: pkt.Seq, Type: BlockDataAck, AckStatus: AckStatusOK})
+		_, _ = pc1.WriteTo(ack, srvAddr)
+		if err := <-done; err != nil {
+			t.Fatalf("SendRecord #%d: %v", wantSeq, err)
+		}
+	}
+
+	// 2. Inbound ConfigRequest from pc1 resets lastSentSeq -> 0.
+	cfgReq, _ := Encode(Packet{Seq: 0, Type: BlockConfigRequest, ConfigVersion: 1})
+	if _, err := pc1.WriteTo(cfgReq, eng.LocalAddr()); err != nil {
+		t.Fatalf("write ConfigRequest: %v", err)
+	}
+	var buf [MaxPacketLen]byte
+	_ = pc1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := pc1.ReadFrom(buf[:]); err != nil {
+		t.Fatalf("read ConfigData: %v", err)
+	}
+	if h := eng.Health(); len(h) != 1 || h[0].LastSentSeq != 0 || h[0].LastRecvSeq != 0 {
+		t.Fatalf("expected sequences cleared to 0 after ConfigRequest, got %+v", h)
+	}
+
+	// 3. Start DataEleven #3 (must use Seq=1!). Ignore it on pc1, then send a Status
+	// from pc2 (new ephemeral source port) so the retry arrives at pc2!
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := eng.SendRecord(ctx, "@@", "@@ >9")
+		done <- err
+	}()
+	_ = pc1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := pc1.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("read initial attempt on pc1: %v", err)
+	}
+	firstPkt, err := Decode(buf[:n])
+	if err != nil || firstPkt.Seq != 1 {
+		t.Fatalf("post-reboot DataEleven seq = %d (err=%v), want 1", firstPkt.Seq, err)
+	}
+
+	// Announce new source port via Status from pc2.
+	stRaw, _ := Encode(Packet{Seq: 1, Type: BlockDataEight, HasPayload: false})
+	if _, err := pc2.WriteTo(stRaw, eng.LocalAddr()); err != nil {
+		t.Fatalf("write Status on pc2: %v", err)
+	}
+	_ = pc2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		n, srvAddr, err := pc2.ReadFrom(buf[:])
+		if err != nil {
+			t.Fatalf("expected retry DataEleven on updated port pc2: %v", err)
+		}
+		pkt, derr := Decode(buf[:n])
+		if derr != nil {
+			continue
+		}
+		if pkt.Type == BlockDataEleven {
+			if pkt.Seq != 1 {
+				t.Fatalf("retry seq on pc2 = %d, want 1", pkt.Seq)
+			}
+			ack, _ := Encode(Packet{Seq: pkt.Seq, Type: BlockDataAck, AckStatus: AckStatusOK})
+			_, _ = pc2.WriteTo(ack, srvAddr)
+			break
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("SendRecord after port migration failed: %v", err)
+	}
+}

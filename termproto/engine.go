@@ -152,6 +152,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen udp %q: %w", e.cfg.UDPListen, err)
 	}
+	disableUDPConnReset(conn)
 	e.conn.Store(conn)
 	e.started = true
 
