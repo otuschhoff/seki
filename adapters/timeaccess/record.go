@@ -86,7 +86,7 @@ type BookingLayout struct {
 	ErrorBytePos   int      `json:"error_byte_pos"`  // default 17
 	CompanyPos     int      `json:"company_pos"`     // default 18
 	CompanyLen     int      `json:"company_len"`     // default 7
-	BadgePos       int      `json:"badge_pos"`       // default 27
+	BadgePos       int      `json:"badge_pos"`       // default 26
 	BadgeLen       int      `json:"badge_len"`       // default 5
 	AccessCodes    []string `json:"access_codes"`    // default ["A0", "a0"]
 	TimeCodes      []string `json:"time_codes"`      // default ["B0","B1","B2","B3","B4","B5","B6","BA","BB"]
@@ -235,13 +235,20 @@ func ParseBooking(raw string, layout BookingLayout, loc *time.Location) (ParsedB
 	dy, err3 := strconv.Atoi(dyStr)
 	hr, err4 := strconv.Atoi(hrStr)
 	mn, err5 := strconv.Atoi(mnStr)
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil ||
+		yr < 0 || mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr < 0 || hr > 23 || mn < 0 || mn > 59 {
 		return ParsedBooking{}, fmt.Errorf("invalid timestamp fields (%s-%s-%s %s:%s) in %q", yrStr, moStr, dyStr, hrStr, mnStr, line)
 	}
 	if layout.YearLen == twoDigitFieldLen {
 		yr += centuryOffset
 	}
 	ts := time.Date(yr, time.Month(mo), dy, hr, mn, 0, 0, loc)
+	// Reject impossible calendar dates (e.g. Feb 30, Apr 31) that time.Date
+	// would otherwise roll forward silently. Checking Year/Month/Day (rather
+	// than Hour) preserves compatibility with local DST spring-forward gaps.
+	if ts.Year() != yr || int(ts.Month()) != mo || ts.Day() != dy {
+		return ParsedBooking{}, fmt.Errorf("invalid calendar date (%04d-%02d-%02d) in %q", yr, mo, dy, line)
+	}
 
 	return ParsedBooking{
 		Kind:        kind,

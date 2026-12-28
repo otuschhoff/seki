@@ -231,6 +231,9 @@ func (b *Bridge) appendAuditLine(line string) {
 	}
 	if _, err := b.auditFile.WriteString(line + "\r\n"); err != nil {
 		b.logger.Warn("failed writing booking audit log", "day", day, "err", err)
+		_ = b.auditFile.Close()
+		b.auditFile = nil
+		b.auditDay = ""
 	}
 }
 
@@ -246,7 +249,7 @@ func (b *Bridge) closeAuditFile() {
 	}
 }
 
-// SyncNow executes a full LegacyBridge provisioning provisioning cycle:
+// SyncNow executes a full TimeAccess provisioning cycle:
 // MasterRecordDownload (SEND.REC) -> TransparentDataDownload (PARA.rec) ->
 // DateTimeWrite -> DaylightSavingTime -> ParameterDownload (ZUTRITT.<TEINDEX>).
 func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) error {

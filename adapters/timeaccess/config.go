@@ -30,7 +30,7 @@ const (
 	ModeNetwork TransportMode = "network"
 )
 
-// Config configures the Legacy Bridge bridge.
+// Config configures the TimeAccess SQL bridge.
 type Config struct {
 	Mode TransportMode `json:"mode"` // "inmem" (default) or "network"
 
@@ -247,8 +247,11 @@ func (c Config) Validate() error {
 	if c.OrderPollTimeout <= 0 {
 		return errors.New("order_poll_timeout must be > 0")
 	}
-	if strings.ContainsAny(c.AuditFilePrefix, `/\`) || strings.Contains(c.AuditFilePrefix, "..") {
-		return fmt.Errorf("invalid audit_file_prefix %q: must not contain path separators", c.AuditFilePrefix)
+	if c.BufferReplayInterval < 0 {
+		return errors.New("buffer_replay_interval must be >= 0")
+	}
+	if strings.ContainsAny(c.AuditFilePrefix, "/\\\x00\r\n") || strings.Contains(c.AuditFilePrefix, "..") {
+		return fmt.Errorf("invalid audit_file_prefix %q: must not contain path separators or control characters", c.AuditFilePrefix)
 	}
 	return nil
 }

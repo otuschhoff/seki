@@ -379,3 +379,48 @@ func TestBuildMasterRecordBatchesConformity(t *testing.T) {
 		t.Fatalf("unexpected EA (WIDE-TERM) Y0 record: %q (len=%d)", ea[1], len(ea[1]))
 	}
 }
+
+func TestParseBookingRejectsInvalidCalendarTimestampsAndConfigBounds(t *testing.T) {
+	t.Parallel()
+
+	layout := DefaultBookingLayout()
+	// Valid leap day (2024-02-29) succeeds.
+	if _, err := ParseBooking("@@0B112402290830002001>?600113", layout, time.UTC); err != nil {
+		t.Fatalf("expected valid leap day booking to parse, got %v", err)
+	}
+	// Invalid months, days, hours, minutes, and impossible calendar dates (Feb 30, Feb 29 non-leap, Apr 31) fail closed.
+	badTimestamps := []struct {
+		name string
+		rec  string
+	}{
+		{"month 00", "@@0B112600150830002001>?600113"},
+		{"month 13", "@@0B112613150830002001>?600113"},
+		{"day 00", "@@0B112612000830002001>?600113"},
+		{"day 32", "@@0B112612320830002001>?600113"},
+		{"hour 24", "@@0B112612152430002001>?600113"},
+		{"minute 60", "@@0B112612150860002001>?600113"},
+		{"Feb 30 rollover", "@@0B112602300830002001>?600113"},
+		{"Feb 29 non-leap year", "@@0B112602290830002001>?600113"},
+		{"Apr 31 rollover", "@@0B112604310830002001>?600113"},
+		{"negative month", "@@0B1126-1150830002001>?600113"},
+	}
+	for _, tc := range badTimestamps {
+		if got, err := ParseBooking(tc.rec, layout, time.UTC); err == nil {
+			t.Errorf("%s: ParseBooking(%q) unexpectedly succeeded with ts=%v", tc.name, tc.rec, got.Timestamp)
+		}
+	}
+
+	// Config.Validate rejects NUL/CR/LF in audit_file_prefix and negative buffer_replay_interval.
+	for _, badPfx := range []string{"bad\x00pfx", "bad\npfx", "bad\rpfx", "../escape", "sub/dir"} {
+		cfg := DefaultConfig(ModeInMemory)
+		cfg.AuditFilePrefix = badPfx
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("expected Validate() to reject audit_file_prefix=%q", badPfx)
+		}
+	}
+	negBufCfg := DefaultConfig(ModeInMemory)
+	negBufCfg.BufferReplayInterval = -1
+	if err := negBufCfg.Validate(); err == nil {
+		t.Fatal("expected Validate() to reject negative buffer_replay_interval")
+	}
+}

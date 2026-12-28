@@ -333,17 +333,19 @@ func appendDiffSamples(dst []diffSampleRow, check, source string, items []string
 }
 
 func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("stat %q: %w", path, err)
-	}
-	if info.Size() > maxBytes {
-		return nil, fmt.Errorf("file %q size %d bytes exceeds limit %d bytes", path, info.Size(), maxBytes)
-	}
 	//nolint:gosec // G304: path is an operator-supplied CLI diff artifact path
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	// Bound the read directly via LimitReader (avoiding Stat->ReadFile TOCTOU).
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %q: %w", path, err)
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds limit %d bytes", path, maxBytes)
 	}
 	return raw, nil
 }

@@ -129,4 +129,16 @@ func TestCLI_DebugDiffSync_BookingsOffline(t *testing.T) {
 	if !strings.Contains(out, "Bookings Replay") || !strings.Contains(out, "PASS") {
 		t.Fatalf("expected PASS in output, got: %s", out)
 	}
+
+	// Verify readBoundedFile enforces exact byte limits cleanly without Stat TOCTOU.
+	exactPath := filepath.Join(tmp, "exact.dat")
+	if err := os.WriteFile(exactPath, []byte("12345"), 0o600); err != nil {
+		t.Fatalf("WriteFile exact: %v", err)
+	}
+	if raw, rerr := readBoundedFile(exactPath, 5); rerr != nil || string(raw) != "12345" {
+		t.Fatalf("readBoundedFile(exact=5) = (%q, %v)", raw, rerr)
+	}
+	if _, rerr := readBoundedFile(exactPath, 4); rerr == nil || !strings.Contains(rerr.Error(), "exceeds limit") {
+		t.Fatalf("expected limit error for 5B file with 4B cap, got %v", rerr)
+	}
 }
