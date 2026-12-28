@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"runtime/debug"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	// Shared go-mssqldb DSN authentication parameter names and values (also used by ad_lookup.go).
 	dsnParamAuthenticator = "authenticator"
 	dsnAuthKrb5           = "krb5"
 	dsnAuthWinSSPI        = "winsspi"
@@ -42,7 +43,8 @@ const (
 
 //nolint:gochecknoinits // registers the adkit Kerberos provider with go-mssqldb integratedauth at import time
 func init() {
-	if err := integratedauth.SetIntegratedAuthenticationProvider(dsnAuthKrb5, newKrb5AuthProvider()); err != nil {
+	provider := &krb5AuthProvider{pool: adcli.NewGSSAPIPool(adcli.GSSAPIPoolOptions{})}
+	if err := integratedauth.SetIntegratedAuthenticationProvider(dsnAuthKrb5, provider); err != nil {
 		panic(fmt.Errorf("register %s integratedauth provider: %w", dsnAuthKrb5, err))
 	}
 }
@@ -64,15 +66,13 @@ type krb5Login struct {
 // krb5AuthProvider implements [integratedauth.Provider] backed by a bounded,
 // singleflight-coalesced [*adcli.GSSAPIPool] so pooled database/sql connections
 // share AD-DNS discovery, cached canonical SPNs, and TGT/service tickets.
+// Because go-mssqldb's global integratedauth registry has no unregister or
+// shutdown hook, the registered pool is intentionally process-scoped.
 type krb5AuthProvider struct {
 	pool *adcli.GSSAPIPool
 }
 
 var _ integratedauth.Provider = (*krb5AuthProvider)(nil)
-
-func newKrb5AuthProvider() *krb5AuthProvider {
-	return &krb5AuthProvider{pool: adcli.NewGSSAPIPool(adcli.GSSAPIPoolOptions{})}
-}
 
 //nolint:ireturn // implements go-mssqldb integratedauth.Provider signature
 func (p *krb5AuthProvider) GetIntegratedAuthenticator(cfg msdsn.Config) (integratedauth.IntegratedAuthenticator, error) {
@@ -87,13 +87,19 @@ type krb5Auth struct {
 	pool  *adcli.GSSAPIPool
 	login krb5Login
 
-	mu        sync.Mutex
-	initiator *adcli.GSSAPIInitiator
+	mu             sync.Mutex
+	freed          bool
+	cancelInFlight context.CancelFunc
+	initiator      *adcli.GSSAPIInitiator
 }
 
 var _ integratedauth.IntegratedAuthenticator = (*krb5Auth)(nil)
 
 func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
+	authTimeout := krb5DefaultAuthTimeout
+	if cfg.DialTimeout > 0 {
+		authTimeout = min(max(cfg.DialTimeout, krb5MinAuthTimeout), krb5MaxAuthTimeout)
+	}
 	login := krb5Login{
 		configFile:   strings.TrimSpace(cfg.Parameters[krb5ParamConfigFile]),
 		keytabFile:   strings.TrimSpace(cfg.Parameters[krb5ParamKeytabFile]),
@@ -103,50 +109,79 @@ func parseKrb5Login(cfg msdsn.Config) (krb5Login, error) {
 		password:     cfg.Password,
 		serverSPN:    deriveServerSPN(cfg),
 		dnsLookupKDC: true,
-		authTimeout:  clampAuthTimeout(cfg.DialTimeout),
+		authTimeout:  authTimeout,
 	}
 
-	if login.realm == "" {
-		if user, rlm, ok := strings.Cut(login.username, "@"); ok {
-			login.username = strings.TrimSpace(user)
-			login.realm = strings.TrimSpace(rlm)
+	if strings.ContainsRune(login.configFile, 0) {
+		return krb5Login{}, fmt.Errorf("invalid %q parameter: contains NUL byte", krb5ParamConfigFile)
+	}
+	if login.serverSPN != "" {
+		if _, err := adkrb.ValidateSPN(login.serverSPN); err != nil {
+			return krb5Login{}, fmt.Errorf("invalid SQL server SPN %q: %w", login.serverSPN, err)
 		}
 	}
-	if login.realm != "" {
-		normRealm, err := adkrb.ValidateRealm(login.realm)
-		if err != nil {
-			return krb5Login{}, fmt.Errorf("invalid kerberos realm %q: %w", login.realm, err)
-		}
-		login.realm = normRealm
+
+	if err := normalizeLoginRealm(&login); err != nil {
+		return krb5Login{}, err
 	}
 	if dom, err := hostinfo.ResolveDomain(login.realm, cfg.Host); err == nil {
 		login.domain = dom
 	}
 
-	if v, ok := cfg.Parameters[krb5ParamDNSLookupKDC]; ok {
+	if err := parseKrb5TransportParams(cfg.Parameters, &login); err != nil {
+		return krb5Login{}, err
+	}
+	return login, nil
+}
+
+func normalizeLoginRealm(login *krb5Login) error {
+	if user, userRealm, hasAt := strings.Cut(login.username, "@"); hasAt {
+		user = strings.TrimSpace(user)
+		userRealm = strings.TrimSpace(userRealm)
+		if login.realm != "" && !strings.EqualFold(userRealm, login.realm) {
+			return fmt.Errorf("kerberos username realm %q does not match %s %q", userRealm, krb5ParamRealm, login.realm)
+		}
+		login.username = user
+		if login.realm == "" {
+			login.realm = userRealm
+		}
+	}
+	if login.realm != "" {
+		normRealm, err := adkrb.ValidateRealm(login.realm)
+		if err != nil {
+			return fmt.Errorf("invalid kerberos realm %q: %w", login.realm, err)
+		}
+		login.realm = normRealm
+	}
+	return nil
+}
+
+func parseKrb5TransportParams(params map[string]string, login *krb5Login) error {
+	if v, ok := params[krb5ParamDNSLookupKDC]; ok {
 		parsed, err := strconv.ParseBool(strings.TrimSpace(v))
 		if err != nil {
-			return krb5Login{}, fmt.Errorf("invalid %q parameter %q: %w", krb5ParamDNSLookupKDC, v, err)
+			return fmt.Errorf("invalid %q parameter %q: %w", krb5ParamDNSLookupKDC, v, err)
 		}
 		login.dnsLookupKDC = parsed
 		login.dnsLookupKDCSet = true
 	}
 	if login.dnsLookupKDCSet && !login.dnsLookupKDC && login.configFile == "" {
-		return krb5Login{}, fmt.Errorf("%s=false requires %s to specify static KDCs", krb5ParamDNSLookupKDC, krb5ParamConfigFile)
+		return fmt.Errorf("%s=false requires %s to specify static KDCs", krb5ParamDNSLookupKDC, krb5ParamConfigFile)
 	}
 	// Validate legacy krb5-udppreferencelimit for DSN backwards compatibility;
 	// adkit/kerberos uses RFC 4120 TCP KDC transport by design to avoid UDP PAC fragmentation.
-	if v, ok := cfg.Parameters[krb5ParamUDPPreferenceLimit]; ok {
+	if v, ok := params[krb5ParamUDPPreferenceLimit]; ok {
 		parsed, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil || parsed < 0 {
-			return krb5Login{}, fmt.Errorf("invalid %q parameter %q (expected non-negative integer)", krb5ParamUDPPreferenceLimit, v)
+			return fmt.Errorf("invalid %q parameter %q (expected non-negative integer)", krb5ParamUDPPreferenceLimit, v)
 		}
 	}
-	return login, nil
+	return nil
 }
 
 // deriveServerSPN returns cfg.ServerSPN when explicitly supplied, or derives
-// the standard MS-TDS SQL Server SPN:
+// the standard MS-TDS SQL Server SPN matching go-mssqldb's generateSpn:
+//   - Loopback IPs (127.0.0.1 / ::1) resolve to [os.Hostname]
 //   - Named instance: "MSSQLSvc/<host>:<instance>"
 //   - TCP port (default 1433): "MSSQLSvc/<host>:<port>"
 func deriveServerSPN(cfg msdsn.Config) string {
@@ -157,6 +192,11 @@ func deriveServerSPN(cfg msdsn.Config) string {
 	if host == "" {
 		return ""
 	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+			host = strings.TrimSpace(hn)
+		}
+	}
 	if inst := strings.TrimSpace(cfg.Instance); inst != "" {
 		return mssqlSPNPrefix + host + ":" + inst
 	}
@@ -165,13 +205,6 @@ func deriveServerSPN(cfg msdsn.Config) string {
 		port = mssqlDefaultPort
 	}
 	return mssqlSPNPrefix + net.JoinHostPort(host, strconv.FormatUint(port, 10))
-}
-
-func clampAuthTimeout(dialTimeout time.Duration) time.Duration {
-	if dialTimeout <= 0 {
-		return krb5DefaultAuthTimeout
-	}
-	return min(max(dialTimeout, krb5MinAuthTimeout), krb5MaxAuthTimeout)
 }
 
 // credentialConfig builds an adcli.CredentialConfig shared by both SQL Server
@@ -199,41 +232,73 @@ func (l krb5Login) gssapiOptions() adcli.GSSAPIOptions {
 		timeout = krb5DefaultAuthTimeout
 	}
 	return adcli.GSSAPIOptions{
-		Client:            adcli.ClientConfig{Domain: l.domain},
-		Credentials:       l.credentialConfig(),
-		ConfigFile:        l.configFile,
-		ForceDNSLookupKDC: l.dnsLookupKDCSet && l.dnsLookupKDC,
-		CanonicalizeSPN:   true,
-		Timeout:           timeout,
+		Client:             adcli.ClientConfig{Domain: l.domain},
+		Credentials:        l.credentialConfig(),
+		ConfigFile:         l.configFile,
+		ForceDNSLookupKDC:  l.dnsLookupKDCSet && l.dnsLookupKDC,
+		DisableDNSFallback: l.dnsLookupKDCSet && !l.dnsLookupKDC,
+		CanonicalizeSPN:    true,
+		Timeout:            timeout,
 	}
 }
 
+// InitialBytes acquires a Kerberos GSSAPI initial token without holding k.mu
+// across blocking DNS/KDC network I/O, so concurrent [krb5Auth.Free] calls
+// cancel an in-flight handshake immediately instead of blocking for the timeout.
 func (k *krb5Auth) InitialBytes() ([]byte, error) {
 	if k == nil {
 		return nil, errors.New("krb5: authenticator is nil")
 	}
 	return recoverKrb5Error(func() ([]byte, error) {
 		k.mu.Lock()
-		defer k.mu.Unlock()
-
-		k.closeInitiatorLocked()
-
+		if k.freed {
+			k.mu.Unlock()
+			return nil, errors.New("krb5: authenticator already freed")
+		}
+		prevInitr := k.initiator
+		k.initiator = nil
+		prevCancel := k.cancelInFlight
+		// go-mssqldb's IntegratedAuthenticator.InitialBytes takes no context;
+		// adcli.GSSAPIInitiator enforces opts.Timeout internally while this
+		// cancellable context lets Free() abort an in-flight exchange immediately.
+		authCtx, cancel := context.WithCancel(context.Background())
+		k.cancelInFlight = cancel
 		opts := k.login.gssapiOptions()
-		initr, err := k.pool.NewInitiator(opts)
-		if err != nil {
-			return nil, fmt.Errorf("krb5: %w", err)
-		}
-		authCtx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
-		defer cancel()
-		tok, err := initr.InitialToken(authCtx, k.login.serverSPN)
-		if err != nil {
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), krb5CloseTimeout)
-			_ = initr.Close(closeCtx)
-			closeCancel()
-			return nil, fmt.Errorf("krb5: %w", err)
-		}
-		k.initiator = initr
+		serverSPN := k.login.serverSPN
+		pool := k.pool
+		// Drop password string reference for GC as soon as options are snapshotted
+		// (Go strings are immutable and cannot be zeroed in-place).
 		k.login.password = ""
+		k.mu.Unlock()
+
+		if prevCancel != nil {
+			prevCancel()
+		}
+		closeGSSAPIInitiator(prevInitr)
+
+		initr, err := pool.NewInitiator(opts)
+		var tok []byte
+		if err == nil {
+			tok, err = initr.InitialToken(authCtx, serverSPN)
+		}
+
+		k.mu.Lock()
+		k.cancelInFlight = nil
+		freed := k.freed
+		if err == nil && !freed {
+			k.initiator = initr
+		}
+		k.mu.Unlock()
+		cancel()
+
+		if err != nil {
+			closeGSSAPIInitiator(initr)
+			return nil, fmt.Errorf("krb5: %w", err)
+		}
+		if freed {
+			closeGSSAPIInitiator(initr)
+			return nil, errors.New("krb5: authenticator freed during handshake")
+		}
 		return tok, nil
 	})
 }
@@ -246,7 +311,10 @@ func (k *krb5Auth) NextBytes(in []byte) ([]byte, error) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		if k.initiator == nil {
-			return nil, nil
+			if len(in) == 0 {
+				return nil, nil
+			}
+			return nil, errors.New("krb5: NextBytes called without an active GSSAPI context")
 		}
 		out, err := k.initiator.Step(in)
 		if err != nil {
@@ -261,18 +329,27 @@ func (k *krb5Auth) Free() {
 		return
 	}
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.closeInitiatorLocked()
+	k.freed = true
+	cancel := k.cancelInFlight
+	k.cancelInFlight = nil
+	initr := k.initiator
+	k.initiator = nil
 	k.login.password = ""
+	k.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	closeGSSAPIInitiator(initr)
 }
 
-func (k *krb5Auth) closeInitiatorLocked() {
-	if k.initiator != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), krb5CloseTimeout)
-		_ = k.initiator.Close(closeCtx)
-		cancel()
-		k.initiator = nil
+func closeGSSAPIInitiator(initr *adcli.GSSAPIInitiator) {
+	if initr == nil {
+		return
 	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), krb5CloseTimeout)
+	_ = initr.Close(closeCtx)
+	cancel()
 }
 
 func recoverKrb5Error(fn func() ([]byte, error)) ([]byte, error) {
@@ -284,7 +361,8 @@ func recoverKrb5Error(fn func() ([]byte, error)) ([]byte, error) {
 		defer func() {
 			if r := recover(); r != nil {
 				out = nil
-				err = fmt.Errorf("krb5: recovered panic: %v\n%s", r, string(debug.Stack()))
+				// Keep the returned error single-line so stack paths are not leaked into CLI/API error tables.
+				err = fmt.Errorf("krb5: recovered panic: %v", r)
 			}
 		}()
 		out, err = fn()

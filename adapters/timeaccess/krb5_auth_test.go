@@ -3,6 +3,7 @@ package timeaccess
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +80,25 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		t.Fatalf("unexpected parsed login: %+v", login)
 	}
 
-	// 2. SPN derivation matrix: explicit ServerSPN, custom port, named instance, IPv6, empty host.
+	// 2. Matching user@realm + krb5-realm normalizes cleanly; conflicting realms fail fast.
+	matchedLogin, err := parseKrb5Login(msdsn.Config{
+		User:       "svc_seki@corp.example.com",
+		Host:       "sql01.corp.example.com",
+		Parameters: map[string]string{krb5ParamRealm: "CORP.EXAMPLE.COM"},
+	})
+	if err != nil || matchedLogin.username != "svc_seki" || matchedLogin.realm != "CORP.EXAMPLE.COM" {
+		t.Fatalf("matching user@realm + krb5-realm = (%+v, %v)", matchedLogin, err)
+	}
+	if _, err := parseKrb5Login(msdsn.Config{
+		User:       "svc_seki@OTHER.EXAMPLE.COM",
+		Host:       "sql01.corp.example.com",
+		Parameters: map[string]string{krb5ParamRealm: "CORP.EXAMPLE.COM"},
+	}); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected realm mismatch error, got %v", err)
+	}
+
+	// 3. SPN derivation matrix: explicit ServerSPN, custom port, named instance, IPv6, loopback, empty host.
+	localHost, _ := os.Hostname()
 	spnCases := []struct {
 		name string
 		cfg  msdsn.Config
@@ -91,21 +110,52 @@ func TestParseKrb5Login_Conformity(t *testing.T) {
 		{name: "IPv6 host bracketed", cfg: msdsn.Config{Host: "2001:db8::10", Port: 1433}, want: "MSSQLSvc/[2001:db8::10]:1433"},
 		{name: "empty host yields empty SPN", cfg: msdsn.Config{}, want: ""},
 	}
+	if strings.TrimSpace(localHost) != "" {
+		spnCases = append(spnCases,
+			struct {
+				name string
+				cfg  msdsn.Config
+				want string
+			}{name: "IPv4 loopback resolves to hostname", cfg: msdsn.Config{Host: "127.0.0.1", Port: 1433}, want: "MSSQLSvc/" + strings.TrimSpace(localHost) + ":1433"},
+			struct {
+				name string
+				cfg  msdsn.Config
+				want string
+			}{name: "IPv6 loopback resolves to hostname", cfg: msdsn.Config{Host: "::1", Port: 1433}, want: "MSSQLSvc/" + strings.TrimSpace(localHost) + ":1433"},
+		)
+	}
 	for _, tc := range spnCases {
 		if got := deriveServerSPN(tc.cfg); got != tc.want {
 			t.Errorf("%s: deriveServerSPN = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
-	// 3. DialTimeout clamping.
-	if got := clampAuthTimeout(0); got != krb5DefaultAuthTimeout {
-		t.Fatalf("clampAuthTimeout(0) = %v, want %v", got, krb5DefaultAuthTimeout)
+	// 4. DialTimeout clamping via parseKrb5Login.
+	for _, tc := range []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{0, krb5DefaultAuthTimeout},
+		{50 * time.Millisecond, krb5MinAuthTimeout},
+		{10 * time.Minute, krb5MaxAuthTimeout},
+		{25 * time.Second, 25 * time.Second},
+	} {
+		parsed, perr := parseKrb5Login(msdsn.Config{Host: "sql01.corp.example.com", DialTimeout: tc.in})
+		if perr != nil || parsed.authTimeout != tc.want {
+			t.Fatalf("DialTimeout(%v) = (%v, %v), want %v", tc.in, parsed.authTimeout, perr, tc.want)
+		}
 	}
-	if got := clampAuthTimeout(50 * time.Millisecond); got != krb5MinAuthTimeout {
-		t.Fatalf("clampAuthTimeout(50ms) = %v, want %v", got, krb5MinAuthTimeout)
+
+	// 5. Reject NUL bytes in krb5-configfile and control characters in ServerSPN early.
+	if _, err := parseKrb5Login(msdsn.Config{
+		Parameters: map[string]string{krb5ParamConfigFile: "bad\x00path.ini"},
+	}); err == nil {
+		t.Fatal("expected error for NUL byte in krb5-configfile")
 	}
-	if got := clampAuthTimeout(10 * time.Minute); got != krb5MaxAuthTimeout {
-		t.Fatalf("clampAuthTimeout(10m) = %v, want %v", got, krb5MaxAuthTimeout)
+	if _, err := parseKrb5Login(msdsn.Config{
+		ServerSPN: "MSSQLSvc/bad\r\nhost:1433",
+	}); err == nil {
+		t.Fatal("expected error for control characters in ServerSPN")
 	}
 
 	// 4. Legacy krb5-udppreferencelimit accepts non-negative ints, rejects negative or non-numeric.
@@ -257,7 +307,26 @@ func TestBuildAdkitSQLAuthPlan(t *testing.T) {
 		t.Fatalf("expected AD DNS discovery plan when krb5-dnslookupkdc=true, got %+v", dnsPlan)
 	}
 
-	// 7. Missing explicit krb5-configfile and invalid realm fail closed.
+	// 7. krb5-dnslookupkdc=false + krb5.ini without matching [realms] KDCs fails closed (no silent DNS fallback).
+	noKDCINI := filepath.Join(t.TempDir(), "no_kdcs.ini")
+	if err := os.WriteFile(noKDCINI, []byte("[libdefaults]\n  default_realm = CORP.EXAMPLE.COM\n  dns_lookup_kdc = false\n"), 0o600); err != nil {
+		t.Fatalf("write no_kdcs.ini: %v", err)
+	}
+	loginNoFallback, err := parseKrb5Login(msdsn.Config{
+		Parameters: map[string]string{
+			krb5ParamConfigFile:   noKDCINI,
+			krb5ParamKeytabFile:   ktPath,
+			krb5ParamDNSLookupKDC: "false",
+		},
+	})
+	if err != nil {
+		t.Fatalf("parseKrb5Login no fallback: %v", err)
+	}
+	if _, err := adcli.PlanGSSAPI(loginNoFallback.gssapiOptions()); err == nil {
+		t.Fatal("expected PlanGSSAPI to fail closed when krb5-dnslookupkdc=false and krb5.ini has no KDCs")
+	}
+
+	// 8. Missing explicit krb5-configfile and invalid realm fail closed.
 	if _, err := adcli.PlanGSSAPI((krb5Login{configFile: filepath.Join(t.TempDir(), "missing.ini")}).gssapiOptions()); err == nil {
 		t.Fatal("expected error for missing explicit krb5-configfile")
 	}
@@ -281,10 +350,13 @@ func TestKrb5Auth_LifecyclePanicRecoveryAndBounds(t *testing.T) {
 	}
 	nilAuth.Free()
 
-	// 2. NextBytes before InitialBytes returns (nil, nil).
+	// 2. Out-of-order NextBytes: empty slice is a no-op, non-empty token fails closed.
 	a := &krb5Auth{login: krb5Login{password: "top-secret"}}
-	if out, err := a.NextBytes([]byte{0x60, 0x01}); err != nil || out != nil {
-		t.Fatalf("NextBytes before InitialBytes = (%v, %v), want (nil, nil)", out, err)
+	if out, err := a.NextBytes(nil); err != nil || out != nil {
+		t.Fatalf("NextBytes(nil) before InitialBytes = (%v, %v), want (nil, nil)", out, err)
+	}
+	if _, err := a.NextBytes([]byte{0x60, 0x01}); err == nil || !strings.Contains(err.Error(), "without an active GSSAPI context") {
+		t.Fatalf("expected fail-closed error for non-empty NextBytes before InitialBytes, got %v", err)
 	}
 
 	// 3. Oversized >1 MiB server token is rejected fail-closed via adkit GSSAPIInitiator.Step.
@@ -300,18 +372,100 @@ func TestKrb5Auth_LifecyclePanicRecoveryAndBounds(t *testing.T) {
 		t.Fatalf("expected oversized NextBytes rejection, got %v", err)
 	}
 
-	// 4. Free closes initiator, wipes plaintext password, and is idempotent.
+	// 4. Free closes initiator, drops plaintext password, is idempotent, and blocks subsequent InitialBytes.
 	a.Free()
 	a.Free()
 	if a.login.password != "" || a.initiator != nil {
-		t.Fatal("expected Free to wipe plaintext password and clear initiator")
+		t.Fatal("expected Free to clear plaintext password and initiator")
+	}
+	if _, err := a.InitialBytes(); err == nil || !strings.Contains(err.Error(), "already freed") {
+		t.Fatalf("expected post-Free InitialBytes rejection, got %v", err)
 	}
 
-	// 5. recoverKrb5Error converts panics into descriptive errors with stack traces.
+	// 5. recoverKrb5Error converts panics into a single-line error (no multi-line stack leak).
 	if _, err := recoverKrb5Error(func() ([]byte, error) {
 		panic("simulated gssapi panic")
-	}); err == nil || !strings.Contains(err.Error(), "recovered panic") {
-		t.Fatalf("expected recovered panic error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "recovered panic") || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("expected single-line recovered panic error, got %q", err)
+	}
+}
+
+// TestKrb5Auth_FreeCancelsInFlightInitialBytes verifies that calling Free()
+// concurrently while InitialBytes() is blocked waiting on an unresponsive KDC
+// cancels the handshake promptly instead of blocking behind k.mu for the full
+// auth timeout.
+func TestKrb5Auth_FreeCancelsInFlightInitialBytes(t *testing.T) {
+	t.Parallel()
+
+	// Accept a TCP connection and stall forever (simulating an unresponsive KDC).
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen stall KDC: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	accepted := make(chan struct{})
+	releaseServer := make(chan struct{})
+	defer close(releaseServer)
+	go func() {
+		conn, aerr := ln.Accept()
+		if aerr != nil {
+			return
+		}
+		close(accepted)
+		<-releaseServer
+		_ = conn.Close()
+	}()
+
+	dir := t.TempDir()
+	ktPath := filepath.Join(dir, "svc.keytab")
+	writeTestKeytab(t, ktPath, "svc_seki", "CORP.EXAMPLE.COM")
+	iniPath := filepath.Join(dir, "krb5.ini")
+	iniBody := "[libdefaults]\n  default_realm = CORP.EXAMPLE.COM\n[realms]\n  CORP.EXAMPLE.COM = {\n    kdc = " + ln.Addr().String() + "\n  }\n"
+	if err := os.WriteFile(iniPath, []byte(iniBody), 0o600); err != nil {
+		t.Fatalf("write krb5.ini: %v", err)
+	}
+
+	pool := adcli.NewGSSAPIPool(adcli.GSSAPIPoolOptions{})
+	defer func() { _ = pool.Close(t.Context()) }()
+	auth := &krb5Auth{
+		pool: pool,
+		login: krb5Login{
+			configFile:  iniPath,
+			keytabFile:  ktPath,
+			realm:       "CORP.EXAMPLE.COM",
+			serverSPN:   "MSSQLSvc/sql01.corp.example.com:1433",
+			authTimeout: 10 * time.Second,
+		},
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, ierr := auth.InitialBytes()
+		errCh <- ierr
+	}()
+
+	select {
+	case <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("InitialBytes did not dial stall KDC in time")
+	}
+
+	start := time.Now()
+	auth.Free()
+	freeElapsed := time.Since(start)
+	if freeElapsed > time.Second {
+		t.Fatalf("Free() blocked for %v while InitialBytes was in flight (want immediate cancellation)", freeElapsed)
+	}
+
+	select {
+	case ierr := <-errCh:
+		if ierr == nil {
+			t.Fatal("expected canceled InitialBytes error after Free()")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("InitialBytes did not abort promptly after Free()")
 	}
 }
 
