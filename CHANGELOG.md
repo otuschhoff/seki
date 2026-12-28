@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Controller reset command & Windows cutover runbook (`TermProto`, `seki`, `docs/windows-cutover.md`):**
+  - Added `TermProto.Engine.ResetTerminal` and `seki.Daemon.ResetTerminal` transmitting the 4-byte `BlockReset` (`0x0003`, `Seq=0`) frame to trigger an immediate controller `ConfigRequest` → `ConfigData` re-handshake (suppressed safely in read-only mode), plus `TermProto` conformity tests for `BlockReset`, `FlagSubtermSupport` `ConfigData` ranges, and interleaved full-duplex `DataEight` handling during in-flight `DataEleven` commands.
+  - Added [docs/windows-cutover.md](docs/windows-cutover.md) covering Windows Service SCM deployment, least-privilege ACLs, `pktmon` passive shadow validation, single-terminal canary checklist, and rollback steps.
 - **Differential verification guide (`docs/differential-fuzzing.md`):** Documented the persistent `stdin`/`stdout` sidecar oracle protocol for differential fuzzing against external TermProto reference implementations and cataloged all intentional wire/security divergences enforced by `TermProto.TestDifferentialEdgeCaseConformity`.
 - **Operational visibility, health-gated watchdog & redacted incident bundles (`TermProto`, `orders`, `influx`, `control`, `adapters/timeaccess`, `internal/sdnotify`, `cmd/sekid`, `cmd/sekictl`):**
   - Added `Nacks` (`0x0004`), `ConfigRequests` (reboot counter), `ConsecutiveTimeouts`, and `LastAckRTTMs` to `TermProto.TerminalHealth` and `control.TerminalInfo` (`sekictl terminal show`).
@@ -39,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Daemon lifecycle, reload race & PCAP/simulator correctness (`seki`, `pcapverify`, `sim`):**
+  - Fixed `TermProto.terminalActor.sendConfigData` so controllers with `FlagSubtermSupport` (`0x10`) emit their own master `DID..DID` in the 56-byte `ConfigData` wire frame while preserving full `DeviceRangeStart..DeviceRangeEnd` sub-terminal address routing (matching live hardware reconnect captures byte-for-byte).
   - Rejected truncated 5-byte `BlockConfigRequest` / `BlockEncConfigRequest` frames in `TermProto.DecodeTo` with `ErrInvalidLength` (surfaced by differential fuzzing) and added `TestDifferentialEdgeCaseConformity` covering all wire boundaries.
   - Closed recorder and audit trail file handles via `closeStorage()` on `Daemon.Start` UDP bind failures, serialized `Daemon.ReloadTerminals` with `reloadMu` to prevent engine-vs-config races, deep-copied `*bool` pointers in `Daemon.Config()`, and clarified `WithAppPush` documentation.
   - Clamped IPv4 packet bounds to `Total Length` (ignoring trailing Ethernet padding), skipped non-initial IPv4 fragments in `pcapverify`, replaced `os.Stat`+`os.ReadFile` with TOCTOU-free `io.LimitReader`, and switched `verifyAndDecode` to stack-buffered `TermProto.DecodeTo`/`EncodeTo`.

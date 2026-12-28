@@ -421,6 +421,19 @@ func (e *Engine) SendRecord(ctx context.Context, TermProtoAddr string, record st
 	return status, dialog, err
 }
 
+// ResetTerminal sends a 4-byte BlockReset (0x0003, Seq=0) to the physical
+// controller owning TermProtoAddr so it initiates a fresh ConfigRequest ->
+// ConfigData re-handshake and resets its session sequence counter.
+func (e *Engine) ResetTerminal(ctx context.Context, TermProtoAddr string) error {
+	e.actorsMu.RLock()
+	actor, ok := e.byAddr[TermProtoAddr]
+	e.actorsMu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: address %q", ErrUnknownTerminal, TermProtoAddr)
+	}
+	return actor.SendReset(ctx)
+}
+
 // Addresses returns all routable 2-byte TermProto addresses (primary controllers
 // plus RS-485 sub-terminals in DeviceRangeStart..DeviceRangeEnd), sorted.
 func (e *Engine) Addresses() []string {

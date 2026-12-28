@@ -626,3 +626,230 @@ func TestDecodeToEncodeToZeroAlloc(t *testing.T) {
 		t.Fatalf("DecodeTo+EncodeTo allocs = %.1f, want 0", allocs)
 	}
 }
+
+// TestConfigDataSubtermSupportWireRange verifies that a controller configured
+// with FlagSubtermSupport and sub-terminal routing (DeviceRangeStart=0..16)
+// still routes all 17 addresses while transmitting its own master DID (0..0)
+// in ConfigData (matching live hardware reconnect captures).
+func TestConfigDataSubtermSupportWireRange(t *testing.T) {
+	t.Parallel()
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(500 * time.Millisecond),
+		MaxRetries:        1,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 900,
+	}, config.TerminalConfig{
+		Name:             "AC-0100",
+		IP:               "127.0.0.1",
+		GID:              1,
+		DID:              0,
+		DeviceRangeStart: 0,
+		DeviceRangeEnd:   16,
+		BPS:              9600,
+		Mode:             config.Mode7E1,
+		Type:             config.TypeRS485FourWire,
+		Flags:            config.FlagSubtermSupport,
+		Encoding:         charset.ISO88591,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	eng := startConformityEngine(t, ctx, cfg)
+
+	if addrs := eng.Addresses(); len(addrs) != 17 {
+		t.Fatalf("expected 17 routable addresses (A@ + AA..AP), got %d (%v)", len(addrs), addrs)
+	}
+
+	pc, _ := listenUDP4(t, "127.0.0.1")
+	req, err := Encode(Packet{Seq: 0, Type: BlockConfigRequest, ConfigVersion: 0x0309})
+	if err != nil {
+		t.Fatalf("Encode ConfigRequest: %v", err)
+	}
+	if _, err := pc.WriteTo(req, eng.LocalAddr()); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var buf [MaxPacketLen]byte
+	n, _, err := pc.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("ReadFrom ConfigData: %v", err)
+	}
+	pkt, err := Decode(buf[:n])
+	if err != nil || pkt.Type != BlockConfigData || pkt.Config == nil {
+		t.Fatalf("unexpected ConfigData: pkt=%+v err=%v", pkt, err)
+	}
+	if pkt.Config.DeviceRangeStart != 0 || pkt.Config.DeviceRangeEnd != 0 || pkt.Config.Flags != config.FlagSubtermSupport || pkt.Config.PollTimeout != 900 {
+		t.Fatalf("ConfigData fields = %+v, want range=0..0 flags=16 pollTO=900", pkt.Config)
+	}
+}
+
+// TestInterleavedDuplexDataEightDuringInFlightDataEleven verifies full-duplex
+// actor safety: while an outbound DataEleven awaits its DataAck, inbound
+// Status and DataEight bookings arriving from the same controller are processed
+// and acknowledged immediately without losing the delayed DataAck.
+func TestInterleavedDuplexDataEightDuringInFlightDataEleven(t *testing.T) {
+	t.Parallel()
+	pc, peerPort := listenUDP4(t, "127.0.0.1")
+
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(2 * time.Second),
+		MaxRetries:        1,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 500,
+	}, config.TerminalConfig{
+		Name:     "AC-Duplex",
+		IP:       "127.0.0.1",
+		Port:     peerPort,
+		GID:      0,
+		DID:      0,
+		BPS:      9600,
+		Mode:     config.Mode7E1,
+		Encoding: charset.ISO88591,
+	})
+
+	var (
+		bookMu   sync.Mutex
+		bookings []string
+	)
+	eng, err := NewEngine(cfg, func(_ context.Context, ev BookingEvent) error {
+		bookMu.Lock()
+		bookings = append(bookings, ev.Record)
+		bookMu.Unlock()
+		return nil
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
+
+	// Start outbound DataEleven concurrently.
+	sendErrCh := make(chan error, 1)
+	go func() {
+		st, _, serr := eng.SendRecord(ctx, "@@", "@@ T8")
+		if serr != nil {
+			sendErrCh <- serr
+			return
+		}
+		if st != AckStatusOK {
+			sendErrCh <- errors.New("unexpected NACK")
+			return
+		}
+		sendErrCh <- nil
+	}()
+
+	// 1. Peer receives DataEleven and deliberately holds its DataAck.
+	var buf [MaxPacketLen]byte
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, srvAddr, err := pc.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("read DataEleven: %v", err)
+	}
+	d11, err := Decode(buf[:n])
+	if err != nil || d11.Type != BlockDataEleven {
+		t.Fatalf("expected DataEleven, got (%+v, %v)", d11, err)
+	}
+
+	// 2. While DataEleven is in-flight, peer sends an interleaved Status + DataEight booking.
+	statusRaw, _ := Encode(Packet{Seq: 10, Type: BlockDataEight, HasPayload: false})
+	if _, err := pc.WriteTo(statusRaw, srvAddr); err != nil {
+		t.Fatalf("write Status: %v", err)
+	}
+	n, _, err = pc.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("read LivePulse: %v", err)
+	}
+	if lp, err := Decode(buf[:n]); err != nil || lp.Type != BlockLivePulse || lp.Seq != 10 {
+		t.Fatalf("expected LivePulse seq=10, got (%+v, %v)", lp, err)
+	}
+
+	swipeRaw, _ := Encode(Packet{Seq: 11, Type: BlockDataEight, HasPayload: true, RawPayload: []byte("@@0B11261222083000200100113")})
+	if _, err := pc.WriteTo(swipeRaw, srvAddr); err != nil {
+		t.Fatalf("write DataEight swipe: %v", err)
+	}
+	n, _, err = pc.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("read DataEightAck: %v", err)
+	}
+	if d8a, err := Decode(buf[:n]); err != nil || d8a.Type != BlockDataEightAck || d8a.Seq != 11 {
+		t.Fatalf("expected DataEightAck seq=11, got (%+v, %v)", d8a, err)
+	}
+
+	// 3. Peer finally sends DataAck for the held DataEleven.
+	ackRaw, _ := Encode(Packet{Seq: d11.Seq, Type: BlockDataAck, AckStatus: AckStatusOK})
+	if _, err := pc.WriteTo(ackRaw, srvAddr); err != nil {
+		t.Fatalf("write DataAck: %v", err)
+	}
+	if err := <-sendErrCh; err != nil {
+		t.Fatalf("in-flight SendRecord failed after interleaved duplex traffic: %v", err)
+	}
+
+	bookMu.Lock()
+	defer bookMu.Unlock()
+	if len(bookings) != 1 || bookings[0] != "@@0B11261222083000200100113" {
+		t.Fatalf("interleaved bookings = %v, want 1 swipe", bookings)
+	}
+}
+
+// TestResetTerminalWireFrameAndReadOnlyGuard verifies that Engine.ResetTerminal
+// transmits the exact 4-byte BlockReset (00000003) frame, clears session state
+// so post-reset ConfigRequest + Seq=1 bookings succeed, and is suppressed in
+// read-only mode.
+func TestResetTerminalWireFrameAndReadOnlyGuard(t *testing.T) {
+	t.Parallel()
+	pc, peerPort := listenUDP4(t, "127.0.0.1")
+
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(500 * time.Millisecond),
+		MaxRetries:        1,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 500,
+	}, config.TerminalConfig{
+		Name:     "AC-Reset",
+		IP:       "127.0.0.1",
+		Port:     peerPort,
+		GID:      0,
+		DID:      0,
+		BPS:      9600,
+		Mode:     config.Mode7E1,
+		Encoding: charset.ISO88591,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	eng := startConformityEngine(t, ctx, cfg)
+
+	if err := eng.ResetTerminal(ctx, "@@"); err != nil {
+		t.Fatalf("ResetTerminal: %v", err)
+	}
+	var buf [MaxPacketLen]byte
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := pc.ReadFrom(buf[:])
+	if err != nil {
+		t.Fatalf("read BlockReset: %v", err)
+	}
+	if !bytes.Equal(buf[:n], []byte{0x00, 0x00, 0x00, 0x03}) {
+		t.Fatalf("BlockReset wire = %x, want 00000003", buf[:n])
+	}
+	if err := eng.ResetTerminal(ctx, "ZZ"); !errors.Is(err, ErrUnknownTerminal) {
+		t.Fatalf("ResetTerminal unknown addr err = %v, want ErrUnknownTerminal", err)
+	}
+
+	// Read-only mode must suppress outbound BlockReset without returning an error.
+	roCfg := cfg
+	roCfg.ReadOnly = true
+	roCfg.DataDir = t.TempDir()
+	roCfg.StagingDir = t.TempDir()
+	roEng := startConformityEngine(t, ctx, roCfg)
+	if err := roEng.ResetTerminal(ctx, "@@"); err != nil {
+		t.Fatalf("read-only ResetTerminal err = %v, want nil", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	if n, _, err := pc.ReadFrom(buf[:]); err == nil {
+		t.Fatalf("expected no UDP packet in read-only ResetTerminal, got %x", buf[:n])
+	}
+}

@@ -449,6 +449,15 @@ func (d *Daemon) ProbeTerminal(ctx context.Context, addr string) (uint16, error)
 	return ack, nil
 }
 
+// ResetTerminal sends a 4-byte TermProto BlockReset (0x0003, Seq=0) to the
+// controller at addr to force a fresh ConfigRequest -> ConfigData re-handshake.
+func (d *Daemon) ResetTerminal(ctx context.Context, addr string) error {
+	if err := d.engine.ResetTerminal(ctx, addr); err != nil {
+		return fmt.Errorf("reset terminal %q: %w", addr, err)
+	}
+	return nil
+}
+
 // SendBatches delivers per-address TermProto records directly to terminals via the
 // TermProto UDP engine (parallelized per physical controller, zero LegacyBridge serdes).
 func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) error {

@@ -376,14 +376,25 @@ func (a *terminalActor) sendConfigData(ctx context.Context, dst netip.AddrPort) 
 	a.lastRecvSeq = 0
 	a.mu.Unlock()
 
+	// When FlagSubtermSupport is set, the master controller firmware multiplexes
+	// RS-485 sub-terminals internally, so ConfigData carries only the master
+	// controller's own DID (DID..DID) while DeviceRangeStart..DeviceRangeEnd
+	// governs TermProto address routing on the server side.
+	cfgRangeStart := clampUint32(a.cfg.DeviceRangeStart)
+	cfgRangeEnd := clampUint32(a.cfg.DeviceRangeEnd)
+	if a.cfg.Flags&config.FlagSubtermSupport != 0 {
+		cfgRangeStart = clampUint32(a.cfg.DID)
+		cfgRangeEnd = clampUint32(a.cfg.DID)
+	}
+
 	pkt := Packet{
 		Seq:  0,
 		Type: BlockConfigData,
 		Config: &ConfigData{
 			ServerIP:         a.serverIP,
 			GroupID:          clampUint32(a.cfg.GID),
-			DeviceRangeStart: clampUint32(a.cfg.DeviceRangeStart),
-			DeviceRangeEnd:   clampUint32(a.cfg.DeviceRangeEnd),
+			DeviceRangeStart: cfgRangeStart,
+			DeviceRangeEnd:   cfgRangeEnd,
 			BPS:              EncodeConfigBPS(clampUint32(a.cfg.BPS)),
 			Mode:             EncodeConfigMode(clampUint32(a.cfg.Mode)),
 			InterfaceType:    clampUint32(a.cfg.Type),
@@ -580,6 +591,32 @@ func (a *terminalActor) waitForDataAck(runCtx context.Context, reqDone <-chan st
 			a.safeHandleInbound(runCtx, d)
 		}
 	}
+}
+
+// SendReset transmits a 4-byte BlockReset (0x0003, Seq=0) to trigger an
+// immediate controller ConfigRequest -> ConfigData re-handshake, resetting
+// session sequence state cleanly. Suppressed in read-only mode.
+func (a *terminalActor) SendReset(ctx context.Context) error {
+	if a.readOnly {
+		a.logger.WarnContext(ctx, "read-only mode: suppressed outbound BlockReset")
+		return nil
+	}
+	var buf [HeaderLen]byte
+	raw, err := EncodeTo(buf[:], Packet{Seq: 0, Type: BlockReset})
+	if err != nil {
+		return fmt.Errorf("encode BlockReset: %w", err)
+	}
+	dst := a.peerAddr()
+	if err := a.sendUDP(dst, raw); err != nil {
+		return fmt.Errorf("send BlockReset to %s: %w", dst, err)
+	}
+	a.packetsOut.Add(1)
+	a.mu.Lock()
+	a.configured = false
+	a.lastRecvSeq = 0
+	a.mu.Unlock()
+	a.logger.InfoContext(ctx, "sent BlockReset", "dst", dst.String())
+	return nil
 }
 
 // SendRecord synchronously delivers a TermProto record to this terminal.
