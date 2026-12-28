@@ -548,6 +548,10 @@ func TestKrb5Auth_ConcurrentInitialBytesPreservesCancelHandle(t *testing.T) {
 	}
 
 	// Start handshake B while A is stalled; B cancels A and installs its own cancel handle.
+	// Note: because GSSAPIPool shares one adkit kerberos.Credentials singleflight
+	// owner, B may either coalesce onto A's already-accepted KDC socket or open a
+	// second TCP socket depending on OS scheduling. Wait for A to finish AND verify
+	// B's cancelInFlight handle is still intact before calling Free().
 	errB := make(chan error, 1)
 	go func() {
 		_, ierr := auth.InitialBytes()
@@ -555,17 +559,25 @@ func TestKrb5Auth_ConcurrentInitialBytesPreservesCancelHandle(t *testing.T) {
 	}()
 	select {
 	case <-errA:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("handshake A did not abort when superseded by handshake B")
 	}
-	select {
-	case <-connAccepted:
-	case <-time.After(3 * time.Second):
-		t.Fatal("handshake B did not dial stall KDC")
+
+	// Verify A's deferred cleanup did NOT clear B's cancelInFlight handle.
+	auth.mu.Lock()
+	genAfterA := auth.handshakeGen
+	hasCancelB := auth.cancelInFlight != nil
+	auth.mu.Unlock()
+	if genAfterA != 2 || !hasCancelB {
+		t.Fatalf("after A exited: handshakeGen=%d cancelInFlightSet=%v, want gen=2 and cancelInFlight!=nil", genAfterA, hasCancelB)
 	}
 
-	// Free() must STILL cancel handshake B promptly (proving A did not clear B's cancelInFlight!).
+	// Free() must STILL cancel handshake B promptly (even with 10s authTimeout).
+	freeStart := time.Now()
 	auth.Free()
+	if elapsed := time.Since(freeStart); elapsed > time.Second {
+		t.Fatalf("Free() blocked for %v while handshake B was in flight", elapsed)
+	}
 	select {
 	case berr := <-errB:
 		if berr == nil {

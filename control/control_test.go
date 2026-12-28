@@ -243,8 +243,14 @@ func TestProbeTerminalsCoalescingAndCaseSensitiveAddr(t *testing.T) {
 		})
 	}
 
-	// Wait briefly so all three HTTP handlers register before releasing the gate.
-	time.Sleep(60 * time.Millisecond)
+	// Wait until both distinct terminal probes have entered the gated daemon
+	// (plus a brief settle window so the coalesced alias joins the active flight
+	// even on slower Windows Named Pipe scheduling).
+	deadline := time.Now().Add(3 * time.Second)
+	for pd.calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
 	close(pd.gate)
 	wg.Wait()
 
