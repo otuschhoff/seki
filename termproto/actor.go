@@ -43,19 +43,23 @@ type BookingEvent struct {
 
 // TerminalHealth is a thread-safe snapshot of one terminal's runtime state.
 type TerminalHealth struct {
-	Name            string    `json:"name"`
-	TerminalID      string    `json:"terminal_id"`
-	IP              string    `json:"ip"`
-	Configured      bool      `json:"configured"`
-	Online          bool      `json:"online"`
-	ObservedProgram string    `json:"observed_program,omitempty"`
-	LastSeen        time.Time `json:"last_seen"`
-	LastRecvSeq     uint16    `json:"last_recv_seq"`
-	LastSentSeq     uint16    `json:"last_sent_seq"`
-	PacketsIn       uint64    `json:"packets_in"`
-	PacketsOut      uint64    `json:"packets_out"`
-	Retransmits     uint64    `json:"retransmits"`
-	BookingsTotal   uint64    `json:"bookings_total"`
+	Name                string    `json:"name"`
+	TerminalID          string    `json:"terminal_id"`
+	IP                  string    `json:"ip"`
+	Configured          bool      `json:"configured"`
+	Online              bool      `json:"online"`
+	ObservedProgram     string    `json:"observed_program,omitempty"`
+	LastSeen            time.Time `json:"last_seen"`
+	LastRecvSeq         uint16    `json:"last_recv_seq"`
+	LastSentSeq         uint16    `json:"last_sent_seq"`
+	PacketsIn           uint64    `json:"packets_in"`
+	PacketsOut          uint64    `json:"packets_out"`
+	Retransmits         uint64    `json:"retransmits"`
+	BookingsTotal       uint64    `json:"bookings_total"`
+	Nacks               uint64    `json:"nacks,omitempty"`
+	ConfigRequests      uint64    `json:"config_requests,omitempty"`
+	ConsecutiveTimeouts uint64    `json:"consecutive_timeouts,omitempty"`
+	LastAckRTTMs        int64     `json:"last_ack_rtt_ms,omitempty"`
 }
 
 // BookingSink persists/forwards an inbound terminal booking BEFORE the engine
@@ -117,10 +121,14 @@ type terminalActor struct {
 	peerPort        uint16
 	observedProgram string // firmware program number extracted from inbound "<addr>0SV1..." records
 
-	packetsIn   atomic.Uint64
-	packetsOut  atomic.Uint64
-	retransmits atomic.Uint64
-	bookings    atomic.Uint64
+	packetsIn           atomic.Uint64
+	packetsOut          atomic.Uint64
+	retransmits         atomic.Uint64
+	bookings            atomic.Uint64
+	nacks               atomic.Uint64
+	configRequests      atomic.Uint64
+	consecutiveTimeouts atomic.Uint64
+	lastAckRTTMs        atomic.Int64
 }
 
 func newTerminalActor(
@@ -192,19 +200,23 @@ func (a *terminalActor) health(now time.Time) TerminalHealth {
 
 	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= a.aliveTO
 	return TerminalHealth{
-		Name:            a.cfg.Name,
-		TerminalID:      a.cfg.TerminalID(),
-		IP:              a.cfg.IP,
-		Configured:      configured,
-		Online:          online,
-		ObservedProgram: observedProgram,
-		LastSeen:        lastSeen,
-		LastRecvSeq:     lastRecvSeq,
-		LastSentSeq:     lastSentSeq,
-		PacketsIn:       a.packetsIn.Load(),
-		PacketsOut:      a.packetsOut.Load(),
-		Retransmits:     a.retransmits.Load(),
-		BookingsTotal:   a.bookings.Load(),
+		Name:                a.cfg.Name,
+		TerminalID:          a.cfg.TerminalID(),
+		IP:                  a.cfg.IP,
+		Configured:          configured,
+		Online:              online,
+		ObservedProgram:     observedProgram,
+		LastSeen:            lastSeen,
+		LastRecvSeq:         lastRecvSeq,
+		LastSentSeq:         lastSentSeq,
+		PacketsIn:           a.packetsIn.Load(),
+		PacketsOut:          a.packetsOut.Load(),
+		Retransmits:         a.retransmits.Load(),
+		BookingsTotal:       a.bookings.Load(),
+		Nacks:               a.nacks.Load(),
+		ConfigRequests:      a.configRequests.Load(),
+		ConsecutiveTimeouts: a.consecutiveTimeouts.Load(),
+		LastAckRTTMs:        a.lastAckRTTMs.Load(),
 	}
 }
 
@@ -358,6 +370,8 @@ func (a *terminalActor) sendConfigData(ctx context.Context, dst netip.AddrPort) 
 	// A ConfigRequest marks a fresh terminal boot/session; reset lastRecvSeq so
 	// the controller's first post-reboot DataEight (Seq=1) is never falsely dropped
 	// as a duplicate of a pre-reboot Seq=1 booking.
+	a.configRequests.Add(1)
+	a.consecutiveTimeouts.Store(0)
 	a.mu.Lock()
 	a.lastRecvSeq = 0
 	a.mu.Unlock()
@@ -504,6 +518,7 @@ func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-ch
 			a.retransmits.Add(1)
 			timer.Reset(a.ackTimeout)
 		}
+		sentAt := time.Now()
 		if err := a.sendUDP(dst, raw); err != nil {
 			return sendResult{err: fmt.Errorf("udp send to %s: %w", dst, err)}
 		}
@@ -514,7 +529,10 @@ func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-ch
 			return sendResult{err: err}
 		}
 		if gotAck {
+			a.consecutiveTimeouts.Store(0)
+			a.lastAckRTTMs.Store(time.Since(sentAt).Milliseconds())
 			if ackRes.ackStatus == AckStatusNACK {
+				a.nacks.Add(1)
 				lastAckRes = ackRes
 				sawNACK = true
 				a.logger.WarnContext(runCtx, "DataEleven NACK (0x0004), retrying", "seq", seq, "attempt", attempt+1)
@@ -527,6 +545,7 @@ func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-ch
 	if sawNACK {
 		return lastAckRes
 	}
+	a.consecutiveTimeouts.Add(1)
 	return sendResult{err: fmt.Errorf("terminal %s (%s) timed out waiting for DataAck seq=%d", a.cfg.Name, a.cfg.IP, seq)}
 }
 

@@ -215,6 +215,12 @@ func (s *BufferedStore) Stats() BufferStats {
 	}
 }
 
+// BufferMetrics returns pending buffered bookings and cumulative replayed count
+// for optional InfluxDB daemon telemetry export.
+func (s *BufferedStore) BufferMetrics() (int64, uint64) {
+	return s.pending.Load(), s.replayed.Load()
+}
+
 // Ping checks the underlying store's health if it implements Pinger.
 func (s *BufferedStore) Ping(ctx context.Context) error {
 	if p, ok := s.inner.(Pinger); ok {

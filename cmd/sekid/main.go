@@ -65,7 +65,7 @@ func main() {
 		return
 	}
 
-	if err := runService(f.foreground, func(ctx context.Context, notifyReady func(string)) error {
+	if err := runService(f.foreground, func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error {
 		return runDaemon(ctx, f, notifyReady)
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "sekid fatal: %v\n", err)
@@ -218,7 +218,7 @@ func registerReloadHandlers(ctrlSrv *control.Server, daemon *seki.Daemon, cfgPat
 	})
 }
 
-func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) error {
+func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func(context.Context) error)) error {
 	cfg, err := config.Load(f.cfgPath)
 	if err != nil {
 		return fmt.Errorf("load config %q: %w", f.cfgPath, err)
@@ -246,6 +246,9 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		return err
 	}
 
+	if accRT.store != nil {
+		daemon.SetBufferMetrics(accRT.store)
+	}
 	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
 	//nolint:contextcheck // ReloadTerminals spawns background actors owned by the daemon lifecycle, not the IPC request ctx
@@ -267,7 +270,14 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string)) err
 		"read_only", cfg.ReadOnly,
 	)
 	if notifyReady != nil {
-		notifyReady(fmt.Sprintf("serving %s/%s (ipc=%s)", cfg.ClientName, cfg.StreamName, endpoint))
+		livenessCheck := func(_ context.Context) error {
+			if daemon.UDPAddr() == nil {
+				return errors.New("TermProto UDP listener not bound")
+			}
+			_ = daemon.Health()
+			return nil
+		}
+		notifyReady(fmt.Sprintf("serving %s/%s (ipc=%s)", cfg.ClientName, cfg.StreamName, endpoint), livenessCheck)
 	}
 
 	<-ctx.Done()

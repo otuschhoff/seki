@@ -78,3 +78,28 @@ func TestReadyStoppingAndWatchdogOverUnixgram(t *testing.T) {
 		t.Fatalf("WatchdogInterval with wrong PID = %v, want 0", got)
 	}
 }
+
+func TestStartWatchdogWithCheckWithholdsOnFailureOrPanic(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "notify.sock")
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
+	if err != nil {
+		t.Fatalf("ListenUnixgram: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	t.Setenv(envNotifySocket, sock)
+	t.Setenv(envWatchdogUSec, "20000") // 20ms -> 10ms interval
+	t.Setenv(envWatchdogPID, "")
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	stopWD := StartWatchdogWithCheck(t.Context(), logger, func(context.Context) error {
+		panic("wedged subsystem")
+	})
+	defer stopWD()
+
+	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Millisecond))
+	var buf [64]byte
+	if n, err := conn.Read(buf[:]); err == nil {
+		t.Fatalf("expected WATCHDOG=1 withheld when check panics, got %q", string(buf[:n]))
+	}
+}

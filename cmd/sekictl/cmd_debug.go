@@ -31,6 +31,7 @@ func newDebugCmd(opts *rootOpts) *cobra.Command {
 	parent.AddCommand(
 		newDebugPCAPCmd(),
 		newDebugDiffSyncCmd(opts),
+		newDebugBundleCmd(opts),
 		newRecordCmd(opts),
 		newDebugSimulateCmd(opts),
 	)

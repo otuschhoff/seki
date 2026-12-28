@@ -143,6 +143,10 @@ func terminalDetailRows(t control.TerminalInfo) []tblx.Row {
 		{"Last Recv / Sent Seq", fmt.Sprintf("%d / %d", t.LastRecvSeq, t.LastSentSeq)},
 		{"Packets In / Out", fmt.Sprintf("%d / %d", t.PacketsIn, t.PacketsOut)},
 		{"Retransmits", t.Retransmits},
+		{"NACKs (0x0004)", t.Nacks},
+		{"Config Requests (Reboots)", t.ConfigRequests},
+		{"Consecutive Timeouts", t.ConsecutiveTimeouts},
+		{"Last ACK RTT (ms)", t.LastAckRTTMs},
 		{"Bookings Total", t.BookingsTotal},
 	}
 }

@@ -99,6 +99,14 @@ func WatchdogInterval() time.Duration {
 // StartWatchdog launches a background goroutine sending WATCHDOG=1 at half the
 // systemd WatchdogSec interval. Returns an idempotent stop function.
 func StartWatchdog(ctx context.Context, logger *slog.Logger) func() {
+	return StartWatchdogWithCheck(ctx, logger, nil)
+}
+
+// StartWatchdogWithCheck launches a background goroutine sending WATCHDOG=1 at
+// half the systemd WatchdogSec interval, gated by an optional liveness check.
+// If check returns a non-nil error (or panics), WATCHDOG=1 is withheld and a
+// warning is logged so systemd can restart a wedged daemon.
+func StartWatchdogWithCheck(ctx context.Context, logger *slog.Logger, check func(context.Context) error) func() {
 	interval := WatchdogInterval()
 	if interval <= 0 {
 		return func() {}
@@ -122,6 +130,10 @@ func StartWatchdog(ctx context.Context, logger *slog.Logger) func() {
 			case <-wdCtx.Done():
 				return
 			case <-ticker.C:
+				if err := runWatchdogCheck(wdCtx, check); err != nil {
+					logger.WarnContext(wdCtx, "systemd watchdog liveness check failed; withholding WATCHDOG=1", "err", err)
+					continue
+				}
 				if _, err := Notify("WATCHDOG=1"); err != nil {
 					logger.WarnContext(wdCtx, "systemd watchdog notify failed", "err", err)
 				}
@@ -136,4 +148,16 @@ func StartWatchdog(ctx context.Context, logger *slog.Logger) func() {
 			wg.Wait()
 		})
 	}
+}
+
+func runWatchdogCheck(ctx context.Context, check func(context.Context) error) (err error) {
+	if check == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("watchdog liveness check panic: %v", r)
+		}
+	}()
+	return check(ctx)
 }

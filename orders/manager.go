@@ -362,3 +362,12 @@ func (m *Manager) SendDataRecord(ctx context.Context, client, stream string, gid
 func (m *Manager) StreamHealth() []TermProto.TerminalHealth {
 	return m.sender.Health()
 }
+
+// DroppedPackets returns the total inbound UDP datagrams dropped by the
+// underlying TermProto engine when actor queues are full (0 if unsupported).
+func (m *Manager) DroppedPackets() uint64 {
+	if ds, ok := m.sender.(interface{ DroppedPackets() uint64 }); ok {
+		return ds.DroppedPackets()
+	}
+	return 0
+}

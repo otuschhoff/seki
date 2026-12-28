@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.5.25)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all test vet fmt lint lint-diff build build-linux build-windows clean
+.PHONY: all test fuzz vet fmt lint lint-diff build build-linux build-windows clean
 
 all: vet test build
 
@@ -10,6 +10,16 @@ vet:
 
 test:
 	go test -race -shuffle=on ./...
+
+FUZZ_TIME ?= 5s
+
+fuzz:
+	go test -fuzz=FuzzDecodeAndRoundTrip -fuzztime=$(FUZZ_TIME) ./TermProto
+	go test -fuzz=FuzzHandleXMLAndFraming -fuzztime=$(FUZZ_TIME) ./helperxml
+	go test -fuzz=FuzzVerifyAndDecodeBytes -fuzztime=$(FUZZ_TIME) ./pcapverify
+	go test -fuzz=FuzzParseBookingAndNormalizeArchive -fuzztime=$(FUZZ_TIME) ./adapters/timeaccess
+	go test -fuzz=FuzzCharsetCodecs -fuzztime=$(FUZZ_TIME) ./charset
+	go test -fuzz=FuzzUnmarshalConfigYAML -fuzztime=$(FUZZ_TIME) ./config
 
 fmt:
 	gofmt -s -w .

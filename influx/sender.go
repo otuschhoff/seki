@@ -55,6 +55,12 @@ type PushMetrics interface {
 	Metrics() (spooled, pushed, filtered, pushErrors uint64)
 }
 
+// BufferMetricsSource optionally supplies TimeAccess catch-up buffer backlog and
+// replay counters for export on the daemon measurement.
+type BufferMetricsSource interface {
+	BufferMetrics() (pending int64, replayed uint64)
+}
+
 // Sender periodically formats seki terminal and daemon metrics as InfluxDB v2
 // Line Protocol and POSTs them to <URL>/api/v2/write?org=...&bucket=...&precision=ns.
 type Sender struct {
@@ -68,6 +74,7 @@ type Sender struct {
 	health      HealthSource
 	orders      OrderMetrics
 	push        PushMetrics
+	bufMetrics  atomic.Pointer[BufferMetricsSource]
 	logger      *slog.Logger
 	http        *http.Client
 	payloadPool sync.Pool
@@ -241,6 +248,17 @@ func (s *Sender) Stop() {
 	s.http.CloseIdleConnections()
 }
 
+// SetBufferMetrics attaches an optional TimeAccess catch-up buffer metrics source
+// so buffer_pending_bookings and buffer_replayed_total are exported alongside
+// daemon metrics. Passing nil disables buffer metric export.
+func (s *Sender) SetBufferMetrics(src BufferMetricsSource) {
+	if src == nil {
+		s.bufMetrics.Store(nil)
+		return
+	}
+	s.bufMetrics.Store(&src)
+}
+
 // Metrics returns successful and failed InfluxDB write counts.
 func (s *Sender) Metrics() (uint64, uint64) {
 	return s.writesOK.Load(), s.writesFail.Load()
@@ -325,12 +343,12 @@ func (s *Sender) appendLineProtocol(b []byte, ts time.Time) []byte {
 	}
 	ns := ts.UnixNano()
 	if s.health != nil {
-		b = s.appendTerminalMetrics(b, s.health.StreamHealth(), ns)
+		b = s.appendTerminalMetrics(b, s.health.StreamHealth(), ts, ns)
 	}
 	return s.appendDaemonMetrics(b, ns)
 }
 
-func (s *Sender) appendTerminalMetrics(b []byte, health []TermProto.TerminalHealth, ns int64) []byte {
+func (s *Sender) appendTerminalMetrics(b []byte, health []TermProto.TerminalHealth, ts time.Time, ns int64) []byte {
 	for _, h := range health {
 		online := int64(0)
 		if h.Online {
@@ -363,7 +381,22 @@ func (s *Sender) appendTerminalMetrics(b []byte, health []TermProto.TerminalHeal
 		b = strconv.AppendUint(b, h.Retransmits, 10)
 		b = append(b, "u,bookings_total="...)
 		b = strconv.AppendUint(b, h.BookingsTotal, 10)
-		b = append(b, "u "...)
+		b = append(b, "u,nacks="...)
+		b = strconv.AppendUint(b, h.Nacks, 10)
+		b = append(b, "u,config_requests="...)
+		b = strconv.AppendUint(b, h.ConfigRequests, 10)
+		b = append(b, "u,consecutive_timeouts="...)
+		b = strconv.AppendUint(b, h.ConsecutiveTimeouts, 10)
+		b = append(b, "u,last_ack_rtt_ms="...)
+		b = strconv.AppendInt(b, h.LastAckRTTMs, 10)
+		b = append(b, 'i')
+		if !h.LastSeen.IsZero() {
+			ageSec := max(int64(ts.Sub(h.LastSeen).Seconds()), 0)
+			b = append(b, ",last_seen_age_s="...)
+			b = strconv.AppendInt(b, ageSec, 10)
+			b = append(b, 'i')
+		}
+		b = append(b, ' ')
 		b = strconv.AppendInt(b, ns, 10)
 		b = append(b, '\n')
 	}
@@ -372,7 +405,8 @@ func (s *Sender) appendTerminalMetrics(b []byte, health []TermProto.TerminalHeal
 
 func (s *Sender) appendDaemonMetrics(b []byte, ns int64) []byte {
 	ds, hasDrops := s.health.(interface{ DroppedPackets() uint64 })
-	if !hasDrops && s.orders == nil && s.push == nil {
+	bufPtr := s.bufMetrics.Load()
+	if !hasDrops && s.orders == nil && s.push == nil && bufPtr == nil {
 		return b
 	}
 	b = append(b, s.measPrefix...)
@@ -409,6 +443,16 @@ func (s *Sender) appendDaemonMetrics(b []byte, ns int64) []byte {
 		b = strconv.AppendUint(b, filtered, 10)
 		b = append(b, "u,bookings_push_errors="...)
 		b = strconv.AppendUint(b, errs, 10)
+		b = append(b, 'u')
+		sep = ","
+	}
+	if bufPtr != nil {
+		pending, replayed := (*bufPtr).BufferMetrics()
+		b = append(b, sep...)
+		b = append(b, "buffer_pending_bookings="...)
+		b = strconv.AppendInt(b, pending, 10)
+		b = append(b, "i,buffer_replayed_total="...)
+		b = strconv.AppendUint(b, replayed, 10)
 		b = append(b, 'u')
 	}
 	b = append(b, ' ')

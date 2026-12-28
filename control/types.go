@@ -34,33 +34,37 @@ type PingResponse struct {
 
 // TerminalInfo combines static TerminalConfig and live TerminalHealth.
 type TerminalInfo struct {
-	Name             string    `json:"name"`
-	TerminalID       string    `json:"terminal_id"`
-	Address          string    `json:"address"`
-	IP               string    `json:"ip"`
-	Port             int       `json:"port"`
-	GID              int       `json:"gid"`
-	DID              int       `json:"did"`
-	DeviceRangeStart int       `json:"device_range_start"`
-	DeviceRangeEnd   int       `json:"device_range_end"`
-	Model            string    `json:"model"`
-	ProgramNumber    string    `json:"program_number,omitempty"`
-	DSTExtended      bool      `json:"dst_extended"`
-	BPS              int       `json:"bps"`
-	Mode             int       `json:"mode"`
-	Type             int       `json:"type"`
-	Flags            int       `json:"flags"`
-	Encoding         string    `json:"encoding"`
-	Disabled         bool      `json:"disabled"`
-	Configured       bool      `json:"configured"`
-	Online           bool      `json:"online"`
-	LastSeen         time.Time `json:"last_seen,omitzero"`
-	LastRecvSeq      uint16    `json:"last_recv_seq"`
-	LastSentSeq      uint16    `json:"last_sent_seq"`
-	PacketsIn        uint64    `json:"packets_in"`
-	PacketsOut       uint64    `json:"packets_out"`
-	Retransmits      uint64    `json:"retransmits"`
-	BookingsTotal    uint64    `json:"bookings_total"`
+	Name                string    `json:"name"`
+	TerminalID          string    `json:"terminal_id"`
+	Address             string    `json:"address"`
+	IP                  string    `json:"ip"`
+	Port                int       `json:"port"`
+	GID                 int       `json:"gid"`
+	DID                 int       `json:"did"`
+	DeviceRangeStart    int       `json:"device_range_start"`
+	DeviceRangeEnd      int       `json:"device_range_end"`
+	Model               string    `json:"model"`
+	ProgramNumber       string    `json:"program_number,omitempty"`
+	DSTExtended         bool      `json:"dst_extended"`
+	BPS                 int       `json:"bps"`
+	Mode                int       `json:"mode"`
+	Type                int       `json:"type"`
+	Flags               int       `json:"flags"`
+	Encoding            string    `json:"encoding"`
+	Disabled            bool      `json:"disabled"`
+	Configured          bool      `json:"configured"`
+	Online              bool      `json:"online"`
+	LastSeen            time.Time `json:"last_seen,omitzero"`
+	LastRecvSeq         uint16    `json:"last_recv_seq"`
+	LastSentSeq         uint16    `json:"last_sent_seq"`
+	PacketsIn           uint64    `json:"packets_in"`
+	PacketsOut          uint64    `json:"packets_out"`
+	Retransmits         uint64    `json:"retransmits"`
+	BookingsTotal       uint64    `json:"bookings_total"`
+	Nacks               uint64    `json:"nacks,omitempty"`
+	ConfigRequests      uint64    `json:"config_requests,omitempty"`
+	ConsecutiveTimeouts uint64    `json:"consecutive_timeouts,omitempty"`
+	LastAckRTTMs        int64     `json:"last_ack_rtt_ms,omitempty"`
 }
 
 // TerminalsResponse is returned by GET /v1/terminals.

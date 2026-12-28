@@ -144,3 +144,26 @@ GRANT INSERT ON dbo.BUCHUNGSDATEI        TO [CORP\svc_seki];
 GRANT INSERT ON dbo.ZUTRITTSDATEN        TO [CORP\svc_seki];
 GRANT INSERT ON dbo.EREIGNIS             TO [CORP\svc_seki];
 ```
+
+## Diagnostics, Telemetry & Incident Triage
+
+- **Zero-restart live triage:**
+  ```bash
+  # Live structured event stream & non-destructive T8 hardware probes
+  sekictl monitor --level warn
+  sekictl check preflight
+  sekictl check terminal
+
+  # Temporarily capture raw UDP :30464 frames without restarting sekid
+  sekictl debug record config --enable
+  sekictl debug record show --limit 50
+  sekictl debug record config --disable
+
+  # Export a 0600 PII-redacted diagnostic .tar.gz bundle (live IPC or --offline)
+  sekictl debug bundle --out seki-incident.tar.gz
+  ```
+- **InfluxDB v2 telemetry & recommended alerting thresholds:**
+  - `seki_terminal`: `online`, `configured`, `packets_in`, `packets_out`, `retransmits`, `bookings_total`, `nacks` (`0x0004`), `config_requests` (reboots), `consecutive_timeouts`, `last_ack_rtt_ms`, and `last_seen_age_s`.
+  - `seki_daemon`: `udp_dropped_packets`, `orders_total`, `orders_failed`, `bookings_spooled`, `bookings_pushed`, `bookings_filtered`, `bookings_push_errors`, `buffer_pending_bookings`, and `buffer_replayed_total`.
+  - Recommended alerts: active terminal `last_seen_age_s > 2 * alive_timeout` (critical); `buffer_pending_bookings > 0` sustained `> 5m` (critical); `udp_dropped_packets` delta `> 0` (critical); `nacks`, `consecutive_timeouts`, or `config_requests` bursts (warning).
+- **Fuzzing:** Run `make fuzz` (override duration with `make fuzz FUZZ_TIME=30s`) to fuzz all 6 wire and file parsers (`TermProto`, `helperxml`, `pcapverify`, `adapters/timeaccess`, `charset`, `config`).

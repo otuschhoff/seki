@@ -42,7 +42,10 @@ func TestRunDaemonWithControlIPC(t *testing.T) {
 			foreground: true,
 			logLevel:   "info",
 			logFormat:  "text",
-		}, func(status string) {
+		}, func(status string, check func(context.Context) error) {
+			if check == nil || check(ctx) != nil {
+				t.Errorf("expected passing liveness check at ready")
+			}
 			readyCh <- status
 		})
 	}()

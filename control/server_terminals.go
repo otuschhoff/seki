@@ -55,6 +55,10 @@ func TerminalInfoFromConfig(tc config.TerminalConfig, h *TermProto.TerminalHealt
 		ti.PacketsOut = h.PacketsOut
 		ti.Retransmits = h.Retransmits
 		ti.BookingsTotal = h.BookingsTotal
+		ti.Nacks = h.Nacks
+		ti.ConfigRequests = h.ConfigRequests
+		ti.ConsecutiveTimeouts = h.ConsecutiveTimeouts
+		ti.LastAckRTTMs = h.LastAckRTTMs
 	}
 	return ti
 }

@@ -1,0 +1,265 @@
+package TimeAccess
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type stubSQLResult struct {
+	rowsAffected int64
+}
+
+func (r stubSQLResult) LastInsertId() (int64, error) { return 0, nil }
+func (r stubSQLResult) RowsAffected() (int64, error) { return r.rowsAffected, nil }
+
+type stubSQLRows struct {
+	cols []string
+	data [][]driver.Value
+	idx  int
+}
+
+func (r *stubSQLRows) Columns() []string { return r.cols }
+func (r *stubSQLRows) Close() error      { return nil }
+func (r *stubSQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.data) {
+		return io.EOF
+	}
+	copy(dest, r.data[r.idx])
+	r.idx++
+	return nil
+}
+
+type stubSQLHandler struct {
+	mu      sync.Mutex
+	queries []string
+	execs   []stubSQLExecCall
+	onQuery func(query string, args []driver.NamedValue) (driver.Rows, error)
+	onExec  func(query string, args []driver.NamedValue) (driver.Result, error)
+	pingErr error
+}
+
+type stubSQLExecCall struct {
+	query string
+	args  map[string]any
+}
+
+type stubSQLConnector struct{ h *stubSQLHandler }
+
+func (c stubSQLConnector) Connect(context.Context) (driver.Conn, error) {
+	return stubSQLConn{h: c.h}, nil
+}
+func (c stubSQLConnector) Driver() driver.Driver { return nil }
+
+type stubSQLConn struct{ h *stubSQLHandler }
+
+func (c stubSQLConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c stubSQLConn) Close() error                        { return nil }
+func (c stubSQLConn) Begin() (driver.Tx, error)           { return nil, errors.New("unused") }
+func (c stubSQLConn) Ping(context.Context) error          { return c.h.pingErr }
+
+func (c stubSQLConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.h.mu.Lock()
+	c.h.queries = append(c.h.queries, query)
+	fn := c.h.onQuery
+	c.h.mu.Unlock()
+	if fn == nil {
+		return &stubSQLRows{}, nil
+	}
+	return fn(query, args)
+}
+
+func (c stubSQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	argMap := make(map[string]any, len(args))
+	for _, a := range args {
+		argMap[a.Name] = a.Value
+	}
+	c.h.mu.Lock()
+	c.h.execs = append(c.h.execs, stubSQLExecCall{query: query, args: argMap})
+	fn := c.h.onExec
+	c.h.mu.Unlock()
+	if fn == nil {
+		return stubSQLResult{rowsAffected: 1}, nil
+	}
+	return fn(query, args)
+}
+
+func newMockMSSQLStore(t *testing.T, h *stubSQLHandler) *MSSQLStore {
+	t.Helper()
+	db := sql.OpenDB(stubSQLConnector{h: h})
+	t.Cleanup(func() { _ = db.Close() })
+	return &MSSQLStore{
+		db:         db,
+		badgeCache: make(map[string]badgeCacheEntry),
+	}
+}
+
+func TestMSSQLStoreVerifySchemaConformity(t *testing.T) {
+	t.Parallel()
+	h := &stubSQLHandler{
+		onQuery: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			var rows [][]driver.Value
+			for _, spec := range requiredTimeAccessTableSpecs() {
+				for _, perm := range spec.perms {
+					exists := int64(1)
+					hasPerm := int64(1)
+					if spec.table == "dbo.EREIGNIS" {
+						exists = 0
+						hasPerm = 0
+					}
+					if spec.table == "dbo.FLAGS" && perm == sqlPermUpdate {
+						hasPerm = 0
+					}
+					rows = append(rows, []driver.Value{spec.table, perm, exists, hasPerm})
+				}
+			}
+			return &stubSQLRows{cols: []string{"tbl", "perm", "tbl_exists", "has_perm"}, data: rows}, nil
+		},
+	}
+	store := newMockMSSQLStore(t, h)
+	checks, err := store.VerifySchema(t.Context())
+	if err != nil {
+		t.Fatalf("VerifySchema: %v", err)
+	}
+	if len(checks) != len(requiredTimeAccessTableSpecs()) {
+		t.Fatalf("got %d table checks, want %d", len(checks), len(requiredTimeAccessTableSpecs()))
+	}
+	byTable := make(map[string]TableCheck, len(checks))
+	for _, c := range checks {
+		byTable[c.Table] = c
+	}
+	if !byTable["dbo.PERSONAL"].OK || !byTable["dbo.PERSONAL"].Exists {
+		t.Fatalf("expected dbo.PERSONAL OK, got %+v", byTable["dbo.PERSONAL"])
+	}
+	if byTable["dbo.EREIGNIS"].Exists || byTable["dbo.EREIGNIS"].OK {
+		t.Fatalf("expected dbo.EREIGNIS missing, got %+v", byTable["dbo.EREIGNIS"])
+	}
+	if byTable["dbo.FLAGS"].OK || len(byTable["dbo.FLAGS"].Missing) != 1 || byTable["dbo.FLAGS"].Missing[0] != sqlPermUpdate {
+		t.Fatalf("expected dbo.FLAGS missing UPDATE, got %+v", byTable["dbo.FLAGS"])
+	}
+}
+
+func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
+	t.Parallel()
+	lookupCalls := 0
+	var lookupErr error
+	h := &stubSQLHandler{
+		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+			if strings.Contains(query, "FROM dbo.PERSONAL") {
+				lookupCalls++
+				if lookupErr != nil {
+					return nil, lookupErr
+				}
+				return &stubSQLRows{
+					cols: []string{"PEFINR", "PENR"},
+					data: [][]driver.Value{{int64(2), float64(1042)}},
+				}, nil
+			}
+			return &stubSQLRows{}, nil
+		},
+	}
+	store := newMockMSSQLStore(t, h)
+	ts := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
+
+	// 1. Access granted booking -> ZDB=1 and populates badge cache.
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindAccess, Code: "A0", ErrorByte: "0",
+		CompanyID: "1", BadgeID: "00113", TerminalIdx: 257, Timestamp: ts,
+	}); err != nil {
+		t.Fatalf("InsertBooking granted: %v", err)
+	}
+	// 2. Access denied booking (non-'0' ErrorByte) for same badge -> hits cache (no 2nd SQL lookup) & sets ZDB=0!
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindAccess, Code: "A0", ErrorByte: "9",
+		CompanyID: "1", BadgeID: "113", TerminalIdx: 257, Timestamp: ts,
+	}); err != nil {
+		t.Fatalf("InsertBooking denied: %v", err)
+	}
+	if lookupCalls != 1 {
+		t.Fatalf("expected 1 SQL badge lookup (2nd served from cache), got %d", lookupCalls)
+	}
+	if h.execs[0].args["zdb"] != int64(1) || h.execs[0].args["penr"] != int64(1042) {
+		t.Fatalf("unexpected granted ZUTRITTSDATEN args: %+v", h.execs[0].args)
+	}
+	if h.execs[1].args["zdb"] != int64(0) {
+		t.Fatalf("expected ZDB=0 for ErrorByte='9', got %+v", h.execs[1].args)
+	}
+
+	// 3. Transient SQL lookup error for uncached badge MUST propagate (never silently fall back to PENR=0).
+	lookupErr = errors.New("connection reset by peer")
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B1",
+		CompanyID: "1", BadgeID: "99999", TerminalIdx: 1, Timestamp: ts, Raw: "@@0B1...",
+	}); err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("expected transient SQL error to propagate, got %v", err)
+	}
+
+	// 4. Status booking is a clean no-op.
+	if err := store.InsertBooking(t.Context(), ParsedBooking{Kind: BookingKindStatus}); err != nil {
+		t.Fatalf("status booking should be no-op, got %v", err)
+	}
+}
+
+func TestMSSQLStoreQueueFlagsGroupsAndNilGuard(t *testing.T) {
+	t.Parallel()
+	var nilStore MSSQLStore
+	if err := nilStore.Ping(t.Context()); err == nil {
+		t.Fatal("expected error on nil DB Ping")
+	}
+
+	h := &stubSQLHandler{
+		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+			switch {
+			case strings.Contains(query, "AUSWEISWARTESCHLANGE"):
+				return &stubSQLRows{
+					cols: []string{"AWFINR", "AWPENR"},
+					data: [][]driver.Value{{int64(1), float64(10042)}, {int64(1), float64(10043)}},
+				}, nil
+			case strings.Contains(query, "ZUTRITTSGRUPPEN"):
+				return &stubSQLRows{
+					cols: []string{"ZGLNR", "ZGBEZGR", "ZGNAME", "ZGLKZ"},
+					data: [][]driver.Value{{int64(1), "01", "All Doors", int64(0)}},
+				}, nil
+			default:
+				return &stubSQLRows{}, nil
+			}
+		},
+		onExec: func(query string, args []driver.NamedValue) (driver.Result, error) {
+			if strings.Contains(query, "FLAGS") && len(args) > 0 && args[0].Value == int64(5555) {
+				return stubSQLResult{rowsAffected: 1}, nil
+			}
+			return stubSQLResult{rowsAffected: 0}, nil
+		},
+	}
+	store := newMockMSSQLStore(t, h)
+
+	if err := store.Ping(t.Context()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+	items, err := store.PopBadgeQueue(t.Context())
+	if err != nil || len(items) != 2 || items[0].EmployeeNo != 10042 || items[1].EmployeeNo != 10043 {
+		t.Fatalf("PopBadgeQueue = (%+v, %v)", items, err)
+	}
+	if set, err := store.PollAndClearFlag(t.Context(), 5555); err != nil || !set {
+		t.Fatalf("PollAndClearFlag(5555) = (%v, %v), want (true, nil)", set, err)
+	}
+	if set, err := store.PollAndClearFlag(t.Context(), 5556); err != nil || set {
+		t.Fatalf("PollAndClearFlag(5556) = (%v, %v), want (false, nil)", set, err)
+	}
+	groups, err := store.LoadAccessGroups(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].Code != "01" || groups[0].Name != "All Doors" {
+		t.Fatalf("LoadAccessGroups = (%+v, %v)", groups, err)
+	}
+	if err := store.WriteEvent(t.Context(), 1, "test event"); err != nil {
+		t.Fatalf("WriteEvent: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

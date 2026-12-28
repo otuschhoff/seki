@@ -615,6 +615,14 @@ func (d *Daemon) AuditTrail() *audit.Trail {
 	return d.auditTrail
 }
 
+// SetBufferMetrics attaches an optional TimeAccess catch-up buffer metrics source
+// to the daemon's InfluxDB v2 sender (no-op if InfluxDB export is disabled).
+func (d *Daemon) SetBufferMetrics(src influx.BufferMetricsSource) {
+	if d.influxSender != nil {
+		d.influxSender.SetBufferMetrics(src)
+	}
+}
+
 // Health returns a point-in-time snapshot of all configured TermProto terminals.
 func (d *Daemon) Health() []TermProto.TerminalHealth {
 	return d.engine.Health()

@@ -69,15 +69,20 @@ func TestSenderWriteAndLineProtocol(t *testing.T) {
 		fakeHealth{
 			items: []TermProto.TerminalHealth{
 				{
-					Name:          "SiteA AC 0000",
-					TerminalID:    "0000",
-					IP:            "192.0.2.101",
-					Configured:    true,
-					Online:        true,
-					PacketsIn:     42,
-					PacketsOut:    40,
-					Retransmits:   1,
-					BookingsTotal: 7,
+					Name:                "SiteA AC 0000",
+					TerminalID:          "0000",
+					IP:                  "192.0.2.101",
+					Configured:          true,
+					Online:              true,
+					PacketsIn:           42,
+					PacketsOut:          40,
+					Retransmits:         1,
+					BookingsTotal:       7,
+					Nacks:               2,
+					ConfigRequests:      3,
+					ConsecutiveTimeouts: 1,
+					LastAckRTTMs:        14,
+					LastSeen:            time.Date(2026, 12, 19, 9, 59, 45, 0, time.UTC),
 				},
 			},
 			dropped: 3,
@@ -89,6 +94,7 @@ func TestSenderWriteAndLineProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
+	sender.SetBufferMetrics(fakeBufMetrics{pending: 4, replayed: 19})
 
 	ts := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	if err := sender.SendOnce(context.Background(), ts); err != nil {
@@ -104,14 +110,21 @@ func TestSenderWriteAndLineProtocol(t *testing.T) {
 		t.Fatalf("unexpected query: %q", gotQuery)
 	}
 	for _, want := range []string{
-		`seki_terminal,client=EXAMPLE,stream=STREAM01,terminal=SiteA\ AC\ 0000,tid=0000,ip=192.0.2.101 online=1i,configured=1i,packets_in=42u,packets_out=40u,retransmits=1u,bookings_total=7u`,
-		`seki_daemon,client=EXAMPLE,stream=STREAM01 udp_dropped_packets=3u,orders_total=5u,orders_failed=1u,bookings_spooled=9u,bookings_pushed=8u,bookings_filtered=2u,bookings_push_errors=1u`,
+		`seki_terminal,client=EXAMPLE,stream=STREAM01,terminal=SiteA\ AC\ 0000,tid=0000,ip=192.0.2.101 online=1i,configured=1i,packets_in=42u,packets_out=40u,retransmits=1u,bookings_total=7u,nacks=2u,config_requests=3u,consecutive_timeouts=1u,last_ack_rtt_ms=14i,last_seen_age_s=15i`,
+		`seki_daemon,client=EXAMPLE,stream=STREAM01 udp_dropped_packets=3u,orders_total=5u,orders_failed=1u,bookings_spooled=9u,bookings_pushed=8u,bookings_filtered=2u,bookings_push_errors=1u,buffer_pending_bookings=4i,buffer_replayed_total=19u`,
 	} {
 		if !strings.Contains(gotBody, want) {
 			t.Fatalf("missing expected line protocol %q in:\n%s", want, gotBody)
 		}
 	}
 }
+
+type fakeBufMetrics struct {
+	pending  int64
+	replayed uint64
+}
+
+func (f fakeBufMetrics) BufferMetrics() (int64, uint64) { return f.pending, f.replayed }
 
 func TestSenderEnvTokenFallback(t *testing.T) {
 	t.Setenv(EnvToken, "env-secret-tok\r\n")

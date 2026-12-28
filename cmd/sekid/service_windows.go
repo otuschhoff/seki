@@ -13,7 +13,7 @@ import (
 const windowsServiceName = "sekid"
 
 type winService struct {
-	run func(ctx context.Context, notifyReady func(string)) error
+	run func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error
 }
 
 func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
@@ -25,7 +25,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- s.run(ctx, func(_ string) {
+		errCh <- s.run(ctx, func(_ string, _ func(context.Context) error) {
 			status <- svc.Status{State: svc.Running, Accepts: accepted}
 		})
 	}()
@@ -53,7 +53,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 	}
 }
 
-func runService(foreground bool, run func(ctx context.Context, notifyReady func(string)) error) error {
+func runService(foreground bool, run func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error) error {
 	if !foreground {
 		isSvc, err := svc.IsWindowsService()
 		if err == nil && isSvc {

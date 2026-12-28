@@ -11,7 +11,7 @@ import (
 	"github.com/otuschhoff/seki/internal/sdnotify"
 )
 
-func runService(foreground bool, run func(ctx context.Context, notifyReady func(string)) error) error {
+func runService(foreground bool, run func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -20,12 +20,12 @@ func runService(foreground bool, run func(ctx context.Context, notifyReady func(
 	}
 
 	var stopWatchdog func()
-	notifyReady := func(status string) {
+	notifyReady := func(status string, check func(context.Context) error) {
 		logger := slog.Default()
 		if err := sdnotify.Ready(status); err != nil {
 			logger.Warn("systemd READY=1 notification failed", "err", err)
 		}
-		stopWatchdog = sdnotify.StartWatchdog(ctx, logger)
+		stopWatchdog = sdnotify.StartWatchdogWithCheck(ctx, logger, check)
 	}
 
 	err := run(ctx, notifyReady)

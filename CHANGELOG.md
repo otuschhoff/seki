@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Operational visibility, health-gated watchdog & redacted incident bundles (`TermProto`, `orders`, `influx`, `control`, `adapters/timeaccess`, `internal/sdnotify`, `cmd/sekid`, `cmd/sekictl`):**
+  - Added `Nacks` (`0x0004`), `ConfigRequests` (reboot counter), `ConsecutiveTimeouts`, and `LastAckRTTMs` to `TermProto.TerminalHealth` and `control.TerminalInfo` (`sekictl terminal show`).
+  - Exported `nacks`, `config_requests`, `consecutive_timeouts`, `last_ack_rtt_ms`, `last_seen_age_s`, `udp_dropped_packets` (via `orders.Manager.DroppedPackets()`), and TimeAccess catch-up `buffer_pending_bookings`/`buffer_replayed_total` (`influx.Sender.SetBufferMetrics`, `Daemon.SetBufferMetrics`, `BufferedStore.BufferMetrics`) in InfluxDB v2 Line Protocol.
+  - Added `sdnotify.StartWatchdogWithCheck` and wired `sekid` to gate `systemd` `WATCHDOG=1` pings on live daemon responsiveness.
+  - Added `sekictl debug bundle` (`--out`, `--limit`, `--redact-pii=true` by default) to atomically write a `0600` `.tar.gz` diagnostic archive across live IPC or `--offline` mode (`cmd/sekictl/cmd_debug_bundle_test.go`).
+- **Native Go fuzzing, CI matrix & fault-injection/mock-SQL suites (`.github/workflows/ci.yml`, `Makefile`):**
+  - Added 6 native Go `testing.F` fuzz suites (`TermProto/fuzz_test.go`, `helperxml/fuzz_test.go`, `pcapverify/fuzz_test.go`, `adapters/timeaccess/fuzz_test.go`, `charset/fuzz_test.go`, `config/fuzz_test.go`) and `make fuzz`.
+  - Upgraded `.github/workflows/ci.yml` to run full-repository `golangci-lint-report run ./...`, `govulncheck ./...`, Windows CI tests (`windows-latest`), and fuzz smoke tests.
+  - Added pure-stdlib mock `database/sql/driver` tests for `MSSQLStore` (`adapters/timeaccess/store_mssql_conformity_test.go`) and end-to-end fault-injection/visibility tests (`chaos_conformity_test.go`).
 - **PCAP/PCAPNG format & link-layer conformity (`pcapverify`):** Added big-endian PCAPNG Section Header Block byte-order switching, 32-bit block-alignment and trailing-length validation, Interface Description Block (`0x00000001`) + Simple Packet Block (`0x00000003`) parsing, Linux SLL (`113`, `tcpdump -i any`) / SLL2 (`276`), BSD loopback (`DLT_NULL`), raw IPv4/IPv6, stacked 802.1Q/802.1ad QinQ VLANs, IPv6 UDP, and expanded `pcapverify/verify_test.go`.
 - **Simulator `LocalAddr` & lifecycle tests (`sim`):** Added `Terminal.LocalAddr()`, thread-safe idempotent `Start`/`Stop`, and expanded `sim/terminal_test.go`.
 - **GitHub Actions CI & zero-lint repository policy (`.github/workflows/ci.yml`, `.golangci.yml`):** Added automated CI running custom `golangci-lint-report` (with `nilaway`, `gocognit: 20`, `godoclint`, `godot`, `contextcheck`, `containedctx`, `noctx`, `dupl`, `goconst`, `mnd`, `gosec`, `sloglint`, and `wrapcheck`), race-checked tests (`-race -shuffle=on`), and cross-platform builds — achieving **0 lint issues across all 19 repository packages**.
