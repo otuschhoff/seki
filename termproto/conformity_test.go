@@ -16,6 +16,92 @@ import (
 	"github.com/otuschhoff/seki/config"
 )
 
+func listenUDP4(t *testing.T, ip string) (*net.UDPConn, int) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp4", ip+":0")
+	if err != nil {
+		t.Fatalf("ListenPacket(%s): %v", ip, err)
+	}
+	conn, ok := pc.(*net.UDPConn)
+	if !ok {
+		_ = pc.Close()
+		t.Fatalf("expected *net.UDPConn, got %T", pc)
+	}
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		_ = conn.Close()
+		t.Fatalf("expected *net.UDPAddr, got %T", conn.LocalAddr())
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn, addr.Port
+}
+
+func newConformityConfig(t *testing.T, tz string, timings config.TimingConfig, terminals ...config.TerminalConfig) config.Config {
+	t.Helper()
+	return config.Config{
+		ClientName: "TEST",
+		StreamName: "STREAM01",
+		HostIP:     "127.0.0.1",
+		Timezone:   tz,
+		UDPListen:  "127.0.0.1:0",
+		DataDir:    t.TempDir(),
+		StagingDir: t.TempDir(),
+		Timings:    timings,
+		AppPush: config.AppPushConfig{
+			ReconnectDelay:  config.Duration(time.Second),
+			ResponseTimeout: config.Duration(time.Second),
+		},
+		Terminals: terminals,
+	}
+}
+
+func startConformityEngine(t *testing.T, ctx context.Context, cfg config.Config) *Engine {
+	t.Helper()
+	eng, err := NewEngine(cfg, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
+	return eng
+}
+
+// startDataElevenResponder spawns a UDP responder goroutine that wakes
+// immediately when ctx is canceled (avoiding slow read-deadline polling).
+func startDataElevenResponder(t *testing.T, ctx context.Context, pc *net.UDPConn, onDataEleven func(pkt Packet, rec string) (uint16, bool)) <-chan struct{} {
+	t.Helper()
+	stopWatch := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stopWatch()
+		var buf [MaxPacketLen]byte
+		for {
+			n, from, err := pc.ReadFrom(buf[:])
+			if err != nil {
+				return
+			}
+			pkt, derr := Decode(buf[:n])
+			if derr != nil || pkt.Type != BlockDataEleven {
+				continue
+			}
+			status, reply := onDataEleven(pkt, pkt.PayloadString(charset.ISO88591))
+			if !reply {
+				continue
+			}
+			ackWire, eerr := Encode(Packet{Seq: pkt.Seq, Type: BlockDataAck, AckStatus: status})
+			if eerr != nil {
+				t.Errorf("Encode DataAck: %v", eerr)
+				return
+			}
+			_, _ = pc.WriteTo(ackWire, from)
+		}
+	}()
+	return done
+}
+
 func TestConfigDataWireBaudTable(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -35,6 +121,11 @@ func TestConfigDataWireBaudTable(t *testing.T) {
 		{baud: 0, wantCode: 0, roundBPS: 38400},
 		{baud: 2, wantCode: 2, roundBPS: 9600},
 		{baud: 7, wantCode: 7, roundBPS: 300},
+		// Non-standard intermediate and sub-300 rates floor cleanly into 0..7.
+		{baud: 8, wantCode: 7, roundBPS: 300},
+		{baud: 100, wantCode: 7, roundBPS: 300},
+		{baud: 7200, wantCode: 3, roundBPS: 4800},
+		{baud: 14400, wantCode: 2, roundBPS: 9600},
 		// Rates above 38400 saturate to wire code 0.
 		{baud: 115200, wantCode: 0, roundBPS: 38400},
 	}
@@ -79,7 +170,8 @@ func TestConfigDataWireModeNormalization(t *testing.T) {
 // TestConfigDataLiveCaptureGoldenFrame verifies that sending a 6-byte
 // ConfigRequest (000000010309) to TermProto.Engine produces the exact 56-byte
 // ConfigData payload observed on live controller reconnects (including wire
-// baud code 2 for 9600 bps and wire mode 0x7B = 123 for 7E1).
+// baud code 2 for 9600 bps and wire mode 0x7B = 123 for 7E1) and increments
+// TerminalHealth.ConfigRequests.
 func TestConfigDataLiveCaptureGoldenFrame(t *testing.T) {
 	t.Parallel()
 	wantHex := "00000002c000020a000000010000000000000000000000020000007b00000001000000100000038400000000000000000000000000000000"
@@ -88,170 +180,102 @@ func TestConfigDataLiveCaptureGoldenFrame(t *testing.T) {
 		t.Fatalf("decode wantHex: %v", err)
 	}
 
-	cfg := config.Config{
-		ClientName: "TEST",
-		StreamName: "STREAM01",
-		HostIP:     "192.0.2.10",
-		UDPListen:  "127.0.0.1:0",
-		DataDir:    t.TempDir(),
-		StagingDir: t.TempDir(),
-		Timings: config.TimingConfig{
-			AckTimeout:        config.Duration(500 * time.Millisecond),
-			MaxRetries:        2,
-			AliveTimeout:      config.Duration(30 * time.Second),
-			ConfigPollTimeout: 900,
-		},
-		AppPush: config.AppPushConfig{
-			ReconnectDelay:  config.Duration(time.Second),
-			ResponseTimeout: config.Duration(time.Second),
-		},
-		Terminals: []config.TerminalConfig{
-			{
-				Name:             "AC-0100",
-				IP:               "127.0.0.1",
-				Port:             0,
-				GID:              1,
-				DID:              0,
-				DeviceRangeStart: 0,
-				DeviceRangeEnd:   0,
-				BPS:              9600,
-				Mode:             120, // legacy 120 must normalize to 123 (0x7B) on wire
-				Type:             config.TypeRS485FourWire,
-				Flags:            config.FlagSubtermSupport,
-				Encoding:         charset.ISO88591,
-			},
-		},
-	}
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(500 * time.Millisecond),
+		MaxRetries:        2,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 900,
+	}, config.TerminalConfig{
+		Name:     "AC-0100",
+		IP:       "127.0.0.1",
+		GID:      1,
+		DID:      0,
+		BPS:      9600,
+		Mode:     120, // legacy 120 must normalize to 123 (0x7B) on wire
+		Type:     config.TypeRS485FourWire,
+		Flags:    config.FlagSubtermSupport,
+		Encoding: charset.ISO88591,
+	})
+	cfg.HostIP = "192.0.2.10"
 
-	eng, err := NewEngine(cfg, nil, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := eng.Start(ctx); err != nil {
-		t.Fatalf("eng.Start: %v", err)
-	}
-	defer func() { _ = eng.Stop(context.Background()) }()
+	eng := startConformityEngine(t, ctx, cfg)
 
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	pc, _ := listenUDP4(t, "127.0.0.1")
+	cfgReq, err := hex.DecodeString("000000010309")
 	if err != nil {
-		t.Fatalf("ListenPacket: %v", err)
+		t.Fatalf("decode cfgReq: %v", err)
 	}
-	defer pc.Close()
-
-	cfgReq, _ := hex.DecodeString("000000010309")
 	if _, err := pc.WriteTo(cfgReq, eng.LocalAddr()); err != nil {
 		t.Fatalf("WriteTo ConfigRequest: %v", err)
 	}
 	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, MaxPacketLen)
-	n, _, err := pc.ReadFrom(buf)
+	var buf [MaxPacketLen]byte
+	n, _, err := pc.ReadFrom(buf[:])
 	if err != nil {
 		t.Fatalf("ReadFrom ConfigData: %v", err)
 	}
 	if !bytes.Equal(buf[:n], wantWire) {
 		t.Fatalf("ConfigData wire mismatch:\n got: %x\nwant: %x", buf[:n], wantWire)
 	}
+
+	health := eng.Health()
+	if len(health) != 1 || !health[0].Configured || health[0].ConfigRequests != 1 {
+		t.Fatalf("expected Configured=true ConfigRequests=1, got %+v", health)
+	}
 }
 
-// TestDataElevenNACKRetryAndRecovery verifies two live hardware behaviors:
-//  1. A persistent DataAck 0x0004 (NACK) is retried maxRetries times on the same
-//     sequence number and returns AckStatusNACK without aborting subsequent
-//     SendBatches records (such as trailing ">9" commits).
-//  2. A transient 0x0004 NACK followed by 0x0003 ACK succeeds on retry.
+// TestDataElevenNACKRetryAndRecovery verifies live hardware NACK behavior and
+// TerminalHealth telemetry:
+//  1. A transient 0x0004 NACK followed by 0x0003 ACK succeeds on retry.
+//  2. A persistent 0x0004 NACK retries maxRetries times on the identical
+//     sequence number without aborting subsequent SendBatches records (">9").
+//  3. Nacks, Retransmits, ConsecutiveTimeouts, and LastAckRTTMs update cleanly.
 func TestDataElevenNACKRetryAndRecovery(t *testing.T) {
 	t.Parallel()
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ListenPacket: %v", err)
-	}
-	defer pc.Close()
-	peerPort := pc.LocalAddr().(*net.UDPAddr).Port
+	pc, peerPort := listenUDP4(t, "127.0.0.1")
 
-	cfg := config.Config{
-		ClientName: "TEST",
-		StreamName: "STREAM01",
-		HostIP:     "127.0.0.1",
-		UDPListen:  "127.0.0.1:0",
-		DataDir:    t.TempDir(),
-		StagingDir: t.TempDir(),
-		Timings: config.TimingConfig{
-			AckTimeout:        config.Duration(500 * time.Millisecond),
-			MaxRetries:        3,
-			AliveTimeout:      config.Duration(30 * time.Second),
-			ConfigPollTimeout: 500,
-		},
-		AppPush: config.AppPushConfig{
-			ReconnectDelay:  config.Duration(time.Second),
-			ResponseTimeout: config.Duration(time.Second),
-		},
-		Terminals: []config.TerminalConfig{
-			{
-				Name:             "AC-0000",
-				IP:               "127.0.0.1",
-				Port:             peerPort,
-				GID:              0,
-				DID:              0,
-				DeviceRangeStart: 0,
-				DeviceRangeEnd:   0,
-				BPS:              9600,
-				Mode:             config.Mode7E1,
-				Encoding:         charset.ISO88591,
-			},
-		},
-	}
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(500 * time.Millisecond),
+		MaxRetries:        3,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 500,
+	}, config.TerminalConfig{
+		Name:     "AC-0000",
+		IP:       "127.0.0.1",
+		Port:     peerPort,
+		GID:      0,
+		DID:      0,
+		BPS:      9600,
+		Mode:     config.Mode7E1,
+		Encoding: charset.ISO88591,
+	})
 
-	eng, err := NewEngine(cfg, nil, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := eng.Start(ctx); err != nil {
-		t.Fatalf("eng.Start: %v", err)
-	}
-	defer func() { _ = eng.Stop(context.Background()) }()
+	eng := startConformityEngine(t, ctx, cfg)
 
 	var (
 		mu       sync.Mutex
 		attempts = map[string]int{}
 		seqs     = map[string][]uint16{}
 	)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		buf := make([]byte, MaxPacketLen)
-		for {
-			_ = pc.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			n, from, rerr := pc.ReadFrom(buf)
-			if rerr != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				continue
-			}
-			pkt, derr := Decode(buf[:n])
-			if derr != nil || pkt.Type != BlockDataEleven {
-				continue
-			}
-			rec := pkt.PayloadString(charset.ISO88591)
-			mu.Lock()
-			attempts[rec]++
-			cnt := attempts[rec]
-			seqs[rec] = append(seqs[rec], pkt.Seq)
-			mu.Unlock()
+	done := startDataElevenResponder(t, ctx, pc, func(pkt Packet, rec string) (uint16, bool) {
+		mu.Lock()
+		attempts[rec]++
+		cnt := attempts[rec]
+		seqs[rec] = append(seqs[rec], pkt.Seq)
+		mu.Unlock()
 
-			status := AckStatusOK
-			if strings.Contains(rec, "ALWAYS_NACK") {
-				status = AckStatusNACK
-			} else if strings.Contains(rec, "TRANSIENT_NACK") && cnt == 1 {
-				status = AckStatusNACK
-			}
-			ackWire, _ := Encode(Packet{Seq: pkt.Seq, Type: BlockDataAck, AckStatus: status})
-			_, _ = pc.WriteTo(ackWire, from)
+		if strings.Contains(rec, "ALWAYS_NACK") {
+			return AckStatusNACK, true
 		}
-	}()
+		if strings.Contains(rec, "TRANSIENT_NACK") && cnt == 1 {
+			return AckStatusNACK, true
+		}
+		return AckStatusOK, true
+	})
 
 	// Case 1: Transient NACK recovers on retry 2.
 	st, _, err := eng.SendRecord(ctx, "@@", "@@ TRANSIENT_NACK")
@@ -267,6 +291,11 @@ func TestDataElevenNACKRetryAndRecovery(t *testing.T) {
 		t.Fatalf("expected 0x0004 error from SendBatches, got %v", batchErr)
 	}
 
+	health := eng.Health()
+	if len(health) != 1 || health[0].Nacks != 5 || health[0].Retransmits != 4 || health[0].ConsecutiveTimeouts != 0 || health[0].LastAckRTTMs < 0 {
+		t.Fatalf("unexpected TerminalHealth after NACKs: %+v", health)
+	}
+
 	cancel()
 	<-done
 
@@ -278,7 +307,6 @@ func TestDataElevenNACKRetryAndRecovery(t *testing.T) {
 	if attempts["@@ ALWAYS_NACK"] != 4 {
 		t.Fatalf("expected 4 attempts (1 + 3 retries) for persistent NACK, got %d", attempts["@@ ALWAYS_NACK"])
 	}
-	// All retries of the same DataEleven record must reuse the identical sequence number.
 	for i := 1; i < len(seqs["@@ ALWAYS_NACK"]); i++ {
 		if seqs["@@ ALWAYS_NACK"][i] != seqs["@@ ALWAYS_NACK"][0] {
 			t.Fatalf("retry changed seq number: %v", seqs["@@ ALWAYS_NACK"])
@@ -289,127 +317,168 @@ func TestDataElevenNACKRetryAndRecovery(t *testing.T) {
 	}
 }
 
-// TestSyncDSTLegacyVsExtendedWireSequence verifies that SyncDST sends the
-// 4-step sequence (T8 -> >8E01 -> 14-char >3E01 -> >9) to [660] legacy
-// controllers and the 3-step sequence (T8 -> 23-char >3E01 -> >9) to [666]
-// extended controllers.
-func TestSyncDSTLegacyVsExtendedWireSequence(t *testing.T) {
+// TestDataElevenSilentTimeoutAndReset verifies that an unresponsive terminal
+// increments ConsecutiveTimeouts after exhausting retries and resets the
+// counter to 0 as soon as the terminal replies with a valid DataAck.
+func TestDataElevenSilentTimeoutAndReset(t *testing.T) {
 	t.Parallel()
-	pc1, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ListenPacket pc1: %v", err)
-	}
-	defer pc1.Close()
-	pc2, err := net.ListenPacket("udp4", "127.0.0.2:0")
-	if err != nil {
-		t.Fatalf("ListenPacket pc2: %v", err)
-	}
-	defer pc2.Close()
+	pc, peerPort := listenUDP4(t, "127.0.0.1")
 
-	cfg := config.Config{
-		ClientName: "TEST",
-		StreamName: "STREAM01",
-		HostIP:     "127.0.0.1",
-		Timezone:   "Europe/Berlin",
-		UDPListen:  "127.0.0.1:0",
-		DataDir:    t.TempDir(),
-		StagingDir: t.TempDir(),
-		Timings: config.TimingConfig{
-			AckTimeout:        config.Duration(500 * time.Millisecond),
-			MaxRetries:        1,
-			AliveTimeout:      config.Duration(30 * time.Second),
-			ConfigPollTimeout: 500,
-		},
-		AppPush: config.AppPushConfig{
-			ReconnectDelay:  config.Duration(time.Second),
-			ResponseTimeout: config.Duration(time.Second),
-		},
-		Terminals: []config.TerminalConfig{
-			{
-				Name:             "Legacy-660",
-				IP:               "127.0.0.1",
-				Port:             pc1.LocalAddr().(*net.UDPAddr).Port,
-				GID:              0,
-				DID:              0,
-				DeviceRangeStart: 0,
-				DeviceRangeEnd:   0,
-				ProgramNumber:    "660-00-X-001",
-				BPS:              9600,
-				Mode:             config.Mode7E1,
-				Encoding:         charset.ISO88591,
-			},
-			{
-				Name:             "Extended-666",
-				IP:               "127.0.0.2",
-				Port:             pc2.LocalAddr().(*net.UDPAddr).Port,
-				GID:              1,
-				DID:              0,
-				DeviceRangeStart: 0,
-				DeviceRangeEnd:   0,
-				ProgramNumber:    "666-00-X-001",
-				BPS:              9600,
-				Mode:             config.Mode7E1,
-				Encoding:         charset.ISO88591,
-			},
-		},
-	}
+	cfg := newConformityConfig(t, "", config.TimingConfig{
+		AckTimeout:        config.Duration(40 * time.Millisecond),
+		MaxRetries:        1,
+		AliveTimeout:      config.Duration(30 * time.Second),
+		ConfigPollTimeout: 500,
+	}, config.TerminalConfig{
+		Name:     "AC-Silent",
+		IP:       "127.0.0.1",
+		Port:     peerPort,
+		GID:      0,
+		DID:      0,
+		BPS:      9600,
+		Mode:     config.Mode7E1,
+		Encoding: charset.ISO88591,
+	})
 
-	eng, err := NewEngine(cfg, nil, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := eng.Start(ctx); err != nil {
-		t.Fatalf("eng.Start: %v", err)
-	}
-	defer func() { _ = eng.Stop(context.Background()) }()
+	eng := startConformityEngine(t, ctx, cfg)
 
 	var (
-		mu        sync.Mutex
-		gotLeg    []string
-		gotExt    []string
-		responder = func(pc net.PacketConn, dst *[]string) {
-			buf := make([]byte, MaxPacketLen)
-			for {
-				_ = pc.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-				n, from, rerr := pc.ReadFrom(buf)
-				if rerr != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					continue
-				}
-				pkt, derr := Decode(buf[:n])
-				if derr != nil || pkt.Type != BlockDataEleven {
-					continue
-				}
-				rec := pkt.PayloadString(charset.ISO88591)
-				mu.Lock()
-				*dst = append(*dst, rec)
-				mu.Unlock()
-				ackWire, _ := Encode(Packet{Seq: pkt.Seq, Type: BlockDataAck, AckStatus: AckStatusOK})
-				_, _ = pc.WriteTo(ackWire, from)
-			}
-		}
+		mu     sync.Mutex
+		silent = true
 	)
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); responder(pc1, &gotLeg) }()
-	go func() { defer wg.Done(); responder(pc2, &gotExt) }()
+	done := startDataElevenResponder(t, ctx, pc, func(_ Packet, _ string) (uint16, bool) {
+		mu.Lock()
+		isSilent := silent
+		mu.Unlock()
+		return AckStatusOK, !isSilent
+	})
 
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	if err := eng.SyncDST(ctx, now); err != nil {
-		t.Fatalf("SyncDST: %v", err)
+	if _, _, err := eng.SendRecord(ctx, "@@", "@@ T8"); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got %v", err)
 	}
+	if h := eng.Health(); len(h) != 1 || h[0].ConsecutiveTimeouts != 1 || h[0].Retransmits != 1 {
+		t.Fatalf("expected ConsecutiveTimeouts=1 Retransmits=1, got %+v", h)
+	}
+
+	mu.Lock()
+	silent = false
+	mu.Unlock()
+
+	if st, _, err := eng.SendRecord(ctx, "@@", "@@ T8"); err != nil || st != AckStatusOK {
+		t.Fatalf("recovery SendRecord = (0x%04x, %v), want OK", st, err)
+	}
+	if h := eng.Health(); len(h) != 1 || h[0].ConsecutiveTimeouts != 0 {
+		t.Fatalf("expected ConsecutiveTimeouts reset to 0 after ACK, got %+v", h)
+	}
+
 	cancel()
-	wg.Wait()
+	<-done
+}
 
-	if len(gotLeg) != 4 || gotLeg[0] != "@@ T8" || gotLeg[1] != "@@ >8E01" || gotLeg[2] != "@@ >3E01032800" || gotLeg[3] != "@@ >9" {
-		t.Fatalf("unexpected legacy [660] DST sequence: %#v", gotLeg)
+// TestSyncDSTLegacyVsExtendedWireSequence verifies SyncDST across both seasonal
+// transitions (spring-forward and fall-back), both controller families
+// (4-step [660] legacy with >8E01 vs 3-step [666] extended), and a non-DST zone (UTC).
+func TestSyncDSTLegacyVsExtendedWireSequence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		tz      string
+		progNum string
+		now     time.Time
+		want    []string
+	}{
+		{
+			name:    "legacy-660 spring-forward",
+			tz:      "Europe/Berlin",
+			progNum: "660-00-X-001",
+			now:     time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC),
+			want:    []string{"@@ T8", "@@ >8E01", "@@ >3E01032800", "@@ >9"},
+		},
+		{
+			name:    "extended-666 spring-forward",
+			tz:      "Europe/Berlin",
+			progNum: "666-00-X-001",
+			now:     time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC),
+			want:    []string{"@@ T8", "@@ >3E010328000200+0100", "@@ >9"},
+		},
+		{
+			name:    "legacy-660 fall-back",
+			tz:      "Europe/Berlin",
+			progNum: "660-00-X-001",
+			now:     time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+			want:    []string{"@@ T8", "@@ >8E01", "@@ >3E01102500", "@@ >9"},
+		},
+		{
+			name:    "extended-666 fall-back",
+			tz:      "Europe/Berlin",
+			progNum: "666-00-X-001",
+			now:     time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+			want:    []string{"@@ T8", "@@ >3E011025000300-0100", "@@ >9"},
+		},
+		{
+			name:    "UTC non-DST zone sends clear-DST sentinel",
+			tz:      "UTC",
+			progNum: "666-00-X-001",
+			now:     time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+			want:    []string{"@@ T8", "@@ >3E01----------+0000", "@@ >9"},
+		},
 	}
-	if len(gotExt) != 3 || gotExt[0] != "A@ T8" || gotExt[1] != "A@ >3E010328000200+0100" || gotExt[2] != "A@ >9" {
-		t.Fatalf("unexpected extended [666] DST sequence: %#v", gotExt)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pc, peerPort := listenUDP4(t, "127.0.0.1")
+			cfg := newConformityConfig(t, tc.tz, config.TimingConfig{
+				AckTimeout:        config.Duration(500 * time.Millisecond),
+				MaxRetries:        1,
+				AliveTimeout:      config.Duration(30 * time.Second),
+				ConfigPollTimeout: 500,
+			}, config.TerminalConfig{
+				Name:          "Term-" + tc.name,
+				IP:            "127.0.0.1",
+				Port:          peerPort,
+				GID:           0,
+				DID:           0,
+				ProgramNumber: tc.progNum,
+				BPS:           9600,
+				Mode:          config.Mode7E1,
+				Encoding:      charset.ISO88591,
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			eng := startConformityEngine(t, ctx, cfg)
+
+			var (
+				mu  sync.Mutex
+				got []string
+			)
+			done := startDataElevenResponder(t, ctx, pc, func(_ Packet, rec string) (uint16, bool) {
+				mu.Lock()
+				got = append(got, rec)
+				mu.Unlock()
+				return AckStatusOK, true
+			})
+
+			if err := eng.SyncDST(ctx, tc.now); err != nil {
+				t.Fatalf("SyncDST: %v", err)
+			}
+			cancel()
+			<-done
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(got) != len(tc.want) {
+				t.Fatalf("SyncDST records = %#v, want %#v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("SyncDST record[%d] = %q, want %q (all=%#v)", i, got[i], tc.want[i], got)
+				}
+			}
+		})
 	}
 }
 
@@ -419,63 +488,131 @@ func TestSyncDSTLegacyVsExtendedWireSequence(t *testing.T) {
 func TestDifferentialEdgeCaseConformity(t *testing.T) {
 	t.Parallel()
 
-	// 1. ConfigRequest: 4 bytes (no version) and 6+ bytes are valid; a truncated
-	// 5-byte frame (half a uint16 version field) MUST be rejected with ErrInvalidLength.
-	if pkt, err := Decode([]byte{0x00, 0x00, 0x00, 0x01}); err != nil || pkt.ConfigVersion != 0 {
-		t.Fatalf("4-byte ConfigRequest = (%+v, %v), want version=0 nil err", pkt, err)
-	}
-	if _, err := Decode([]byte{0x00, 0x00, 0x00, 0x01, 0x30}); !errors.Is(err, ErrInvalidLength) {
-		t.Fatalf("5-byte truncated ConfigRequest err = %v, want ErrInvalidLength", err)
-	}
-	if pkt, err := Decode([]byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x02}); err != nil || pkt.ConfigVersion != 2 {
-		t.Fatalf("6-byte ConfigRequest = (%+v, %v), want version=2 nil err", pkt, err)
-	}
-
-	// 2. Exhaustive unsigned 16-bit sequence wrap across all 65,536 states.
-	for s := range 65536 {
-		got := NextSeq(uint16(s))
-		want := uint16(s + 1)
-		if s == 65535 {
-			want = 1
+	t.Run("ConfigRequestAndEncConfigRequestLengths", func(t *testing.T) {
+		t.Parallel()
+		for _, bt := range []BlockType{BlockConfigRequest, BlockEncConfigRequest} {
+			hi, lo := byte(bt>>8), byte(bt)
+			if pkt, err := Decode([]byte{0x00, 0x00, hi, lo}); err != nil || pkt.ConfigVersion != 0 {
+				t.Fatalf("4-byte block 0x%04x = (%+v, %v), want version=0 nil err", uint16(bt), pkt, err)
+			}
+			if _, err := Decode([]byte{0x00, 0x00, hi, lo, 0x30}); !errors.Is(err, ErrInvalidLength) {
+				t.Fatalf("5-byte truncated block 0x%04x err = %v, want ErrInvalidLength", uint16(bt), err)
+			}
+			if pkt, err := Decode([]byte{0x00, 0x00, hi, lo, 0x00, 0x02}); err != nil || pkt.ConfigVersion != 2 {
+				t.Fatalf("6-byte block 0x%04x = (%+v, %v), want version=2 nil err", uint16(bt), pkt, err)
+			}
 		}
-		if got != want {
-			t.Fatalf("NextSeq(%d) = %d, want %d", s, got, want)
+	})
+
+	t.Run("FixedFourByteAndEncryptedBlocks", func(t *testing.T) {
+		t.Parallel()
+		for _, bt := range []BlockType{BlockLivePulse, BlockReset, BlockDataEightAck} {
+			if _, err := Decode([]byte{0x00, 0x01, byte(bt >> 8), byte(bt), 0xFF}); !errors.Is(err, ErrInvalidLength) {
+				t.Fatalf("5-byte block 0x%04x err = %v, want ErrInvalidLength", uint16(bt), err)
+			}
 		}
-	}
+		for _, bt := range []BlockType{BlockEncDataEight, BlockEncDataAck} {
+			if _, err := Decode([]byte{0x00, 0x01, byte(bt >> 8), byte(bt)}); !errors.Is(err, ErrUnsupportedType) {
+				t.Fatalf("encrypted block 0x%04x err = %v, want ErrUnsupportedType", uint16(bt), err)
+			}
+		}
+	})
 
-	// 3. DataEleven exact 501-byte NUL-safe payload limit (10B hdr + 501B + 1B NUL = 512B).
-	maxPay := bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr-1)
-	if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: maxPay}); err != nil || len(wire) != MaxPacketLen {
-		t.Fatalf("501-byte DataEleven = (len=%d, err=%v), want len=%d nil err", len(wire), err, MaxPacketLen)
-	}
-	overPay := bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr)
-	if _, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: overPay}); !errors.Is(err, ErrPayloadTooLarge) {
-		t.Fatalf("502-byte DataEleven err = %v, want ErrPayloadTooLarge", err)
-	}
+	t.Run("NextSeqExhaustive", func(t *testing.T) {
+		t.Parallel()
+		for s := range 65536 {
+			got := NextSeq(uint16(s))
+			want := uint16(s + 1)
+			if s == 65535 {
+				want = 1
+			}
+			if got != want {
+				t.Fatalf("NextSeq(%d) = %d, want %d", s, got, want)
+			}
+		}
+	})
 
-	// 4. DataTwelve encodes cleanly as 6B header + payload + single NUL (without
-	// stale extra trailing NUL padding) and round-trips cleanly through Decode.
-	d12Wire, err := Encode(Packet{Seq: 9, Type: BlockDataTwelve, DeviceID: 3, HasPayload: true, RawPayload: []byte("@@ T8")})
-	if err != nil || len(d12Wire) != DataTwelveHdr+len("@@ T8")+1 {
-		t.Fatalf("DataTwelve encode = (len=%d, err=%v), want len=%d", len(d12Wire), err, DataTwelveHdr+len("@@ T8")+1)
-	}
-	if dec, err := Decode(d12Wire); err != nil || dec.DeviceID != 3 || string(dec.RawPayload) != "@@ T8" {
-		t.Fatalf("Decode DataTwelve = (%+v, %v), want DeviceID=3 payload=@@ T8", dec, err)
-	}
+	t.Run("MaxPayloadBoundaries", func(t *testing.T) {
+		t.Parallel()
+		// DataEleven: 10B header + 501B payload + 1B NUL = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr-1)}); err != nil || len(wire) != MaxPacketLen {
+			t.Fatalf("501B DataEleven = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
+		}
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataEleven, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("A"), MaxPacketLen-DataElevenHdr)}); !errors.Is(err, ErrPayloadTooLarge) {
+			t.Fatalf("502B DataEleven err = %v, want ErrPayloadTooLarge", err)
+		}
+		// DataTwelve: 6B header + 505B payload + 1B NUL = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxPacketLen-DataTwelveHdr-1)}); err != nil || len(wire) != MaxPacketLen {
+			t.Fatalf("505B DataTwelve = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
+		}
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataTwelve, DeviceID: 1, HasPayload: true, RawPayload: bytes.Repeat([]byte("B"), MaxPacketLen-DataTwelveHdr)}); !errors.Is(err, ErrPayloadTooLarge) {
+			t.Fatalf("506B DataTwelve err = %v, want ErrPayloadTooLarge", err)
+		}
+		// DataAck: 6B header + 506B DialogAnswer = 512B.
+		if wire, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxPacketLen-DataAckHdr)}); err != nil || len(wire) != MaxPacketLen {
+			t.Fatalf("506B DataAck = (len=%d, err=%v), want len=%d", len(wire), err, MaxPacketLen)
+		}
+		if _, err := Encode(Packet{Seq: 1, Type: BlockDataAck, AckStatus: AckStatusOK, DialogAnswer: bytes.Repeat([]byte("C"), MaxPacketLen-DataAckHdr+1)}); !errors.Is(err, ErrPayloadTooLarge) {
+			t.Fatalf("507B DataAck err = %v, want ErrPayloadTooLarge", err)
+		}
+	})
 
-	// 5. DataAck preserves raw high-bit (>= 0x80) and NUL DialogAnswer bytes without UTF-8 corruption.
-	ackRaw := []byte{0x00, 0x05, 0x00, 0x13, 0x00, 0x03, 0x80, 0xE4, 0x00}
-	if ackPkt, err := Decode(ackRaw); err != nil || !bytes.Equal(ackPkt.DialogAnswer, []byte{0x80, 0xE4, 0x00}) {
-		t.Fatalf("DataAck DialogAnswer = (%x, %v), want 80e400", ackPkt.DialogAnswer, err)
-	}
+	t.Run("DataTwelveCleanRoundTrip", func(t *testing.T) {
+		t.Parallel()
+		d12Wire, err := Encode(Packet{Seq: 9, Type: BlockDataTwelve, DeviceID: 3, HasPayload: true, RawPayload: []byte("@@ T8")})
+		if err != nil || len(d12Wire) != DataTwelveHdr+len("@@ T8")+1 {
+			t.Fatalf("DataTwelve encode = (len=%d, err=%v), want len=%d", len(d12Wire), err, DataTwelveHdr+len("@@ T8")+1)
+		}
+		if dec, err := Decode(d12Wire); err != nil || dec.DeviceID != 3 || string(dec.RawPayload) != "@@ T8" {
+			t.Fatalf("Decode DataTwelve = (%+v, %v), want DeviceID=3 payload=@@ T8", dec, err)
+		}
+	})
 
-	// 6. DataEight strips trailing NULs while preserving non-NUL-terminated payloads intact.
-	d8NoNUL := make([]byte, StatusLen+2)
-	d8NoNUL[1] = 1
-	d8NoNUL[3] = byte(BlockDataEight)
-	d8NoNUL[StatusLen] = 'A'
-	d8NoNUL[StatusLen+1] = 'B'
-	if d8Pkt, err := Decode(d8NoNUL); err != nil || string(d8Pkt.RawPayload) != "AB" {
-		t.Fatalf("DataEight without trailing NUL = (%q, %v), want \"AB\"", string(d8Pkt.RawPayload), err)
+	t.Run("DataAckHighBytesAndDataEightNoNUL", func(t *testing.T) {
+		t.Parallel()
+		ackRaw := []byte{0x00, 0x05, 0x00, 0x13, 0x00, 0x03, 0x80, 0xE4, 0x00}
+		if ackPkt, err := Decode(ackRaw); err != nil || !bytes.Equal(ackPkt.DialogAnswer, []byte{0x80, 0xE4, 0x00}) {
+			t.Fatalf("DataAck DialogAnswer = (%x, %v), want 80e400", ackPkt.DialogAnswer, err)
+		}
+		d8NoNUL := make([]byte, StatusLen+2)
+		d8NoNUL[1] = 1
+		d8NoNUL[3] = byte(BlockDataEight)
+		d8NoNUL[StatusLen] = 'A'
+		d8NoNUL[StatusLen+1] = 'B'
+		if d8Pkt, err := Decode(d8NoNUL); err != nil || string(d8Pkt.RawPayload) != "AB" {
+			t.Fatalf("DataEight without trailing NUL = (%q, %v), want \"AB\"", string(d8Pkt.RawPayload), err)
+		}
+	})
+}
+
+// TestDecodeToEncodeToZeroAlloc ensures hot-path DecodeTo and EncodeTo perform
+// zero heap allocations when provided reusable [MaxPacketLen]byte scratch buffers.
+func TestDecodeToEncodeToZeroAlloc(t *testing.T) {
+	wire, err := Encode(Packet{
+		Seq:         7,
+		Type:        BlockDataEleven,
+		LastRecvSeq: 6,
+		DeviceID:    1,
+		HasPayload:  true,
+		RawPayload:  []byte("@@ Y0000011300410FFFFFFFF00"),
+	})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var (
+		rxBuf [MaxPacketLen]byte
+		txBuf [MaxPacketLen]byte
+	)
+	allocs := testing.AllocsPerRun(100, func() {
+		pkt, derr := DecodeTo(rxBuf[:], wire)
+		if derr != nil {
+			t.Fatalf("DecodeTo: %v", derr)
+		}
+		if _, eerr := EncodeTo(txBuf[:], pkt); eerr != nil {
+			t.Fatalf("EncodeTo: %v", eerr)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("DecodeTo+EncodeTo allocs = %.1f, want 0", allocs)
 	}
 }
