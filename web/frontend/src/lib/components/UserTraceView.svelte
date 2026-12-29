@@ -2,7 +2,7 @@
   import { ArrowRight, Building2, Cpu, DoorOpen, IdCard, Search, ShieldAlert, User, Users } from '@lucide/svelte';
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
-  import { buildUserCandidates, traceUserAccess } from '../topology';
+  import { buildUserCandidates, formatSchedule, traceUserAccess } from '../topology';
   import StatusBadge from './StatusBadge.svelte';
 
   interface Props {
@@ -34,6 +34,7 @@
   let doorSearch = $state('');
   let highlightGroupId = $state<number | null>(null);
   let highlightTerminalId = $state<string | null>(null);
+  let expandedGroups = $state<Record<number, boolean>>({});
   let searchInput = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -85,7 +86,12 @@
     selectedKey = key;
     highlightGroupId = null;
     highlightTerminalId = null;
+    expandedGroups = {};
     doorSearch = '';
+  }
+
+  function toggleGroupRules(id: number) {
+    expandedGroups = { ...expandedGroups, [id]: !expandedGroups[id] };
   }
 </script>
 
@@ -282,14 +288,21 @@
                 </div>
                 {#if grp.doors && grp.doors.length > 0}
                   <div class="mt-2 space-y-1 border-t border-slate-800/80 pt-1.5 font-mono text-[10px] text-slate-400">
-                    {#each grp.doors.slice(0, 6) as rule, i (`${rule.rule_id ?? rule.terminal_idx}-${i}`)}
+                    {#each (expandedGroups[grp.id] ? grp.doors : grp.doors.slice(0, 6)) as rule, i (`${rule.rule_id ?? rule.terminal_idx}-${i}`)}
                       <div class="flex justify-between gap-2">
                         <span class="truncate">{rule.wildcard ? '* All' : (rule.door_name || rule.door_id || rule.address)}</span>
-                        <span class="shrink-0 text-sky-400">{rule.from_hhmm}-{rule.to_hhmm} {rule.days || rule.day_mask}</span>
+                        <span class="shrink-0 text-sky-400">{formatSchedule(rule.from_hhmm, rule.to_hhmm, rule.days, rule.day_mask)}</span>
                       </div>
                     {/each}
                     {#if grp.doors.length > 6}
-                      <div class="text-slate-500">+{grp.doors.length - 6} more rules</div>
+                      <button
+                        type="button"
+                        onclick={() => toggleGroupRules(grp.id)}
+                        data-testid={`expand-group-rules-${grp.id}`}
+                        class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                      >
+                        {expandedGroups[grp.id] ? 'Show fewer rules' : `Show all ${grp.doors.length} rules (+${grp.doors.length - 6})`}
+                      </button>
                     {/if}
                   </div>
                 {/if}
@@ -324,47 +337,58 @@
           <div class="space-y-1.5 overflow-y-auto">
             {#each visibleDoors as td (td.door.door_id)}
               <div class="rounded-md border border-slate-800 bg-slate-950/70 p-2 text-xs">
-                <div class="flex items-center justify-between gap-2">
-                  {#if onOpenDoor}
-                    <button
-                      type="button"
-                      onclick={() => onOpenDoor(td.door.door_id)}
-                      class="truncate text-left font-medium text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
-                    >
-                      {td.door.name || td.door.address}
-                    </button>
-                  {:else}
-                    <span class="truncate font-medium text-slate-100">{td.door.name || td.door.address}</span>
-                  {/if}
+                <div class="flex items-baseline justify-between gap-2">
+                  <div class="flex min-w-0 items-baseline gap-1.5">
+                    {#if onOpenDoor}
+                      <button
+                        type="button"
+                        onclick={() => onOpenDoor(td.door.door_id)}
+                        class="truncate text-left font-medium text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                      >
+                        {td.door.name || td.door.address}
+                      </button>
+                    {:else}
+                      <span class="truncate font-medium text-slate-100">{td.door.name || td.door.address}</span>
+                    {/if}
+                    {#if td.terminal}
+                      {#if onOpenTerminal}
+                        <button
+                          type="button"
+                          onclick={() => onOpenTerminal(td.terminal!.terminal_id)}
+                          class="shrink-0 text-[10px] text-slate-500 underline-offset-2 hover:text-sky-300 hover:underline"
+                          title={`Terminal ${td.terminal.terminal_id} (${td.terminal.ip})`}
+                        >
+                          {td.terminal.name || td.terminal.terminal_id}
+                        </button>
+                      {:else}
+                        <span class="shrink-0 text-[10px] text-slate-500">{td.terminal.name || td.terminal.terminal_id}</span>
+                      {/if}
+                    {/if}
+                  </div>
                   <span class="shrink-0 font-mono text-[10px] text-slate-500">{td.door.door_id} · {td.door.address}</span>
                 </div>
                 <div class="mt-1 space-y-0.5">
-                  {#each td.via.slice(0, 3) as path, idx (`${path.badgeId}-${path.groupId}-${idx}`)}
+                  {#each td.via as path, idx (`${path.groupId}-${path.ruleSummary}-${idx}`)}
                     <div class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
                       <span class="truncate">
-                        via <span class="text-slate-200">{path.groupName}</span>
-                        {path.wildcard ? '(*)' : ''}
+                        via
+                        {#if onOpenGroup}
+                          <button
+                            type="button"
+                            onclick={() => onOpenGroup(String(path.groupId))}
+                            class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                          >
+                            {path.groupName}
+                          </button>
+                        {:else}
+                          <span class="text-slate-200">{path.groupName}</span>
+                        {/if}
+                        {path.wildcard ? ' (*)' : ''}
                       </span>
                       <span class="shrink-0 text-emerald-400">{path.ruleSummary}</span>
                     </div>
                   {/each}
                 </div>
-                {#if td.terminal}
-                  <div class="mt-1 border-t border-slate-800/70 pt-1 text-[10px] text-slate-400">
-                    Controller:
-                    {#if onOpenTerminal}
-                      <button
-                        type="button"
-                        onclick={() => onOpenTerminal(td.terminal!.terminal_id)}
-                        class="ml-1 font-mono text-sky-400 hover:underline"
-                      >
-                        {td.terminal.name || td.terminal.terminal_id}
-                      </button>
-                    {:else}
-                      <span class="ml-1 font-mono text-slate-300">{td.terminal.name || td.terminal.terminal_id}</span>
-                    {/if}
-                  </div>
-                {/if}
               </div>
             {/each}
           </div>

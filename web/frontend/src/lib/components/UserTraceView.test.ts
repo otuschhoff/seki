@@ -105,4 +105,59 @@ describe('UserTraceView', () => {
 
     unmount(comp);
   });
+
+  it('expands >6 group rules, prints 24/7, links via group, and shows controller name after door name', () => {
+    const onOpenGroup = vi.fn();
+    const onOpenTerminal = vi.fn();
+    const manyRules = Array.from({ length: 8 }, (_, idx) => ({
+      rule_id: `r-${idx}`,
+      door_id: idx === 0 ? '0102' : `010${idx + 3}`,
+      door_name: idx === 0 ? 'Server Room' : `Door ${idx + 1}`,
+      terminal_idx: idx + 1,
+      from_hhmm: '00:00',
+      to_hhmm: '23:59',
+      day_mask: '1111111',
+      days: 'Mon-Sun'
+    }));
+
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const comp = mount(UserTraceView, {
+      target,
+      props: {
+        badges,
+        groups: [{ ...groups[0], doors: manyRules }],
+        doors,
+        terminals,
+        onOpenGroup,
+        onOpenTerminal
+      }
+    });
+    flushSync();
+
+    expect(target.textContent).toContain('24/7');
+    expect(target.textContent).not.toContain('Door 8');
+
+    const expandBtn = target.querySelector('[data-testid="expand-group-rules-9"]') as HTMLButtonElement;
+    expect(expandBtn.textContent).toContain('Show all 8 rules');
+    expandBtn.click();
+    flushSync();
+    expect(target.textContent).toContain('Door 8');
+
+    // Click "via IT Ops" group link in Reachable Doors card.
+    const viaGroupLink = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'IT Ops') as HTMLButtonElement;
+    viaGroupLink.click();
+    expect(onOpenGroup).toHaveBeenCalledWith('9');
+
+    // Controller name is rendered grey & smaller next to door name and links to terminal.
+    const ctrlLink = Array.from(target.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'SiteA-Main' && b.className.includes('text-slate-500')
+    ) as HTMLButtonElement;
+    expect(ctrlLink).toBeDefined();
+    ctrlLink.click();
+    expect(onOpenTerminal).toHaveBeenCalledWith('0100');
+
+    unmount(comp);
+  });
 });

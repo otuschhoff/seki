@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../types';
-import { buildUserCandidates, doorsForBadge, traceUserAccess } from './topology';
+import { buildUserCandidates, doorsForBadge, formatSchedule, traceUserAccess } from './topology';
 
 const sampleTerminals: TerminalInfo[] = [
   {
@@ -95,9 +95,15 @@ describe('topology trace helpers', () => {
     expect(trace.groups.map((g) => g.name)).toEqual(['IT Ops']);
     expect(trace.doors).toHaveLength(1);
     expect(trace.doors[0].door.name).toBe('Server Room');
+    // Both badges share group 9 and the same rule -> deduplicated to 1 via entry.
+    expect(trace.doors[0].via).toHaveLength(1);
     expect(trace.doors[0].via[0].ruleSummary).toBe('06:00-22:00 Mon-Fri');
     expect(trace.terminals).toHaveLength(1);
     expect(trace.terminals[0].terminal.name).toBe('SiteA-Ctrl');
     expect(trace.terminals[0].doorIds).toEqual(['0102']);
+
+    expect(formatSchedule('00:00', '23:59', 'Mon-Sun', '1111111')).toBe('24/7');
+    expect(formatSchedule('00:00', '24:00', 'Mo-So', '')).toBe('24/7');
+    expect(formatSchedule('06:00', '22:00', 'Mon-Fri', '1111100')).toBe('06:00-22:00 Mon-Fri');
   });
 });

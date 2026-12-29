@@ -29,9 +29,31 @@ export function formatBadgeHolderLabel(b: BadgeDirectoryEntry): string {
   return `${name} (${b.badge_id})`;
 }
 
+export function formatSchedule(fromHHMM?: string, toHHMM?: string, days?: string, dayMask?: string): string {
+  const from = (fromHHMM ?? '').trim();
+  const to = (toHHMM ?? '').trim();
+  const d = (days ?? '').trim();
+  const mask = (dayMask ?? '').trim();
+
+  const fullDay = from === '00:00' && (to === '23:59' || to === '24:00');
+  const dLow = d.toLowerCase();
+  const allDays =
+    mask === '1111111' ||
+    dLow === 'mon-sun' ||
+    dLow === 'mo-so' ||
+    dLow === 'mon–sun' ||
+    dLow === 'mo–so' ||
+    dLow === 'all' ||
+    dLow === 'daily';
+
+  if (fullDay && allDays) return '24/7';
+  if (!from && !to) return d || mask || '-';
+  return `${from}-${to} ${d || mask}`.trim();
+}
+
 export function formatRuleLabel(rule: AccessGroupDoorRule): string {
   const target = rule.wildcard ? '* All Doors' : `${rule.door_name || rule.door_id || rule.address || rule.terminal_idx}`;
-  return `${target} · ${rule.from_hhmm}-${rule.to_hhmm} ${rule.days || rule.day_mask}`;
+  return `${target} · ${formatSchedule(rule.from_hhmm, rule.to_hhmm, rule.days, rule.day_mask)}`;
 }
 
 export function doorsForGroup(grp: AccessGroupInfo, allDoors: DoorInfo[]): DoorInfo[] {
@@ -165,26 +187,33 @@ export function traceUserAccess(
           doorMap.set(door.door_id, entry);
         }
         const matchedRules = (grp.doors ?? []).filter((r) => doorMatchesRule(door, r));
-        if (matchedRules.length > 0) {
-          for (const rule of matchedRules) {
-            entry.via.push({
-              badgeId: badge.badge_id,
-              badgeActive: badge.active,
-              groupId: grp.id,
-              groupName: grp.name,
-              ruleSummary: `${rule.from_hhmm}-${rule.to_hhmm} ${rule.days || rule.day_mask}`,
-              wildcard: Boolean(rule.wildcard)
-            });
+        const pushVia = (ruleSummary: string, wildcard: boolean) => {
+          const existing = entry.via.find(
+            (v) => v.groupId === grp.id && v.ruleSummary === ruleSummary && v.wildcard === wildcard
+          );
+          if (existing) {
+            if (badge.active) existing.badgeActive = true;
+            return;
           }
-        } else {
           entry.via.push({
             badgeId: badge.badge_id,
             badgeActive: badge.active,
             groupId: grp.id,
             groupName: grp.name,
-            ruleSummary: grp.schedule || 'All doors (*)',
-            wildcard: Boolean(grp.all_doors)
+            ruleSummary,
+            wildcard
           });
+        };
+
+        if (matchedRules.length > 0) {
+          for (const rule of matchedRules) {
+            pushVia(formatSchedule(rule.from_hhmm, rule.to_hhmm, rule.days, rule.day_mask), Boolean(rule.wildcard));
+          }
+        } else {
+          const rawSched = (grp.schedule ?? '').trim();
+          const m = /^(\d{2}:\d{2})-(\d{2}:\d{2})\s+(.+)$/.exec(rawSched);
+          const sched = m ? formatSchedule(m[1], m[2], m[3], '') : rawSched || '24/7';
+          pushVia(sched, Boolean(grp.all_doors));
         }
       }
     }
