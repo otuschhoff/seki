@@ -35,6 +35,18 @@ const sampleGroups: AccessGroupInfo[] = [
       { company_id: 1, employee_no: 11, badge_id: '0', display_name: 'Unassigned B', active: false },
       { company_id: 1, employee_no: 12, badge_id: '00113', display_name: 'Active User', active: true }
     ]
+  },
+  {
+    id: 2,
+    code: '2',
+    name: 'Legacy Disabled',
+    state: 'inactive',
+    active: false,
+    deleted: false,
+    users_total: 0,
+    active_badges: 0,
+    door_count: 0,
+    rule_count: 0
   }
 ];
 
@@ -59,7 +71,10 @@ describe('GroupsView', () => {
     });
     flushSync();
 
-    expect(target.querySelectorAll('tbody tr')).toHaveLength(1);
+    const rows = target.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].className).not.toContain('text-slate-500');
+    expect(rows[1].className).toContain('text-slate-500');
     const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
     expect(headers).toEqual(['Name', 'State', 'Active Badges', 'Total Users', 'Doors', 'Rules', 'ID', 'Code']);
     expect(target.textContent).toContain('All Access');

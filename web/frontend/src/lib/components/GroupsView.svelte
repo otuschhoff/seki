@@ -278,6 +278,7 @@
       selectedKey={selected ? String(selected.id) : null}
       onSelect={(g) => onSelect(String(g.id))}
       bind:colFilters
+      rowMuted={(g) => !g.active || g.deleted}
       searchPlaceholder="Filter groups by ID, code, name, member, door, rule..."
       exportName="seki-groups"
       emptyText="No access groups available."
