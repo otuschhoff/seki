@@ -11,6 +11,7 @@
     terminals?: TerminalInfo[];
     groups?: AccessGroupInfo[];
     selectedId: string | null;
+    initialTerminalFilter?: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
     onOpenTerminal?: (terminalId: string) => void;
@@ -24,6 +25,7 @@
     terminals = [],
     groups = [],
     selectedId,
+    initialTerminalFilter = null,
     isAdmin,
     onSelect,
     onOpenTerminal,
@@ -162,6 +164,7 @@
       rowKey={(d) => d.door_id}
       selectedKey={selected?.door_id ?? null}
       onSelect={(d) => onSelect(d.door_id)}
+      initialColumnFilters={initialTerminalFilter ? { terminal: [initialTerminalFilter] } : undefined}
       searchPlaceholder="Filter by door ID, address, name, terminal..."
       exportName="seki-doors"
       emptyText="No doors loaded."

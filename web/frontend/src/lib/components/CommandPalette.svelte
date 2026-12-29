@@ -214,6 +214,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     data-testid="palette-backdrop"
+    tabindex="-1"
     onclick={(e) => {
       if (e.target === e.currentTarget) onClose();
     }}

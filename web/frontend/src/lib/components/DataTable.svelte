@@ -23,6 +23,7 @@
     rowKey: (row: T) => string;
     selectedKey?: string | null;
     onSelect?: (row: T) => void;
+    initialColumnFilters?: Record<string, string[]>;
     searchPlaceholder?: string;
     exportName?: string;
     emptyText?: string;
@@ -34,6 +35,7 @@
     rowKey,
     selectedKey = null,
     onSelect,
+    initialColumnFilters,
     searchPlaceholder = 'Filter rows...',
     exportName = 'seki-export',
     emptyText = 'No matching records.'
@@ -94,6 +96,12 @@
     const keys = columns.map((c) => c.key);
     if (columnOrder.length === 0 || keys.some((k) => !columnOrder.includes(k)) || columnOrder.some((k) => !keys.includes(k))) {
       loadPersistedLayout(keys);
+    }
+  });
+
+  $effect(() => {
+    if (initialColumnFilters) {
+      colFilters = { ...initialColumnFilters };
     }
   });
 
@@ -308,7 +316,7 @@
           class="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
         >
           <X class="h-3 w-3" />
-          Clear filters{#if activeFilterCount > 0} ({activeFilterCount}){/if}
+          Clear filters{#if activeFilterCount > 0}{' '}({activeFilterCount}){/if}
         </button>
       {/if}
     </div>

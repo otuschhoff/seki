@@ -42,6 +42,7 @@
 
   let activeSection = $state<NavSection>('dashboard');
   let selectedId = $state<string | null>(null);
+  let doorTerminalFilter = $state<string | null>(null);
   let paletteOpen = $state(false);
   let drawerOpen = $state(false);
 
@@ -217,6 +218,13 @@
   function navigate(section: NavSection, select?: string) {
     activeSection = section;
     selectedId = select ?? null;
+    doorTerminalFilter = null;
+  }
+
+  function openDoorsForTerminal(terminalLabel: string) {
+    activeSection = 'doors';
+    selectedId = null;
+    doorTerminalFilter = terminalLabel;
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
@@ -328,6 +336,7 @@
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
             onOpenDoor={(doorId) => navigate('doors', doorId)}
+            onOpenDoorsForTerminal={openDoorsForTerminal}
             onProbe={handleProbe}
             onReset={handleResetTerminal}
             onRefresh={() => void refreshCore()}
@@ -339,6 +348,7 @@
             {terminals}
             {groups}
             {selectedId}
+            initialTerminalFilter={doorTerminalFilter}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
             onOpenTerminal={(termId) => navigate('terminals', termId)}

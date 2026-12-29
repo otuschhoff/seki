@@ -88,4 +88,45 @@ describe('DoorsView', () => {
 
     unmount(comp);
   });
+
+  it('applies initialTerminalFilter to pre-filter the Doors table by terminal', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const comp = mount(DoorsView, {
+      target,
+      props: {
+        doors: [
+          ...sampleDoors,
+          {
+            index: 2,
+            door_id: '0201',
+            address: 'BA',
+            gid: 2,
+            did: 1,
+            name: 'Warehouse',
+            active: true,
+            access_enabled: true,
+            controller_id: '0200',
+            controller_name: 'SiteB-Ctrl',
+            source: 'sql'
+          }
+        ],
+        terminals: sampleTerminals,
+        selectedId: null,
+        initialTerminalFilter: 'SiteA-MainCtrl',
+        isAdmin: false,
+        onSelect: vi.fn(),
+        onRefresh: vi.fn()
+      }
+    });
+    flushSync();
+
+    const rows = target.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Server Room');
+    expect(target.textContent).toContain('Clear filters (1)');
+
+    unmount(comp);
+  });
 });

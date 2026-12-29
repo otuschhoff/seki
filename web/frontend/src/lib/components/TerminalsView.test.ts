@@ -43,7 +43,8 @@ describe('TerminalsView door counts', () => {
     localStorage.clear();
   });
 
-  it('shows Doors (Act/Tot) as active/total and renders 0/0 as grey dash in HTML', () => {
+  it('shows Doors (Act/Tot) as clickable link for non-zero and non-clickable grey dash for 0/0', () => {
+    const onOpenDoorsForTerminal = vi.fn();
     const target = document.createElement('div');
     document.body.appendChild(target);
 
@@ -58,6 +59,7 @@ describe('TerminalsView door counts', () => {
         selectedId: '0100',
         isAdmin: false,
         onSelect: vi.fn(),
+        onOpenDoorsForTerminal,
         onProbe: vi.fn().mockResolvedValue([]),
         onReset: vi.fn().mockResolvedValue(undefined),
         onRefresh: vi.fn()
@@ -67,12 +69,17 @@ describe('TerminalsView door counts', () => {
 
     const rows = target.querySelectorAll('tbody tr');
     expect(rows).toHaveLength(2);
-    // Row 0 (0100) has 2 active of 3 total doors.
-    expect(rows[0].querySelectorAll('td')[5].textContent?.trim()).toBe('2/3');
-    // Row 1 (0200) has 0/0 doors -> rendered as grey "-" in HTML.
+    // Row 0 (0100) has 2 active of 3 total doors -> clickable link invoking onOpenDoorsForTerminal.
+    const doorLink = rows[0].querySelectorAll('td')[5].querySelector('button') as HTMLButtonElement | null;
+    expect(doorLink?.textContent?.trim()).toBe('2/3');
+    doorLink!.click();
+    expect(onOpenDoorsForTerminal).toHaveBeenCalledWith('SiteA-Main');
+
+    // Row 1 (0200) has 0/0 doors -> rendered as non-clickable grey "-" in HTML.
     const emptyDoorCell = rows[1].querySelectorAll('td')[5];
     expect(emptyDoorCell.textContent?.trim()).toBe('-');
     expect(emptyDoorCell.querySelector('span.text-slate-500')).not.toBeNull();
+    expect(emptyDoorCell.querySelector('button')).toBeNull();
 
     unmount(comp);
   });

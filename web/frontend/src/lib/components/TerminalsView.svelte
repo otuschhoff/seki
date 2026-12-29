@@ -15,13 +15,26 @@
     isAdmin: boolean;
     onSelect: (id: string) => void;
     onOpenDoor?: (doorId: string) => void;
+    onOpenDoorsForTerminal?: (terminalLabel: string) => void;
     onProbe: (id?: string) => Promise<TerminalProbeResult[]>;
     onReset: (id: string) => Promise<void>;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { terminals, doors = [], selectedId, isAdmin, onSelect, onOpenDoor, onProbe, onReset, onRefresh, onNotify }: Props = $props();
+  let {
+    terminals,
+    doors = [],
+    selectedId,
+    isAdmin,
+    onSelect,
+    onOpenDoor,
+    onOpenDoorsForTerminal,
+    onProbe,
+    onReset,
+    onRefresh,
+    onNotify
+  }: Props = $props();
 
   let busyProbe = $state(false);
   let busyReset = $state(false);
@@ -73,6 +86,16 @@
       sortValue: (t) => {
         const c = doorCountsFor(t);
         return c.total * 10000 + c.active;
+      },
+      link: (t) => {
+        const c = doorCountsFor(t);
+        if (c.total === 0 || !onOpenDoorsForTerminal) return null;
+        const label = t.name || t.terminal_id;
+        return {
+          label: `${c.active}/${c.total}`,
+          title: `Show doors for ${label}`,
+          onClick: () => onOpenDoorsForTerminal(label)
+        };
       }
     },
     {
@@ -275,7 +298,24 @@
 
         <dl class="mt-4 space-y-2 border-t border-slate-800 pt-3">
           <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Wire Configuration</div>
-          <div class="flex justify-between"><dt class="text-slate-400">Doors (Active / Total)</dt><dd class="font-mono tabular-nums text-slate-200">{doorCountsFor(selected).active} / {doorCountsFor(selected).total}</dd></div>
+          <div class="flex justify-between">
+            <dt class="text-slate-400">Doors (Active / Total)</dt>
+            <dd class="font-mono tabular-nums text-slate-200">
+              {#if doorCountsFor(selected).total === 0}
+                <span class="text-slate-500">-</span>
+              {:else if onOpenDoorsForTerminal}
+                <button
+                  type="button"
+                  onclick={() => onOpenDoorsForTerminal(selected.name || selected.terminal_id)}
+                  class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                >
+                  {doorCountsFor(selected).active} / {doorCountsFor(selected).total}
+                </button>
+              {:else}
+                {doorCountsFor(selected).active} / {doorCountsFor(selected).total}
+              {/if}
+            </dd>
+          </div>
           <div class="flex justify-between"><dt class="text-slate-400">Endpoint</dt><dd class="font-mono text-slate-200">{selected.ip}:{selected.port}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">GID / DID</dt><dd class="font-mono tabular-nums text-slate-200">{selected.gid} / {selected.did}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Device Range</dt><dd class="font-mono tabular-nums text-slate-200">{selected.device_range_start}..{selected.device_range_end}</dd></div>
