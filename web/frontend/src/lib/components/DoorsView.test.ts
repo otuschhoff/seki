@@ -130,7 +130,7 @@ describe('DoorsView', () => {
     unmount(comp);
   });
 
-  it('filters doors by selected Access Group dropdown', () => {
+  it('filters doors by multiple selected Access Group names via searchable picker and header auto-filter', () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
 
@@ -150,6 +150,18 @@ describe('DoorsView', () => {
             access_enabled: true,
             controller_id: '0200',
             source: 'sql'
+          },
+          {
+            index: 3,
+            door_id: '0301',
+            address: 'CA',
+            gid: 3,
+            did: 1,
+            name: 'Lab',
+            active: true,
+            access_enabled: true,
+            controller_id: '0300',
+            source: 'sql'
           }
         ],
         terminals: sampleTerminals,
@@ -165,6 +177,18 @@ describe('DoorsView', () => {
             door_count: 1,
             rule_count: 1,
             doors: [{ door_id: '0102', terminal_idx: 1, from_hhmm: '00:00', to_hhmm: '23:59', day_mask: '1111111', days: 'Mon-Sun' }]
+          },
+          {
+            id: 12,
+            name: 'Lab Access',
+            state: 'active',
+            active: true,
+            deleted: false,
+            users_total: 1,
+            active_badges: 1,
+            door_count: 1,
+            rule_count: 1,
+            doors: [{ door_id: '0301', terminal_idx: 3, from_hhmm: '00:00', to_hhmm: '23:59', day_mask: '1111111', days: 'Mon-Sun' }]
           }
         ],
         selectedId: null,
@@ -175,20 +199,33 @@ describe('DoorsView', () => {
     });
     flushSync();
 
-    expect(target.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(target.querySelectorAll('tbody tr')).toHaveLength(3);
     // Row 0 (Server Room) matches 1 group; Row 1 (Warehouse) matches 0 -> grey "-".
     const rowsBefore = target.querySelectorAll('tbody tr');
     expect(rowsBefore[0].querySelectorAll('td')[4].textContent?.trim()).toBe('1');
     expect(rowsBefore[1].querySelectorAll('td')[4].textContent?.trim()).toBe('-');
     expect(rowsBefore[1].querySelectorAll('td')[4].querySelector('span.text-slate-500')).not.toBeNull();
 
-    const select = target.querySelector('[data-testid="doors-group-filter"]') as HTMLSelectElement;
-    select.value = '9';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    // Open searchable multi-select Access Groups picker and select both "IT Room Only" and "Lab Access".
+    (target.querySelector('[data-testid="doors-group-filter-btn"]') as HTMLButtonElement).click();
     flushSync();
 
+    const checkGroup = (labelText: string) => {
+      const lbl = Array.from(target.querySelectorAll('label')).find((l) => l.textContent?.includes(labelText))!;
+      const cb = lbl.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+    };
+
+    checkGroup('IT Room Only');
     expect(target.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(target.querySelector('tbody tr')?.textContent).toContain('Server Room');
+
+    checkGroup('Lab Access');
+    const twoRows = target.querySelectorAll('tbody tr');
+    expect(twoRows).toHaveLength(2);
+    expect(target.textContent).toContain('Access Groups (2)');
 
     unmount(comp);
   });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
+  import { ListFilter, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
   import type { AccessGroupInfo, DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
   import { api } from '../api';
   import ConfirmModal from './ConfirmModal.svelte';
@@ -41,11 +41,9 @@
   let editingDoor = $state<DoorInfo | null>(null);
   let deleteModalOpen = $state(false);
   let busy = $state(false);
-  let groupFilterId = $state('');
-
-  $effect(() => {
-    groupFilterId = initialGroupFilter ?? '';
-  });
+  let colFilters = $state<Record<string, string[]>>({});
+  let groupPickerOpen = $state(false);
+  let groupPickerSearch = $state('');
 
   function doorMatchesGroup(door: DoorInfo, grp: AccessGroupInfo): boolean {
     return (
@@ -53,17 +51,6 @@
       (grp.doors ?? []).some((r) => r.wildcard || r.door_id === door.door_id || r.address === door.address)
     );
   }
-
-  const visibleDoors = $derived.by(() => {
-    if (!groupFilterId) return doors;
-    const grp = groups.find((g) => String(g.id) === groupFilterId);
-    if (!grp) return doors;
-    return doors.filter((d) => doorMatchesGroup(d, grp));
-  });
-
-  const sortedGroups = $derived([...groups].sort((a, b) => a.name.localeCompare(b.name)));
-  const selected = $derived(visibleDoors.find((d) => d.door_id === selectedId) ?? visibleDoors[0] ?? null);
-  const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
 
   const groupsByDoorId = $derived.by(() => {
     const map = new Map<string, AccessGroupInfo[]>();
@@ -73,6 +60,45 @@
     return map;
   });
 
+  const sortedGroups = $derived([...groups].sort((a, b) => a.name.localeCompare(b.name)));
+  const filteredPickerGroups = $derived.by(() => {
+    const q = groupPickerSearch.trim().toLowerCase();
+    if (!q) return sortedGroups;
+    return sortedGroups.filter((g) => g.name.toLowerCase().includes(q) || String(g.id).includes(q));
+  });
+
+  const selectedGroupNames = $derived(colFilters.access_groups ?? []);
+
+  const initialFilters = $derived.by(() => {
+    const out: Record<string, string[]> = {};
+    if (initialTerminalFilter) out.terminal = [initialTerminalFilter];
+    if (initialGroupFilter) {
+      const grp = groups.find((g) => String(g.id) === initialGroupFilter || g.name === initialGroupFilter);
+      if (grp) out.access_groups = [grp.name];
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  });
+
+  function toggleGroupFilter(name: string) {
+    const cur = colFilters.access_groups ?? [];
+    const next = cur.includes(name) ? cur.filter((v) => v !== name) : [...cur, name];
+    if (next.length === 0) {
+      const copy = { ...colFilters };
+      delete copy.access_groups;
+      colFilters = copy;
+    } else {
+      colFilters = { ...colFilters, access_groups: next };
+    }
+  }
+
+  function clearGroupFilter() {
+    const copy = { ...colFilters };
+    delete copy.access_groups;
+    colFilters = copy;
+  }
+
+  const selected = $derived(doors.find((d) => d.door_id === selectedId) ?? doors[0] ?? null);
+  const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
   const authorizedGroupsForSelected = $derived(selected ? (groupsByDoorId.get(selected.door_id) ?? []) : []);
 
   function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
@@ -152,6 +178,7 @@
       align: 'right',
       count: true,
       value: (d) => (groupsByDoorId.get(d.door_id) ?? []).length,
+      filterValues: (d) => (groupsByDoorId.get(d.door_id) ?? []).map((g) => g.name),
       sortValue: (d) => (groupsByDoorId.get(d.door_id) ?? []).length
     },
     { key: 'door_id', label: 'Door ID', mono: true, value: (d) => d.door_id },
@@ -168,17 +195,62 @@
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if sortedGroups.length > 0}
-        <select
-          bind:value={groupFilterId}
-          aria-label="Filter doors by access group"
-          data-testid="doors-group-filter"
-          class="max-w-xs px-2.5 py-1.5 text-xs"
-        >
-          <option value="">All Access Groups</option>
-          {#each sortedGroups as grp (grp.id)}
-            <option value={String(grp.id)}>#{grp.id} · {grp.name}</option>
-          {/each}
-        </select>
+        <div class="relative">
+          <button
+            type="button"
+            onclick={() => {
+              groupPickerOpen = !groupPickerOpen;
+              groupPickerSearch = '';
+            }}
+            data-testid="doors-group-filter-btn"
+            class={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${
+              selectedGroupNames.length > 0
+                ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <ListFilter class="h-3.5 w-3.5" />
+            Access Groups{#if selectedGroupNames.length > 0}{' '}({selectedGroupNames.length}){/if}
+          </button>
+          {#if groupPickerOpen}
+            <div class="absolute right-0 top-full z-30 mt-1 w-72 rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs shadow-2xl">
+              <div class="mb-1.5 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  bind:value={groupPickerSearch}
+                  placeholder="Filter access groups by name..."
+                  aria-label="Filter access groups by name"
+                  class="w-full px-2 py-1 text-[11px]"
+                />
+                {#if selectedGroupNames.length > 0}
+                  <button
+                    type="button"
+                    onclick={clearGroupFilter}
+                    class="shrink-0 rounded px-1.5 py-1 text-[10px] text-sky-400 hover:bg-slate-800"
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+              <div class="max-h-60 space-y-0.5 overflow-y-auto">
+                {#each filteredPickerGroups as grp (grp.id)}
+                  <label class="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800/80">
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedGroupNames.includes(grp.name)}
+                        onchange={() => toggleGroupFilter(grp.name)}
+                        class="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span class="truncate">{grp.name}</span>
+                    </span>
+                    <span class="shrink-0 font-mono text-[10px] text-slate-500">#{grp.id}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
       {/if}
       {#if isAdmin}
         <button
@@ -205,13 +277,14 @@
 
   <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
-      rows={visibleDoors}
+      rows={doors}
       {columns}
       rowKey={(d) => d.door_id}
       selectedKey={selected?.door_id ?? null}
       onSelect={(d) => onSelect(d.door_id)}
-      initialColumnFilters={initialTerminalFilter ? { terminal: [initialTerminalFilter] } : undefined}
-      searchPlaceholder="Filter by door ID, address, name, terminal..."
+      bind:colFilters
+      initialColumnFilters={initialFilters}
+      searchPlaceholder="Filter by door ID, address, name, terminal, access group..."
       exportName="seki-doors"
       emptyText="No doors match the current filter."
     />

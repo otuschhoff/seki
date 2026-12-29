@@ -24,6 +24,7 @@
     selectedKey?: string | null;
     onSelect?: (row: T) => void;
     rowMuted?: (row: T) => boolean;
+    colFilters?: Record<string, string[]>;
     initialColumnFilters?: Record<string, string[]>;
     searchPlaceholder?: string;
     exportName?: string;
@@ -37,6 +38,7 @@
     selectedKey = null,
     onSelect,
     rowMuted,
+    colFilters = $bindable<Record<string, string[]>>({}),
     initialColumnFilters,
     searchPlaceholder = 'Filter rows...',
     exportName = 'seki-export',
@@ -49,7 +51,6 @@
 
   let columnOrder = $state<string[]>([]);
   let hiddenCols = $state<Record<string, boolean>>({});
-  let colFilters = $state<Record<string, string[]>>({});
   let activeFilterKey = $state<string | null>(null);
   let filterSearch = $state('');
   let columnsOpen = $state(false);
@@ -119,10 +120,14 @@
     Object.values(colFilters).reduce((acc, vals) => acc + (vals.length > 0 ? 1 : 0), 0)
   );
 
-  function cellFilterText(col: TableColumn<T>, row: T): string {
+  function cellFilterValues(col: TableColumn<T>, row: T): string[] {
+    if (col.filterValues) {
+      const vals = col.filterValues(row);
+      return vals.length > 0 ? vals : ['-'];
+    }
     const raw = col.value(row);
-    if (raw === null || raw === undefined || raw === '') return '-';
-    return String(raw);
+    if (raw === null || raw === undefined || raw === '') return ['-'];
+    return [String(raw)];
   }
 
   function isZeroCountHTML(col: TableColumn<T>, raw: unknown): boolean {
@@ -146,7 +151,8 @@
         activeEntries.every(([k, selectedVals]) => {
           const col = byKey.get(k);
           if (!col) return true;
-          return selectedVals.includes(cellFilterText(col, row));
+          const rowVals = cellFilterValues(col, row);
+          return rowVals.some((v) => selectedVals.includes(v));
         })
       );
     }
@@ -154,7 +160,11 @@
       list = list.filter((row) =>
         visibleColumns.some((col) => {
           const val = col.value(row);
-          return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
+          if (val !== null && val !== undefined && String(val).toLowerCase().includes(q)) return true;
+          if (col.filterValues) {
+            return col.filterValues(row).some((v) => v.toLowerCase().includes(q));
+          }
+          return false;
         })
       );
     }
@@ -179,8 +189,10 @@
     if (!col) return [];
     const counts = new Map<string, number>();
     for (const row of rows) {
-      const txt = cellFilterText(col, row);
-      counts.set(txt, (counts.get(txt) ?? 0) + 1);
+      const uniqueRowVals = new Set(cellFilterValues(col, row));
+      for (const txt of uniqueRowVals) {
+        counts.set(txt, (counts.get(txt) ?? 0) + 1);
+      }
     }
     const q = filterSearch.trim().toLowerCase();
     return [...counts.entries()]
