@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Activity,
+    Building2,
     Cpu,
     Database,
     DoorOpen,
@@ -24,6 +25,7 @@
       terminalsOnline: number;
       doors: number;
       groups: number;
+      companies: number;
       badges: number;
       orders: number;
     };
@@ -85,6 +87,7 @@
         { id: 'terminals', label: 'Terminals', icon: Cpu, badge: () => `${counts.terminalsOnline}/${counts.terminals}` },
         { id: 'doors', label: 'Doors', icon: DoorOpen, badge: () => String(counts.doors) },
         { id: 'groups', label: 'Access Groups', icon: Users, badge: () => String(counts.groups) },
+        { id: 'companies', label: 'Companies', icon: Building2, badge: () => String(counts.companies) },
         { id: 'badges', label: 'Badges', icon: IdCard, badge: () => String(counts.badges) }
       ]
     },

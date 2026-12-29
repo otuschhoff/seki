@@ -2,10 +2,12 @@
   import { AlertTriangle, LogOut, ShieldCheck } from '@lucide/svelte';
   import { onDestroy, onMount } from 'svelte';
   import { ApiError, api, setUnauthorizedListener } from './lib/api';
+  import { summarizeCompanies } from './lib/companies';
   import { EventStreamClient } from './lib/sse';
   import AuditView from './lib/components/AuditView.svelte';
   import BadgesView from './lib/components/BadgesView.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
+  import CompaniesView from './lib/components/CompaniesView.svelte';
   import DashboardView from './lib/components/DashboardView.svelte';
   import DatabaseView from './lib/components/DatabaseView.svelte';
   import DoorsView from './lib/components/DoorsView.svelte';
@@ -66,6 +68,7 @@
 
   const isAdmin = $derived(identity?.role === 'admin');
   const onlineTerminals = $derived(terminals.filter((t) => t.online && !t.disabled).length);
+  const companies = $derived(summarizeCompanies(badges, groups));
 
   function notify(tone: ToastMessage['tone'], text: string) {
     const id = nextToastId++;
@@ -258,6 +261,7 @@
         terminalsOnline: onlineTerminals,
         doors: doors.length,
         groups: groups.length,
+        companies: companies.length,
         badges: badges.length,
         orders: orders.length
       }}
@@ -323,6 +327,7 @@
             {selectedId}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
+            onOpenDoor={(doorId) => navigate('doors', doorId)}
             onProbe={handleProbe}
             onReset={handleResetTerminal}
             onRefresh={() => void refreshCore()}
@@ -332,10 +337,12 @@
           <DoorsView
             {doors}
             {terminals}
+            {groups}
             {selectedId}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
             onOpenTerminal={(termId) => navigate('terminals', termId)}
+            onOpenGroup={(groupId) => navigate('groups', groupId)}
             onRefresh={() => void api.doors().then((d) => (doors = d))}
             onNotify={notify}
           />
@@ -345,14 +352,28 @@
             {selectedId}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
+            onOpenDoor={(doorId) => navigate('doors', doorId)}
+            onOpenCompany={(companyId) => navigate('companies', companyId)}
+            onOpenBadge={(badgeId) => navigate('badges', badgeId)}
             onRefresh={() => void api.groups().then((g) => (groups = g))}
             onNotify={notify}
+          />
+        {:else if activeSection === 'companies'}
+          <CompaniesView
+            {companies}
+            {selectedId}
+            onSelect={(id) => (selectedId = id)}
+            onOpenGroup={(groupId) => navigate('groups', groupId)}
+            onOpenBadge={(badgeId) => navigate('badges', badgeId)}
+            onRefresh={() => void api.badges().then((b) => (badges = b))}
           />
         {:else if activeSection === 'badges'}
           <BadgesView
             {badges}
             {selectedId}
             onSelect={(id) => (selectedId = id)}
+            onOpenCompany={(companyId) => navigate('companies', companyId)}
+            onOpenGroup={(groupId) => navigate('groups', groupId)}
             onRefresh={() => void api.badges().then((b) => (badges = b))}
           />
         {:else if activeSection === 'orders'}
@@ -369,7 +390,12 @@
             onRefresh={() => void refreshAll()}
           />
         {:else if activeSection === 'audit'}
-          <AuditView {isAdmin} onNotify={notify} />
+          <AuditView
+            {isAdmin}
+            onOpenTerminal={(termId) => navigate('terminals', termId)}
+            onOpenBadge={(badgeId) => navigate('badges', badgeId)}
+            onNotify={notify}
+          />
         {:else if activeSection === 'recorder'}
           <RecorderView {isAdmin} onNotify={notify} />
         {/if}
@@ -398,6 +424,7 @@
       {terminals}
       {doors}
       {groups}
+      {companies}
       {badges}
     />
 

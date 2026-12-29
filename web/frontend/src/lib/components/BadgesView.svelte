@@ -7,10 +7,12 @@
     badges: BadgeDirectoryEntry[];
     selectedId: string | null;
     onSelect: (id: string) => void;
+    onOpenCompany?: (companyId: string) => void;
+    onOpenGroup?: (groupId: string) => void;
     onRefresh: () => void;
   }
 
-  let { badges, selectedId, onSelect, onRefresh }: Props = $props();
+  let { badges, selectedId, onSelect, onOpenCompany, onOpenGroup, onRefresh }: Props = $props();
 
   let filterMode = $state<'all' | 'active' | 'missing_ad'>('all');
 
@@ -20,13 +22,43 @@
     return badges;
   });
 
+  const selectedBadgeRowKey = $derived.by(() => {
+    if (!selectedId) return null;
+    const match = filtered.find((b) => b.badge_id === selectedId);
+    return match ? `${match.company_id}-${match.employee_no}-${match.badge_id}` : null;
+  });
+
   const columns: TableColumn<BadgeDirectoryEntry>[] = [
     { key: 'badge', label: 'Badge ID', mono: true, value: (b) => b.badge_id },
     { key: 'name', label: 'Display Name', value: (b) => b.display_name },
     { key: 'ad', label: 'AD User', mono: true, value: (b) => b.ad_username || b.login_name || '-' },
     { key: 'email', label: 'Email', value: (b) => b.email || '-' },
-    { key: 'company', label: 'Company', value: (b) => b.company_name || String(b.company_id) },
-    { key: 'group', label: 'Access Group', value: (b) => b.access_group_name || b.access_group || '-' },
+    {
+      key: 'company',
+      label: 'Company',
+      value: (b) => b.company_name || String(b.company_id),
+      link: (b) => {
+        if (!onOpenCompany) return null;
+        return {
+          label: b.company_name || `Company #${b.company_id}`,
+          title: `Open company #${b.company_id}`,
+          onClick: () => onOpenCompany(String(b.company_id))
+        };
+      }
+    },
+    {
+      key: 'group',
+      label: 'Access Group',
+      value: (b) => b.access_group_name || b.access_group || '-',
+      link: (b) => {
+        if (!onOpenGroup || !b.access_group_id || b.access_group_id <= 0) return null;
+        return {
+          label: b.access_group_name || b.access_group || `Group #${b.access_group_id}`,
+          title: `Open access group #${b.access_group_id}`,
+          onClick: () => onOpenGroup(String(b.access_group_id))
+        };
+      }
+    },
     {
       key: 'active',
       label: 'Status',
@@ -81,7 +113,7 @@
     rows={filtered}
     {columns}
     rowKey={(b) => `${b.company_id}-${b.employee_no}-${b.badge_id}`}
-    selectedKey={selectedId}
+    selectedKey={selectedBadgeRowKey}
     onSelect={(b) => onSelect(b.badge_id)}
     searchPlaceholder="Search badge ID, person name, AD username, email, group..."
     exportName="seki-badges"

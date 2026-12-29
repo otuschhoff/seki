@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
-  import type { DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
+  import type { AccessGroupInfo, DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
   import { api } from '../api';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
@@ -9,15 +9,28 @@
   interface Props {
     doors: DoorInfo[];
     terminals?: TerminalInfo[];
+    groups?: AccessGroupInfo[];
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
     onOpenTerminal?: (terminalId: string) => void;
+    onOpenGroup?: (groupId: string) => void;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { doors, terminals = [], selectedId, isAdmin, onSelect, onOpenTerminal, onRefresh, onNotify }: Props = $props();
+  let {
+    doors,
+    terminals = [],
+    groups = [],
+    selectedId,
+    isAdmin,
+    onSelect,
+    onOpenTerminal,
+    onOpenGroup,
+    onRefresh,
+    onNotify
+  }: Props = $props();
 
   let modalOpen = $state(false);
   let editingDoor = $state<DoorInfo | null>(null);
@@ -26,6 +39,15 @@
 
   const selected = $derived(doors.find((d) => d.door_id === selectedId) ?? doors[0] ?? null);
   const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
+
+  const authorizedGroupsForSelected = $derived.by(() => {
+    if (!selected) return [];
+    return groups.filter(
+      (g) =>
+        g.all_doors ||
+        (g.doors ?? []).some((r) => r.wildcard || r.door_id === selected.door_id || r.address === selected.address)
+    );
+  });
 
   function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
     if (!door.controller_id) return null;
@@ -198,6 +220,32 @@
           <div class="flex justify-between"><dt class="text-slate-400">Model</dt><dd>{selected.controller_model || '-'}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Source</dt><dd class="font-mono">{selected.source}</dd></div>
         </dl>
+
+        {#if authorizedGroupsForSelected.length > 0}
+          <div class="mt-4 border-t border-slate-800 pt-3">
+            <div class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Authorized Groups ({authorizedGroupsForSelected.length})
+            </div>
+            <div class="max-h-52 space-y-1 overflow-y-auto">
+              {#each authorizedGroupsForSelected as grp (grp.id)}
+                <div class="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1 text-[11px]">
+                  {#if onOpenGroup}
+                    <button
+                      type="button"
+                      onclick={() => onOpenGroup(String(grp.id))}
+                      class="truncate text-left text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                    >
+                      #{grp.id} · {grp.name}
+                    </button>
+                  {:else}
+                    <span class="truncate text-slate-200">#{grp.id} · {grp.name}</span>
+                  {/if}
+                  <span class="ml-2 shrink-0 font-mono text-[10px] text-slate-500">{grp.all_doors ? '*' : ''}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </aside>
     {/if}
   </div>

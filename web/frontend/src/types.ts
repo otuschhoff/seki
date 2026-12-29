@@ -3,6 +3,7 @@ export type NavSection =
   | 'terminals'
   | 'doors'
   | 'groups'
+  | 'companies'
   | 'badges'
   | 'orders'
   | 'database'
@@ -172,6 +173,22 @@ export interface AccessGroupInfo {
   valid_from?: string;
   doors?: AccessGroupDoorRule[];
   members?: BadgeDirectoryEntry[];
+}
+
+export interface CompanyGroupSummary {
+  id: number;
+  name: string;
+  members: number;
+}
+
+export interface CompanySummary {
+  id: number;
+  name: string;
+  badges_total: number;
+  active_badges: number;
+  ad_matched: number;
+  groups: CompanyGroupSummary[];
+  members: BadgeDirectoryEntry[];
 }
 
 export interface Order {

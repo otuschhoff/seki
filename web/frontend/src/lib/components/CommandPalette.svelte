@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Search } from '@lucide/svelte';
-  import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, NavSection, TerminalInfo } from '../../types';
+  import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary, DoorInfo, NavSection, TerminalInfo } from '../../types';
 
   export interface PaletteItem {
     id: string;
@@ -19,10 +19,11 @@
     terminals: TerminalInfo[];
     doors: DoorInfo[];
     groups: AccessGroupInfo[];
+    companies?: CompanySummary[];
     badges: BadgeDirectoryEntry[];
   }
 
-  let { open, onClose, onNavigate, onProbeAll, onToggleDrawer, terminals, doors, groups, badges }: Props = $props();
+  let { open, onClose, onNavigate, onProbeAll, onToggleDrawer, terminals, doors, groups, companies = [], badges }: Props = $props();
 
   let query = $state('');
   let cursor = $state(0);
@@ -68,6 +69,15 @@
         title: `#${g.id} · ${g.name}`,
         subtitle: `${g.active_badges} active badges · ${g.door_count} doors`,
         run: () => onNavigate('groups', String(g.id))
+      });
+    }
+    for (const c of companies) {
+      items.push({
+        id: `co-${c.id}`,
+        category: 'Company',
+        title: `#${c.id} · ${c.name}`,
+        subtitle: `${c.active_badges}/${c.badges_total} badges · ${c.groups.length} groups`,
+        run: () => onNavigate('companies', String(c.id))
       });
     }
     for (const [idx, b] of badges.slice(0, 300).entries()) {

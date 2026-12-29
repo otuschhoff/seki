@@ -8,10 +8,12 @@
 
   interface Props {
     isAdmin: boolean;
+    onOpenTerminal?: (terminalId: string) => void;
+    onOpenBadge?: (badgeId: string) => void;
     onNotify: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { isAdmin, onNotify }: Props = $props();
+  let { isAdmin, onOpenTerminal, onOpenBadge, onNotify }: Props = $props();
 
   let status = $state<AuditStatus | null>(null);
   let files = $state<AuditFileInfo[]>([]);
@@ -24,21 +26,48 @@
 
   const configCols: TableColumn<AuditConfigEntry>[] = [
     { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
-    { key: 'term', label: 'Terminal', mono: true, value: (e) => e.terminal_id },
+    {
+      key: 'term',
+      label: 'Terminal',
+      mono: true,
+      value: (e) => e.terminal_id,
+      link: (e) =>
+        e.terminal_id && onOpenTerminal
+          ? { label: e.terminal_name || e.terminal_id, title: e.terminal_id, onClick: () => onOpenTerminal(e.terminal_id) }
+          : null
+    },
     { key: 'actor', label: 'Actor', mono: true, value: (e) => e.actor || '-' },
     { key: 'type', label: 'Change', mono: true, value: (e) => e.change_type },
-    { key: 'badge', label: 'Badge', mono: true, value: (e) => e.badge || '-' },
+    {
+      key: 'badge',
+      label: 'Badge',
+      mono: true,
+      value: (e) => e.badge || '-',
+      link: (e) => (e.badge && onOpenBadge ? { label: e.badge, onClick: () => onOpenBadge(e.badge!) } : null)
+    },
     { key: 'ack', label: 'Status', mono: true, value: (e) => e.ack_status },
     { key: 'details', label: 'Details', value: (e) => e.details || e.error || '-' }
   ];
 
   const termCols: TableColumn<AuditTerminalEntry>[] = [
     { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
-    { key: 'term', label: 'Terminal', mono: true, value: (e) => e.terminal_id },
+    {
+      key: 'term',
+      label: 'Terminal',
+      mono: true,
+      value: (e) => e.terminal_id,
+      link: (e) => (e.terminal_id && onOpenTerminal ? { label: e.terminal_id, onClick: () => onOpenTerminal(e.terminal_id) } : null)
+    },
     { key: 'event', label: 'Event', mono: true, value: (e) => e.event_type },
-    { key: 'badge', label: 'Badge', mono: true, value: (e) => e.badge || '-' },
+    {
+      key: 'badge',
+      label: 'Badge',
+      mono: true,
+      value: (e) => e.badge || '-',
+      link: (e) => (e.badge && onOpenBadge ? { label: e.badge, onClick: () => onOpenBadge(e.badge!) } : null)
+    },
     { key: 'code', label: 'Code', mono: true, value: (e) => e.code || '-' },
-    { key: 'seq', label: 'Seq', mono: true, align: 'right', value: (e) => e.seq, sortValue: (e) => e.seq }
+    { key: 'seq', label: 'Seq', mono: true, align: 'right', count: true, value: (e) => e.seq, sortValue: (e) => e.seq }
   ];
 
   const streamFiles = $derived(files.filter((f) => f.stream === stream));

@@ -14,13 +14,14 @@
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
+    onOpenDoor?: (doorId: string) => void;
     onProbe: (id?: string) => Promise<TerminalProbeResult[]>;
     onReset: (id: string) => Promise<void>;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { terminals, doors = [], selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh, onNotify }: Props = $props();
+  let { terminals, doors = [], selectedId, isAdmin, onSelect, onOpenDoor, onProbe, onReset, onRefresh, onNotify }: Props = $props();
 
   let busyProbe = $state(false);
   let busyReset = $state(false);
@@ -46,6 +47,8 @@
     }
     return counts;
   });
+
+  const selectedDoors = $derived(selected ? doors.filter((d) => d.controller_id === selected.terminal_id) : []);
 
   function doorCountsFor(t: TerminalInfo): { active: number; total: number } {
     return doorCountsByTerminal.get(t.terminal_id) ?? { active: 0, total: 0 };
@@ -290,6 +293,34 @@
           <div class="flex justify-between"><dt class="text-slate-400">Config Requests</dt><dd class="font-mono tabular-nums text-slate-200">{selected.config_requests ?? 0}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Last Seen</dt><dd class="font-mono tabular-nums text-slate-200">{formatTimestamp(selected.last_seen)}</dd></div>
         </dl>
+
+        {#if selectedDoors.length > 0}
+          <div class="mt-4 border-t border-slate-800 pt-3">
+            <div class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Controlled Doors ({selectedDoors.length})
+            </div>
+            <div class="max-h-48 space-y-1 overflow-y-auto">
+              {#each selectedDoors as d (d.door_id)}
+                <div class="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1 text-[11px]">
+                  {#if onOpenDoor}
+                    <button
+                      type="button"
+                      onclick={() => onOpenDoor(d.door_id)}
+                      class="truncate text-left text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                    >
+                      {d.door_id} · {d.name || d.address}
+                    </button>
+                  {:else}
+                    <span class="truncate text-slate-200">{d.door_id} · {d.name || d.address}</span>
+                  {/if}
+                  <span class={`ml-2 shrink-0 text-[10px] ${d.active ? 'text-emerald-400' : 'text-slate-500'}`}>
+                    {d.active ? 'active' : 'off'}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </aside>
     {/if}
   </div>

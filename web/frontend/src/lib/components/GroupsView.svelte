@@ -19,11 +19,24 @@
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
+    onOpenDoor?: (doorId: string) => void;
+    onOpenCompany?: (companyId: string) => void;
+    onOpenBadge?: (badgeId: string) => void;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { groups, selectedId, isAdmin, onSelect, onRefresh, onNotify }: Props = $props();
+  let {
+    groups,
+    selectedId,
+    isAdmin,
+    onSelect,
+    onOpenDoor,
+    onOpenCompany,
+    onOpenBadge,
+    onRefresh,
+    onNotify
+  }: Props = $props();
 
   let groupModalOpen = $state(false);
   let editingGroup = $state<AccessGroupInfo | null>(null);
@@ -36,6 +49,24 @@
   let busy = $state(false);
 
   const selected = $derived(groups.find((g) => String(g.id) === selectedId) ?? groups[0] ?? null);
+
+  const selectedGroupCompanies = $derived.by(() => {
+    if (!selected?.members) return [];
+    const map = new Map<number, { id: number; name: string; count: number }>();
+    for (const m of selected.members) {
+      const cur = map.get(m.company_id);
+      if (cur) {
+        cur.count += 1;
+      } else {
+        map.set(m.company_id, {
+          id: m.company_id,
+          name: m.company_name || `Company #${m.company_id}`,
+          count: 1
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count || a.id - b.id);
+  });
 
   async function saveGroup(input: AccessGroupConfigInput, editId: number | null) {
     busy = true;
@@ -226,7 +257,17 @@
               {#each selected.doors as rule, i (`${rule.door_id ?? rule.terminal_idx}-${i}`)}
                 <div class="rounded border border-slate-800 bg-slate-950/70 p-2 font-mono text-[11px]">
                   <div class="flex justify-between gap-2">
-                    <span class="truncate text-slate-200">{rule.wildcard ? '* (All Doors)' : `${rule.door_id || rule.terminal_idx} ${rule.door_name || ''}`}</span>
+                    {#if !rule.wildcard && rule.door_id && onOpenDoor}
+                      <button
+                        type="button"
+                        onclick={() => onOpenDoor(rule.door_id!)}
+                        class="truncate text-left text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                      >
+                        {rule.door_id} {rule.door_name || ''}
+                      </button>
+                    {:else}
+                      <span class="truncate text-slate-200">{rule.wildcard ? '* (All Doors)' : `${rule.door_id || rule.terminal_idx} ${rule.door_name || ''}`}</span>
+                    {/if}
                     <span class="shrink-0 text-sky-400">{rule.from_hhmm}-{rule.to_hhmm}</span>
                   </div>
                   <div class="mt-0.5 flex items-center justify-between text-slate-400">
@@ -262,6 +303,32 @@
           {/if}
         </div>
 
+        {#if selectedGroupCompanies.length > 0}
+          <div class="mt-4 border-t border-slate-800 pt-3">
+            <div class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Companies ({selectedGroupCompanies.length})
+            </div>
+            <div class="space-y-1">
+              {#each selectedGroupCompanies as co (co.id)}
+                <div class="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1 text-[11px]">
+                  {#if onOpenCompany}
+                    <button
+                      type="button"
+                      onclick={() => onOpenCompany(String(co.id))}
+                      class="truncate text-left text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                    >
+                      {co.name}
+                    </button>
+                  {:else}
+                    <span class="truncate text-slate-200">{co.name}</span>
+                  {/if}
+                  <span class="ml-2 shrink-0 font-mono tabular-nums text-slate-400">{co.count}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
         <div class="mt-4 border-t border-slate-800 pt-3">
           <div class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             Members ({selected.members?.length ?? 0})
@@ -272,7 +339,17 @@
             <div class="max-h-52 space-y-1 overflow-y-auto">
               {#each selected.members as m, idx (`${m.company_id}-${m.employee_no}-${m.badge_id}-${idx}`)}
                 <div class="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1 text-[11px]">
-                  <span class="truncate text-slate-200">{m.display_name}</span>
+                  {#if onOpenBadge}
+                    <button
+                      type="button"
+                      onclick={() => onOpenBadge(m.badge_id)}
+                      class="truncate text-left text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                    >
+                      {m.display_name}
+                    </button>
+                  {:else}
+                    <span class="truncate text-slate-200">{m.display_name}</span>
+                  {/if}
                   <span class="ml-2 shrink-0 font-mono text-slate-400">{m.badge_id}</span>
                 </div>
               {/each}
