@@ -11,11 +11,11 @@
     Radio,
     Route,
     Search,
-    Shield,
     ShieldCheck,
     Users
   } from '@lucide/svelte';
   import type { NavSection } from '../../types';
+  import SekiLogo from './SekiLogo.svelte';
 
   interface Props {
     active: NavSection;
@@ -118,10 +118,8 @@
   style={`width: ${width}px;`}
   class="relative flex shrink-0 flex-col border-r border-slate-800 bg-slate-900/90"
 >
-  <div class="flex items-center gap-2 border-b border-slate-800 px-3.5 py-3">
-    <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/30">
-      <Shield class="h-4 w-4" />
-    </div>
+  <div class="flex items-center gap-2.5 border-b border-slate-800 px-3.5 py-3">
+    <SekiLogo class="h-8 w-8 shrink-0" />
     <div class="min-w-0 flex-1">
       <div class="truncate text-sm font-semibold tracking-tight text-slate-100">seki</div>
       <div class="truncate font-mono text-[10px] text-slate-400">{version || 'access console'}</div>

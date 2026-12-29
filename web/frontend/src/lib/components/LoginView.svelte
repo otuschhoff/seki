@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { KeyRound, Shield } from '@lucide/svelte';
+  import { KeyRound } from '@lucide/svelte';
   import type { AuthProviders } from '../../types';
+  import SekiLogo from './SekiLogo.svelte';
 
   interface Props {
     providers: AuthProviders | null;
@@ -13,9 +14,7 @@
 <div class="flex h-screen w-screen items-center justify-center bg-slate-950 p-4">
   <div class="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
     <div class="mb-5 flex items-center gap-3">
-      <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/30">
-        <Shield class="h-5 w-5" />
-      </div>
+      <SekiLogo class="h-11 w-11 shrink-0" />
       <div>
         <h1 class="text-base font-semibold text-slate-100">seki Admin Console</h1>
         <p class="text-xs text-slate-400">Authenticate to manage access control</p>

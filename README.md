@@ -1,4 +1,8 @@
-# `seki`
+<p align="center">
+  <img src="./docs/assets/seki-logo.svg" alt="seki logo (関)" width="96" height="96" />
+</p>
+
+# `seki` (関)
 
 Pure-Go (`CGO_ENABLED=0`) service, CLI, and composable library for managing door access-control and time-attendance terminals. Speaks a TermProto-compatible UDP DataBlock protocol (`UDP 30464`) and provides modular adapters to interact with popular adjacent services such as TimeAccess.
 
