@@ -200,8 +200,10 @@ describe('AuditView terminal stream enrichment', () => {
 
     // Terminal Stream is the default tab (no click needed).
     const text = host.textContent ?? '';
-    expect(text).toContain('Garage Gate (AJ)');
-    expect(text).toContain('SiteA-AC-0100 (0100)');
+    expect(text).toContain('Garage Gate');
+    expect(text).toContain('AJ');
+    expect(text).toContain('SiteA-AC-0100');
+    expect(text).toContain('0100');
     expect(text).toContain('00004 — Smith, Alice');
     expect(text).toContain('A0 — Access granted');
     expect(text).toContain('b0 — Door opened / feedback');
@@ -210,10 +212,22 @@ describe('AuditView terminal stream enrichment', () => {
     expect(text).toContain('Drift: HW denied (rules allow)');
     expect(text).toContain('Drift: HW allowed (outside schedule)');
 
-    const doorBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Garage Gate (AJ)');
+    const doorBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Garage Gate'));
+    const doorSpans = doorBtn?.querySelectorAll('span') ?? [];
+    expect(doorSpans[0]?.className ?? '').not.toContain('font-mono');
+    expect(doorSpans[1]?.textContent).toBe('AJ');
+    expect(doorSpans[1]?.className).toContain('font-mono');
+    expect(doorSpans[1]?.className).toContain('text-slate-400');
     doorBtn?.click();
-    const termBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'SiteA-AC-0100 (0100)');
+
+    const termBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('SiteA-AC-0100'));
+    const termSpans = termBtn?.querySelectorAll('span') ?? [];
+    expect(termSpans[0]?.className ?? '').not.toContain('font-mono');
+    expect(termSpans[1]?.textContent).toBe('0100');
+    expect(termSpans[1]?.className).toContain('font-mono');
+    expect(termSpans[1]?.className).toContain('text-slate-400');
     termBtn?.click();
+
     const badgeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === '00004 — Smith, Alice');
     badgeBtn?.click();
 

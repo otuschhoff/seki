@@ -230,7 +230,7 @@
 
   type CellRender =
     | { kind: 'badge'; tone: string; label: string }
-    | { kind: 'link'; label: string; title?: string; onClick: () => void }
+    | { kind: 'link'; label: string; secondary?: string; title?: string; onClick: () => void }
     | { kind: 'zero' }
     | { kind: 'text'; text: string };
 
@@ -241,7 +241,7 @@
     }
     const link = col.link?.(row);
     if (link) {
-      return { kind: 'link', label: link.label, title: link.title, onClick: link.onClick };
+      return { kind: 'link', label: link.label, secondary: link.secondary, title: link.title, onClick: link.onClick };
     }
     const raw = col.value(row);
     if (isZeroCountHTML(col, raw)) {
@@ -825,11 +825,11 @@
                         e.stopPropagation();
                         if (item.cell.kind === 'link') item.cell.onClick();
                       }}
-                      class={`underline-offset-2 hover:underline ${
+                      class={`inline-flex items-baseline gap-1.5 underline-offset-2 hover:underline ${
                         entry.muted ? 'text-slate-400 hover:text-sky-300' : 'text-sky-400 hover:text-sky-300'
                       }`}
                     >
-                      {item.cell.label}
+                      <span>{item.cell.label}</span>{#if item.cell.secondary}<span class="font-mono text-[11px] text-slate-400 no-underline">{item.cell.secondary}</span>{/if}
                     </button>
                   {:else if item.cell.kind === 'zero'}
                     <span class="text-slate-500">-</span>

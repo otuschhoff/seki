@@ -196,14 +196,16 @@
       key: 'term',
       label: 'Terminal',
       value: (e) => formatTerminalLabel(e.terminal_id, e.terminal_name),
-      link: (e) =>
-        e.terminal_id && onOpenTerminal
-          ? {
-              label: formatTerminalLabel(e.terminal_id, e.terminal_name),
-              title: e.terminal_id,
-              onClick: () => onOpenTerminal(e.terminal_id)
-            }
-          : null
+      link: (e) => {
+        if (!e.terminal_id || !onOpenTerminal) return null;
+        const name = e.terminal_name || terminalById.get(e.terminal_id)?.name;
+        return {
+          label: name || e.terminal_id,
+          secondary: name ? e.terminal_id : undefined,
+          title: e.terminal_id,
+          onClick: () => onOpenTerminal(e.terminal_id)
+        };
+      }
     },
     { key: 'actor', label: 'Actor', mono: true, value: (e) => e.actor || '-' },
     { key: 'type', label: 'Change', mono: true, value: (e) => e.change_type },
@@ -235,23 +237,29 @@
       value: (e) => formatDoorLabel(e.address),
       link: (e) => {
         const d = doorByAddr.get(e.address);
-        return d && onOpenDoor
-          ? { label: formatDoorLabel(e.address), title: `Door ${d.door_id} (${e.address})`, onClick: () => onOpenDoor(d.door_id) }
-          : null;
+        if (!d || !onOpenDoor) return null;
+        return {
+          label: d.name || e.address,
+          secondary: d.name ? e.address : undefined,
+          title: `Door ${d.door_id} (${e.address})`,
+          onClick: () => onOpenDoor(d.door_id)
+        };
       }
     },
     {
       key: 'term',
       label: 'Terminal',
       value: (e) => formatTerminalLabel(e.terminal_id),
-      link: (e) =>
-        e.terminal_id && onOpenTerminal
-          ? {
-              label: formatTerminalLabel(e.terminal_id),
-              title: e.terminal_id,
-              onClick: () => onOpenTerminal(e.terminal_id)
-            }
-          : null
+      link: (e) => {
+        if (!e.terminal_id || !onOpenTerminal) return null;
+        const name = terminalById.get(e.terminal_id)?.name;
+        return {
+          label: name || e.terminal_id,
+          secondary: name ? e.terminal_id : undefined,
+          title: e.terminal_id,
+          onClick: () => onOpenTerminal(e.terminal_id)
+        };
+      }
     },
     {
       key: 'badge',
