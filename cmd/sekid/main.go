@@ -135,6 +135,10 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		cfgCopy := cfg
 		accCfg.Seki = &cfgCopy
 	}
+	readOnly := f.readOnly || cfg.ReadOnly || (accCfg.Seki != nil && accCfg.Seki.ReadOnly)
+	if accCfg.Seki != nil && readOnly {
+		accCfg.Seki.ReadOnly = true
+	}
 	var transport timeaccess.Transport
 	if accCfg.Mode == timeaccess.ModeInMemory {
 		// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
@@ -142,25 +146,18 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 			seki.WithAppPush(false),
 			seki.WithHelperServer(false),
 		}
-		if f.readOnly || cfg.ReadOnly {
+		if readOnly {
 			tOpts = append(tOpts, seki.WithReadOnly(true))
 		}
 		logger.InfoContext(ctx, "TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
-			"read_only", f.readOnly || cfg.ReadOnly || accCfg.Seki.ReadOnly)
+			"read_only", readOnly)
 		transport = timeaccess.NewInMemoryTransport(accCfg, logger, tOpts...)
 	}
 	rawStore, err := timeaccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
 	if err != nil {
 		return timeaccessRuntime{}, fmt.Errorf("init timeaccess sql store: %w", err)
 	}
-	bufPath := strings.TrimSpace(accCfg.BufferFile)
-	if bufPath == "" {
-		dir := accCfg.AuditDir
-		if dir == "" {
-			dir = cfg.DataDir
-		}
-		bufPath = filepath.Join(dir, timeaccess.DefaultBufferFileName)
-	}
+	bufPath := resolveBridgeBufferPath(accCfg, cfg)
 	accStore, err := timeaccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
 	if err != nil {
 		_ = rawStore.Close()
@@ -171,7 +168,9 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		_ = accStore.Close()
 		return timeaccessRuntime{}, fmt.Errorf("init timeaccess bridge: %w", err)
 	}
-	accStore.StartReplay(ctx)
+	if !readOnly {
+		accStore.StartReplay(ctx)
+	}
 	if err := accBridge.Start(ctx); err != nil {
 		_ = accStore.Close()
 		return timeaccessRuntime{}, fmt.Errorf("start timeaccess bridge: %w", err)
@@ -186,6 +185,17 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		bridge:     accBridge,
 		store:      accStore,
 	}, nil
+}
+
+func resolveBridgeBufferPath(accCfg timeaccess.Config, cfg config.Config) string {
+	if bufPath := strings.TrimSpace(accCfg.BufferFile); bufPath != "" {
+		return bufPath
+	}
+	dir := accCfg.AuditDir
+	if dir == "" {
+		dir = cfg.DataDir
+	}
+	return filepath.Join(dir, timeaccess.DefaultBufferFileName)
 }
 
 func registerReloadHandlers(ctrlSrv *control.Server, daemon *seki.Daemon, cfgPath string) {

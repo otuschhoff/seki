@@ -121,10 +121,18 @@ func (b *Bridge) Start(ctx context.Context) error {
 	b.cancel = cancel
 	b.started = true
 
+	if b.isReadOnly() {
+		b.logger.WarnContext(ctx, "read-only mode active: skipping SQL FLAGS/badge-queue polling and scheduled sync loops")
+		return nil
+	}
 	b.wg.Go(func() {
 		b.pollLoops(runCtx)
 	})
 	return nil
+}
+
+func (b *Bridge) isReadOnly() bool {
+	return b.cfg.Seki != nil && b.cfg.Seki.ReadOnly
 }
 
 // Stop stops background loops and the underlying Transport cleanly.
@@ -253,6 +261,9 @@ func (b *Bridge) closeAuditFile() {
 // MasterRecordDownload (SEND.REC) -> TransparentDataDownload (PARA.rec) ->
 // DateTimeWrite -> DaylightSavingTime -> ParameterDownload (ZUTRITT.<TEINDEX>).
 func (b *Bridge) SyncNow(ctx context.Context, badgeFilter []BadgeQueueItem) error {
+	if b.isReadOnly() {
+		return errors.New("timeaccess bridge is in read-only mode: sync disabled")
+	}
 	b.syncMu.Lock()
 	defer b.syncMu.Unlock()
 

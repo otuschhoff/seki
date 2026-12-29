@@ -403,6 +403,47 @@ func TestInMemoryTransportDefaultsTimeoutAndClearsDaemonOnStop(t *testing.T) {
 	}
 }
 
+func TestBridgeReadOnlySuppressesSQLPollingAndSync(t *testing.T) {
+	t.Parallel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := sampleStore()
+	store.mu.Lock()
+	store.Flags[flagRegenerateAndSend] = true
+	store.BadgeQueue = append(store.BadgeQueue, BadgeQueueItem{CompanyID: 1, EmployeeNo: 100})
+	store.mu.Unlock()
+
+	sekiCfg := testSekiConfig(t.TempDir(), "", "")
+	sekiCfg.ReadOnly = true
+	cfg := DefaultConfig(ModeInMemory)
+	cfg.Seki = &sekiCfg
+	cfg.PollFlagsInterval = config.Duration(20 * time.Millisecond)
+	cfg.BadgeQueueInterval = config.Duration(20 * time.Millisecond)
+
+	tr := NewInMemoryTransport(cfg, logger, seki.WithReadOnly(true))
+	bridge, err := NewBridge(cfg, store, tr, logger)
+	if err != nil {
+		t.Fatalf("NewBridge: %v", err)
+	}
+	if err := bridge.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = bridge.Stop(context.Background()) }()
+
+	// Give what would have been several poll ticks; SQL flags & badge queue MUST remain untouched.
+	time.Sleep(80 * time.Millisecond)
+	store.mu.Lock()
+	flagStillSet := store.Flags[flagRegenerateAndSend]
+	queueLen := len(store.BadgeQueue)
+	store.mu.Unlock()
+	if !flagStillSet || queueLen != 1 {
+		t.Fatalf("read-only bridge mutated SQL state: flagStillSet=%v queueLen=%d", flagStillSet, queueLen)
+	}
+	if err := bridge.SyncNow(t.Context(), nil); err == nil {
+		t.Fatal("expected SyncNow to fail closed in read-only mode")
+	}
+}
+
 func TestNetworkTransportIdempotentStartAndConcurrentStop(t *testing.T) {
 	t.Parallel()
 
