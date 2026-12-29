@@ -220,10 +220,12 @@ Cutover sequence during a maintenance window:
 & "C:\Program Files\seki\sekiweb.exe" init-config --out "C:\ProgramData\seki\sekiweb.yaml"
 & "C:\Program Files\seki\sekiweb.exe" validate-config --config "C:\ProgramData\seki\sekiweb.yaml"
 
-# 2. Register and start the Windows Service under the same service account (or group with pipe ACL)
-sc.exe create sekiweb binPath= "`"C:\Program Files\seki\sekiweb.exe`" --config `"C:\ProgramData\seki\sekiweb.yaml`"" start= auto obj= "CORP\svc_seki"
+# 2. Grant sekiweb's dedicated unprivileged service account access to sekid's Windows Named Pipe
+#    by passing --control-allow-account "CORP\svc_sekiweb" to sekid.exe, and run sekiweb.exe
+#    under CORP\svc_sekiweb (zero local admin or SQL privileges):
+sc.exe create sekiweb binPath= "`"C:\Program Files\seki\sekiweb.exe`" --config `"C:\ProgramData\seki\sekiweb.yaml`"" start= auto obj= "CORP\svc_sekiweb" depend= sekid
 sc.exe description sekiweb "Seki Admin Web Console (HTTPS BFF)"
 Start-Service sekiweb
 ```
 
-If using Active Directory Kerberos SSO (`auth.mode: spnego` or `oidc+spnego`), register the HTTP SPN on the service account (`setspn -S HTTP/seki.corp.example.com CORP\svc_seki`) and restrict `C:\ProgramData\seki\http_seki.keytab` strictly to `SYSTEM`, `Administrators`, and `CORP\svc_seki`.
+If using Active Directory Kerberos SSO (`auth.mode: spnego` or `oidc+spnego`), register the HTTP SPN on the dedicated `CORP\svc_sekiweb` service account (`setspn -S HTTP/seki.corp.example.com CORP\svc_sekiweb`) and restrict `C:\ProgramData\seki\http_sekiweb.keytab` and `sekiweb.key` strictly to `SYSTEM`, `Administrators`, and `CORP\svc_sekiweb` (unreadable by `CORP\svc_seki`).

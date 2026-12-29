@@ -38,7 +38,7 @@ func DefaultEndpoint() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("seki-%d", os.Getuid()), defaultSocketName)
 }
 
-func listenIPC(ctx context.Context, endpoint string) (net.Listener, error) {
+func listenIPC(ctx context.Context, endpoint string, _ []string) (net.Listener, error) {
 	if strings.TrimSpace(endpoint) == "" {
 		endpoint = DefaultEndpoint()
 	}

@@ -31,6 +31,7 @@ type daemonFlags struct {
 	cfgPath             string
 	bridgeCfgPath       string
 	controlSocket       string
+	controlAllowAccount string
 	foreground          bool
 	readOnly            bool
 	allowOnlineConflict bool
@@ -51,6 +52,7 @@ func main() {
 	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON or YAML configuration file (shorthand)")
 	fs.StringVar(&f.bridgeCfgPath, "bridge-config", "", "Optional path to TimeAccess SQL bridge JSON/YAML config")
 	fs.StringVar(&f.controlSocket, "control-socket", "", "Local management IPC path (Unix socket or Windows named pipe)")
+	fs.StringVar(&f.controlAllowAccount, "control-allow-account", "", "Comma-separated Windows account/group names or SIDs granted access to the control named pipe (e.g. CORP\\svc_sekiweb)")
 	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
 	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
 	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals")
@@ -355,6 +357,9 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	}
 	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
+	if allowed := control.ParseAllowedAccounts(f.controlAllowAccount); len(allowed) > 0 {
+		ctrlSrv.SetAllowedAccounts(allowed)
+	}
 	//nolint:contextcheck // ReloadTerminals spawns background actors owned by the daemon lifecycle, not the IPC request ctx
 	registerReloadHandlers(ctrlSrv, daemon, f.cfgPath)
 	if err := ctrlSrv.Start(ctx); err != nil {

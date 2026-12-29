@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -45,11 +46,22 @@ func normalizeWindowsPipeEndpoint(endpoint string) string {
 	return winPipePrefix + "seki-" + hex.EncodeToString(sum[:])[:winPipeHashHexLen]
 }
 
-func listenIPC(_ context.Context, endpoint string) (net.Listener, error) {
+func lookupWindowsAccountSID(account string) (string, error) {
+	sid, _, _, err := windows.LookupSID("", account)
+	if err != nil {
+		return "", fmt.Errorf("LookupSID(%q): %w", account, err)
+	}
+	return sid.String(), nil
+}
+
+func listenIPC(_ context.Context, endpoint string, allowedAccounts []string) (net.Listener, error) {
 	pipePath := normalizeWindowsPipeEndpoint(endpoint)
-	// Restrict pipe access to Administrators (BA), LocalSystem (SY), and Creator Owner (CO).
+	sddl, err := buildWindowsPipeSDDL(allowedAccounts, lookupWindowsAccountSID)
+	if err != nil {
+		return nil, fmt.Errorf("build windows named pipe ACL for %q: %w", pipePath, err)
+	}
 	cfg := &winio.PipeConfig{
-		SecurityDescriptor: "D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;CO)",
+		SecurityDescriptor: sddl,
 		InputBufferSize:    64 * 1024,
 		OutputBufferSize:   64 * 1024,
 	}

@@ -49,10 +49,11 @@ type Server struct {
 	dbReadCache    map[string]dbReadCacheEntry
 	dbReadCacheGen uint64
 
-	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
-	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)
-	groupReloadFn func(ctx context.Context) (GroupReloadResponse, error)
-	configMutator ConfigMutator
+	reloadFn        func(ctx context.Context) (TerminalReloadResponse, error)
+	doorReloadFn    func(ctx context.Context) (DoorReloadResponse, error)
+	groupReloadFn   func(ctx context.Context) (GroupReloadResponse, error)
+	configMutator   ConfigMutator
+	allowedAccounts []string
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -227,12 +228,24 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// SetAllowedAccounts configures additional OS accounts, groups, or SIDs granted
+// access to the control IPC listener (used on Windows Named Pipes alongside
+// Administrators, LocalSystem, and Creator Owner). Must be called before Start.
+func (s *Server) SetAllowedAccounts(accounts []string) {
+	s.mu.Lock()
+	s.allowedAccounts = append([]string(nil), accounts...)
+	s.mu.Unlock()
+}
+
 // Start binds the IPC listener and serves requests in a background goroutine.
 func (s *Server) Start(ctx context.Context) error {
 	if s.daemon == nil {
 		return errors.New("control: DaemonProvider is required")
 	}
-	ln, err := listenIPC(ctx, s.endpoint)
+	s.mu.Lock()
+	allowed := append([]string(nil), s.allowedAccounts...)
+	s.mu.Unlock()
+	ln, err := listenIPC(ctx, s.endpoint, allowed)
 	if err != nil {
 		return err
 	}
