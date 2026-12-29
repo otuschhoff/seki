@@ -65,10 +65,15 @@
   const selected = $derived(visibleDoors.find((d) => d.door_id === selectedId) ?? visibleDoors[0] ?? null);
   const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
 
-  const authorizedGroupsForSelected = $derived.by(() => {
-    if (!selected) return [];
-    return groups.filter((g) => doorMatchesGroup(selected, g));
+  const groupsByDoorId = $derived.by(() => {
+    const map = new Map<string, AccessGroupInfo[]>();
+    for (const d of doors) {
+      map.set(d.door_id, groups.filter((g) => doorMatchesGroup(d, g)));
+    }
+    return map;
   });
+
+  const authorizedGroupsForSelected = $derived(selected ? (groupsByDoorId.get(selected.door_id) ?? []) : []);
 
   function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
     if (!door.controller_id) return null;
@@ -139,6 +144,15 @@
       label: 'Access',
       value: (d) => (d.access_enabled ? 'enabled' : 'disabled'),
       badge: (d) => (d.access_enabled ? { tone: 'info', label: 'Enabled' } : { tone: 'warn', label: 'Off' })
+    },
+    {
+      key: 'access_groups',
+      label: 'Access Groups',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (d) => (groupsByDoorId.get(d.door_id) ?? []).length,
+      sortValue: (d) => (groupsByDoorId.get(d.door_id) ?? []).length
     },
     { key: 'door_id', label: 'Door ID', mono: true, value: (d) => d.door_id },
     { key: 'address', label: 'Addr', mono: true, value: (d) => d.address },

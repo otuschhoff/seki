@@ -59,7 +59,7 @@
   let draggingColKey = $state<string | null>(null);
 
   function storageKey(): string {
-    return `sekiweb.table.v3.${exportName}`;
+    return `sekiweb.table.v4.${exportName}`;
   }
 
   function loadPersistedLayout(keys: string[]) {

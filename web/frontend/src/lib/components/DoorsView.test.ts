@@ -75,7 +75,7 @@ describe('DoorsView', () => {
     flushSync();
 
     const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
-    expect(headers).toEqual(['Name', 'Terminal', 'State', 'Access', 'Door ID', 'Addr', 'Source']);
+    expect(headers).toEqual(['Name', 'Terminal', 'State', 'Access', 'Access Groups', 'Door ID', 'Addr', 'Source']);
     expect(headers).not.toContain('Controller');
     expect(headers).not.toContain('Controller IP');
 
@@ -176,6 +176,12 @@ describe('DoorsView', () => {
     flushSync();
 
     expect(target.querySelectorAll('tbody tr')).toHaveLength(2);
+    // Row 0 (Server Room) matches 1 group; Row 1 (Warehouse) matches 0 -> grey "-".
+    const rowsBefore = target.querySelectorAll('tbody tr');
+    expect(rowsBefore[0].querySelectorAll('td')[4].textContent?.trim()).toBe('1');
+    expect(rowsBefore[1].querySelectorAll('td')[4].textContent?.trim()).toBe('-');
+    expect(rowsBefore[1].querySelectorAll('td')[4].querySelector('span.text-slate-500')).not.toBeNull();
+
     const select = target.querySelector('[data-testid="doors-group-filter"]') as HTMLSelectElement;
     select.value = '9';
     select.dispatchEvent(new Event('change', { bubbles: true }));
