@@ -120,9 +120,9 @@
             ? { tone: 'ok', label: g.state || 'Active' }
             : { tone: 'muted', label: g.state || 'Inactive' }
     },
-    { key: 'badges', label: 'Active Badges', mono: true, align: 'right', value: (g) => `${g.active_badges} / ${g.users_total}`, sortValue: (g) => g.active_badges },
-    { key: 'doors', label: 'Doors', mono: true, align: 'right', value: (g) => (g.all_doors ? 'All (*)' : g.door_count), sortValue: (g) => g.door_count },
-    { key: 'rules', label: 'Rules', mono: true, align: 'right', value: (g) => g.rule_count, sortValue: (g) => g.rule_count }
+    { key: 'badges', label: 'Active Badges', mono: true, align: 'right', count: true, value: (g) => `${g.active_badges} / ${g.users_total}`, sortValue: (g) => g.active_badges },
+    { key: 'doors', label: 'Doors', mono: true, align: 'right', count: true, value: (g) => (g.all_doors ? 'All (*)' : g.door_count), sortValue: (g) => g.door_count },
+    { key: 'rules', label: 'Rules', mono: true, align: 'right', count: true, value: (g) => g.rule_count, sortValue: (g) => g.rule_count }
   ];
 </script>
 

@@ -316,11 +316,15 @@ export interface ToastMessage {
   text: string;
 }
 
+export type TableExportFormat = 'csv' | 'json' | 'xlsx';
+
 export interface TableColumn<Row> {
   key: string;
   label: string;
   mono?: boolean;
   align?: 'left' | 'right';
+  count?: boolean;
+  hiddenByDefault?: boolean;
   value: (row: Row) => string | number | boolean | undefined | null;
   sortValue?: (row: Row) => string | number;
   badge?: (row: Row) => { tone: 'ok' | 'warn' | 'error' | 'info' | 'muted'; label: string } | null;

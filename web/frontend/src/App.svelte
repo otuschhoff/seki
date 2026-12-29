@@ -319,6 +319,7 @@
         {:else if activeSection === 'terminals'}
           <TerminalsView
             {terminals}
+            {doors}
             {selectedId}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}

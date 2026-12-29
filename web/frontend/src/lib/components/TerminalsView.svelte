@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Pencil, Plus, RefreshCw, RotateCcw, Trash2, Zap } from '@lucide/svelte';
-  import type { TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
+  import type { DoorInfo, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
   import ConfirmModal from './ConfirmModal.svelte';
@@ -10,6 +10,7 @@
 
   interface Props {
     terminals: TerminalInfo[];
+    doors?: DoorInfo[];
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
@@ -19,7 +20,7 @@
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { terminals, selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh, onNotify }: Props = $props();
+  let { terminals, doors = [], selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh, onNotify }: Props = $props();
 
   let busyProbe = $state(false);
   let busyReset = $state(false);
@@ -33,12 +34,44 @@
   const selected = $derived(terminals.find((t) => t.terminal_id === selectedId) ?? terminals[0] ?? null);
   const selectedProbe = $derived(selected ? lastProbes[selected.terminal_id] : undefined);
 
+  const doorCountsByTerminal = $derived.by(() => {
+    const counts = new Map<string, { active: number; total: number }>();
+    for (const d of doors) {
+      const key = d.controller_id || '';
+      if (!key) continue;
+      const cur = counts.get(key) ?? { active: 0, total: 0 };
+      cur.total += 1;
+      if (d.active) cur.active += 1;
+      counts.set(key, cur);
+    }
+    return counts;
+  });
+
+  function doorCountsFor(t: TerminalInfo): { active: number; total: number } {
+    return doorCountsByTerminal.get(t.terminal_id) ?? { active: 0, total: 0 };
+  }
+
   const columns: TableColumn<TerminalInfo>[] = [
     { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
     { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
     { key: 'name', label: 'Name', value: (t) => t.name || '-' },
     { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
     { key: 'model', label: 'Model', value: (t) => t.model || '-' },
+    {
+      key: 'doors',
+      label: 'Doors (Act/Tot)',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (t) => {
+        const c = doorCountsFor(t);
+        return `${c.active}/${c.total}`;
+      },
+      sortValue: (t) => {
+        const c = doorCountsFor(t);
+        return c.total * 10000 + c.active;
+      }
+    },
     {
       key: 'status',
       label: 'Status',
@@ -51,7 +84,7 @@
             : { tone: 'error', label: 'Offline' }
     },
     { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (t) => (t.last_ack_rtt_ms ? `${t.last_ack_rtt_ms} ms` : '-'), sortValue: (t) => t.last_ack_rtt_ms ?? -1 },
-    { key: 'rxtx', label: 'RX / TX', mono: true, align: 'right', value: (t) => `${t.packets_in} / ${t.packets_out}`, sortValue: (t) => t.packets_in + t.packets_out },
+    { key: 'rxtx', label: 'RX / TX', mono: true, align: 'right', count: true, value: (t) => `${t.packets_in} / ${t.packets_out}`, sortValue: (t) => t.packets_in + t.packets_out },
     { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }
   ];
 
@@ -239,6 +272,7 @@
 
         <dl class="mt-4 space-y-2 border-t border-slate-800 pt-3">
           <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Wire Configuration</div>
+          <div class="flex justify-between"><dt class="text-slate-400">Doors (Active / Total)</dt><dd class="font-mono tabular-nums text-slate-200">{doorCountsFor(selected).active} / {doorCountsFor(selected).total}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Endpoint</dt><dd class="font-mono text-slate-200">{selected.ip}:{selected.port}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">GID / DID</dt><dd class="font-mono tabular-nums text-slate-200">{selected.gid} / {selected.did}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Device Range</dt><dd class="font-mono tabular-nums text-slate-200">{selected.device_range_start}..{selected.device_range_end}</dd></div>

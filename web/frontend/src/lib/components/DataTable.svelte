@@ -1,7 +1,21 @@
 <script lang="ts" generics="T">
-  import { ArrowDown, ArrowUp, Download, Search } from '@lucide/svelte';
-  import type { TableColumn } from '../../types';
-  import { buildCSV, triggerDownload } from '../format';
+  import {
+    ArrowDown,
+    ArrowUp,
+    ChevronDown,
+    ChevronUp,
+    Columns3,
+    Download,
+    FileJson,
+    FileSpreadsheet,
+    FileText,
+    ListFilter,
+    RotateCcw,
+    Search,
+    X
+  } from '@lucide/svelte';
+  import type { TableColumn, TableExportFormat } from '../../types';
+  import { api } from '../api';
 
   interface Props {
     rows: T[];
@@ -21,27 +35,121 @@
     selectedKey = null,
     onSelect,
     searchPlaceholder = 'Filter rows...',
-    exportName = 'export',
+    exportName = 'seki-export',
     emptyText = 'No matching records.'
   }: Props = $props();
 
   let search = $state('');
   let sortKey = $state<string | null>(null);
-  let sortAsc = $state(true);
+  let sortDir = $state<'asc' | 'desc'>('asc');
+
+  let columnOrder = $state<string[]>([]);
+  let hiddenCols = $state<Record<string, boolean>>({});
+  let colFilters = $state<Record<string, string[]>>({});
+  let activeFilterKey = $state<string | null>(null);
+  let filterSearch = $state('');
+  let columnsOpen = $state(false);
+  let exportOpen = $state(false);
+  let exporting = $state<TableExportFormat | null>(null);
+  let exportError = $state<string | null>(null);
+  let draggingColKey = $state<string | null>(null);
+
+  function storageKey(): string {
+    return `sekiweb.table.${exportName}`;
+  }
+
+  function loadPersistedLayout(keys: string[]) {
+    let savedOrder: string[] = [];
+    let savedHidden: Record<string, boolean> = {};
+    try {
+      const raw = localStorage.getItem(storageKey());
+      if (raw) {
+        const parsed = JSON.parse(raw) as { order?: string[]; hidden?: Record<string, boolean> };
+        if (Array.isArray(parsed.order)) savedOrder = parsed.order;
+        if (parsed.hidden && typeof parsed.hidden === 'object') savedHidden = parsed.hidden;
+      }
+    } catch {
+      // Ignore storage errors cleanly.
+    }
+    const mergedOrder = [...savedOrder.filter((k) => keys.includes(k)), ...keys.filter((k) => !savedOrder.includes(k))];
+    const defaultHidden: Record<string, boolean> = {};
+    for (const c of columns) {
+      if (c.hiddenByDefault && !(c.key in savedHidden)) {
+        defaultHidden[c.key] = true;
+      }
+    }
+    columnOrder = mergedOrder;
+    hiddenCols = { ...defaultHidden, ...savedHidden };
+  }
+
+  function persistLayout() {
+    try {
+      localStorage.setItem(storageKey(), JSON.stringify({ order: columnOrder, hidden: hiddenCols }));
+    } catch {
+      // Ignore storage errors cleanly.
+    }
+  }
+
+  $effect(() => {
+    const keys = columns.map((c) => c.key);
+    if (columnOrder.length === 0 || keys.some((k) => !columnOrder.includes(k)) || columnOrder.some((k) => !keys.includes(k))) {
+      loadPersistedLayout(keys);
+    }
+  });
+
+  const orderedColumns = $derived.by(() => {
+    const byKey = new Map(columns.map((c) => [c.key, c]));
+    const keys = columnOrder.length ? columnOrder : columns.map((c) => c.key);
+    return keys.map((k) => byKey.get(k)).filter((c): c is TableColumn<T> => Boolean(c));
+  });
+
+  const visibleColumns = $derived(orderedColumns.filter((c) => !hiddenCols[c.key]));
+
+  const activeFilterCount = $derived(
+    Object.values(colFilters).reduce((acc, vals) => acc + (vals.length > 0 ? 1 : 0), 0)
+  );
+
+  function cellFilterText(col: TableColumn<T>, row: T): string {
+    const raw = col.value(row);
+    if (raw === null || raw === undefined || raw === '') return '-';
+    return String(raw);
+  }
+
+  function isZeroCountHTML(col: TableColumn<T>, raw: unknown): boolean {
+    if (!col.count) return false;
+    if (raw === 0) return true;
+    if (typeof raw === 'string') {
+      const s = raw.replace(/\s+/g, '');
+      return s === '0' || s === '0/0';
+    }
+    return false;
+  }
 
   const filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
+    const activeEntries = Object.entries(colFilters).filter(([, vals]) => vals.length > 0);
+    const byKey = new Map(columns.map((c) => [c.key, c]));
+
     let list = rows;
+    if (activeEntries.length > 0) {
+      list = list.filter((row) =>
+        activeEntries.every(([k, selectedVals]) => {
+          const col = byKey.get(k);
+          if (!col) return true;
+          return selectedVals.includes(cellFilterText(col, row));
+        })
+      );
+    }
     if (q) {
-      list = rows.filter((row) =>
-        columns.some((col) => {
+      list = list.filter((row) =>
+        visibleColumns.some((col) => {
           const val = col.value(row);
           return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
         })
       );
     }
     if (!sortKey) return list;
-    const col = columns.find((c) => c.key === sortKey);
+    const col = byKey.get(sortKey);
     if (!col) return list;
     return [...list].sort((a, b) => {
       const av = col.sortValue ? col.sortValue(a) : (col.value(a) ?? '');
@@ -52,29 +160,123 @@
       } else {
         cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
       }
-      return sortAsc ? cmp : -cmp;
+      return sortDir === 'asc' ? cmp : -cmp;
     });
   });
 
+  function distinctValuesFor(key: string): Array<{ value: string; count: number }> {
+    const col = columns.find((c) => c.key === key);
+    if (!col) return [];
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const txt = cellFilterText(col, row);
+      counts.set(txt, (counts.get(txt) ?? 0) + 1);
+    }
+    const q = filterSearch.trim().toLowerCase();
+    return [...counts.entries()]
+      .filter(([v]) => !q || v.toLowerCase().includes(q))
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+      .map(([value, count]) => ({ value, count }));
+  }
+
   function toggleSort(key: string) {
-    if (sortKey === key) {
-      sortAsc = !sortAsc;
-    } else {
+    if (sortKey !== key) {
       sortKey = key;
-      sortAsc = true;
+      sortDir = 'asc';
+    } else if (sortDir === 'asc') {
+      sortDir = 'desc';
+    } else {
+      sortKey = null;
+      sortDir = 'asc';
     }
   }
 
-  function exportCSV() {
-    const csv = buildCSV(
-      columns.map((c) => c.label),
-      filtered.map((row) => columns.map((c) => c.value(row)))
-    );
-    triggerDownload(`${exportName}.csv`, csv, 'text/csv;charset=utf-8');
+  function toggleColFilterValue(key: string, value: string) {
+    const cur = colFilters[key] ?? [];
+    const next = cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value];
+    colFilters = { ...colFilters, [key]: next };
   }
 
-  function exportJSON() {
-    triggerDownload(`${exportName}.json`, JSON.stringify(filtered, null, 2), 'application/json');
+  function clearColFilter(key: string) {
+    const next = { ...colFilters };
+    delete next[key];
+    colFilters = next;
+  }
+
+  function clearAllFilters() {
+    colFilters = {};
+    search = '';
+    activeFilterKey = null;
+  }
+
+  function toggleColumnVisible(key: string) {
+    const currentlyHidden = Boolean(hiddenCols[key]);
+    if (!currentlyHidden && visibleColumns.length <= 1) return;
+    hiddenCols = { ...hiddenCols, [key]: !currentlyHidden };
+    persistLayout();
+  }
+
+  function moveColumn(key: string, delta: -1 | 1) {
+    const idx = columnOrder.indexOf(key);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= columnOrder.length) return;
+    const next = [...columnOrder];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    columnOrder = next;
+    persistLayout();
+  }
+
+  function dropColumnOn(targetKey: string) {
+    if (!draggingColKey || draggingColKey === targetKey) return;
+    const from = columnOrder.indexOf(draggingColKey);
+    const to = columnOrder.indexOf(targetKey);
+    if (from < 0 || to < 0) return;
+    const next = [...columnOrder];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    columnOrder = next;
+    draggingColKey = null;
+    persistLayout();
+  }
+
+  function resetColumns() {
+    columnOrder = columns.map((c) => c.key);
+    hiddenCols = Object.fromEntries(columns.filter((c) => c.hiddenByDefault).map((c) => [c.key, true]));
+    persistLayout();
+  }
+
+  async function runTblxExport(format: TableExportFormat) {
+    exportOpen = false;
+    exporting = format;
+    exportError = null;
+    try {
+      const headers = visibleColumns.map((c) => c.label);
+      const exportRows = filtered.map((row) =>
+        visibleColumns.map((c) => {
+          const val = c.value(row);
+          return val === undefined || val === null ? '' : val;
+        })
+      );
+      const { filename, blob } = await api.exportTable({
+        format,
+        filename: exportName,
+        title: exportName,
+        headers,
+        rows: exportRows
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      exportError = err instanceof Error ? err.message : `Export ${format} failed`;
+    } finally {
+      exporting = null;
+    }
   }
 
   const badgeTone: Record<string, string> = {
@@ -88,32 +290,139 @@
 
 <div class="flex min-h-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-900/70">
   <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
-    <div class="relative min-w-[200px] flex-1 max-w-sm">
-      <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-      <input
-        type="text"
-        bind:value={search}
-        placeholder={searchPlaceholder}
-        aria-label={searchPlaceholder}
-        class="w-full py-1 pl-8 pr-2.5 text-xs placeholder:text-slate-500"
-      />
+    <div class="flex min-w-[200px] flex-1 items-center gap-2">
+      <div class="relative flex-1 max-w-sm">
+        <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        <input
+          type="text"
+          bind:value={search}
+          placeholder={searchPlaceholder}
+          aria-label={searchPlaceholder}
+          class="w-full py-1 pl-8 pr-2.5 text-xs placeholder:text-slate-500"
+        />
+      </div>
+      {#if activeFilterCount > 0 || search.trim() !== ''}
+        <button
+          type="button"
+          onclick={clearAllFilters}
+          class="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+        >
+          <X class="h-3 w-3" />
+          Clear filters{#if activeFilterCount > 0} ({activeFilterCount}){/if}
+        </button>
+      {/if}
     </div>
-    <div class="flex items-center gap-2 text-xs text-slate-400">
+
+    <div class="relative flex items-center gap-2 text-xs text-slate-400">
+      {#if exportError}
+        <span class="text-[11px] text-rose-400">{exportError}</span>
+      {/if}
       <span class="font-mono tabular-nums">{filtered.length} / {rows.length}</span>
-      <button
-        type="button"
-        onclick={exportCSV}
-        class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
-      >
-        <Download class="h-3 w-3" /> CSV
-      </button>
-      <button
-        type="button"
-        onclick={exportJSON}
-        class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
-      >
-        <Download class="h-3 w-3" /> JSON
-      </button>
+
+      <div class="relative">
+        <button
+          type="button"
+          onclick={() => {
+            columnsOpen = !columnsOpen;
+            exportOpen = false;
+            activeFilterKey = null;
+          }}
+          data-testid="columns-menu-btn"
+          class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
+        >
+          <Columns3 class="h-3 w-3" /> Columns
+        </button>
+        {#if columnsOpen}
+          <div class="absolute right-0 top-full z-30 mt-1 w-60 rounded-lg border border-slate-700 bg-slate-900 p-2 shadow-2xl">
+            <div class="mb-1.5 flex items-center justify-between border-b border-slate-800 pb-1 text-[11px]">
+              <span class="font-semibold text-slate-200">Columns (hide / reorder)</span>
+              <button
+                type="button"
+                onclick={resetColumns}
+                class="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+              >
+                <RotateCcw class="h-3 w-3" /> Reset
+              </button>
+            </div>
+            <div class="max-h-64 space-y-0.5 overflow-y-auto">
+              {#each orderedColumns as col, idx (col.key)}
+                <div class="flex items-center justify-between gap-1 rounded px-1.5 py-1 hover:bg-slate-800/70">
+                  <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-[11px] text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={!hiddenCols[col.key]}
+                      onchange={() => toggleColumnVisible(col.key)}
+                      class="h-3.5 w-3.5"
+                    />
+                    <span class="truncate">{col.label}</span>
+                  </label>
+                  <div class="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onclick={() => moveColumn(col.key, -1)}
+                      aria-label={`Move ${col.label} up`}
+                      class="rounded p-0.5 text-slate-400 hover:bg-slate-700 hover:text-white disabled:opacity-30"
+                    >
+                      <ChevronUp class="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === orderedColumns.length - 1}
+                      onclick={() => moveColumn(col.key, 1)}
+                      aria-label={`Move ${col.label} down`}
+                      class="rounded p-0.5 text-slate-400 hover:bg-slate-700 hover:text-white disabled:opacity-30"
+                    >
+                      <ChevronDown class="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="relative">
+        <button
+          type="button"
+          disabled={exporting !== null}
+          onclick={() => {
+            exportOpen = !exportOpen;
+            columnsOpen = false;
+            activeFilterKey = null;
+          }}
+          data-testid="export-menu-btn"
+          class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white disabled:opacity-50"
+        >
+          <Download class="h-3 w-3" /> {exporting ? `Exporting ${exporting.toUpperCase()}...` : 'Export'}
+        </button>
+        {#if exportOpen}
+          <div class="absolute right-0 top-full z-30 mt-1 w-36 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-2xl">
+            <button
+              type="button"
+              onclick={() => void runTblxExport('csv')}
+              class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <FileText class="h-3.5 w-3.5 text-sky-400" /> CSV
+            </button>
+            <button
+              type="button"
+              onclick={() => void runTblxExport('json')}
+              class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <FileJson class="h-3.5 w-3.5 text-amber-400" /> JSON
+            </button>
+            <button
+              type="button"
+              onclick={() => void runTblxExport('xlsx')}
+              class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-400" /> Excel (.xlsx)
+            </button>
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 
@@ -121,22 +430,86 @@
     <table class="w-full border-collapse text-left text-xs">
       <thead class="sticky top-0 z-10 bg-slate-900/95 text-[11px] uppercase tracking-wider text-slate-400">
         <tr class="border-b border-slate-800">
-          {#each columns as col (col.key)}
-            <th class={`px-3 py-2 font-medium ${col.align === 'right' ? 'text-right' : 'text-left'}`}>
-              <button
-                type="button"
-                onclick={() => toggleSort(col.key)}
-                class="inline-flex items-center gap-1 hover:text-slate-200"
-              >
-                {col.label}
-                {#if sortKey === col.key}
-                  {#if sortAsc}
-                    <ArrowUp class="h-3 w-3 text-sky-400" />
-                  {:else}
-                    <ArrowDown class="h-3 w-3 text-sky-400" />
+          {#each visibleColumns as col (col.key)}
+            <th
+              draggable="true"
+              ondragstart={() => (draggingColKey = col.key)}
+              ondragover={(e) => e.preventDefault()}
+              ondrop={() => dropColumnOn(col.key)}
+              ondragend={() => (draggingColKey = null)}
+              class={`relative px-3 py-2 font-medium select-none ${col.align === 'right' ? 'text-right' : 'text-left'}`}
+            >
+              <div class={`inline-flex items-center gap-1 ${col.align === 'right' ? 'justify-end' : 'justify-start'}`}>
+                <button
+                  type="button"
+                  onclick={() => toggleSort(col.key)}
+                  class="inline-flex items-center gap-1 hover:text-slate-200"
+                >
+                  {col.label}
+                  {#if sortKey === col.key}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="h-3 w-3 text-sky-400" />
+                    {:else}
+                      <ArrowDown class="h-3 w-3 text-sky-400" />
+                    {/if}
                   {/if}
-                {/if}
-              </button>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    activeFilterKey = activeFilterKey === col.key ? null : col.key;
+                    filterSearch = '';
+                    columnsOpen = false;
+                    exportOpen = false;
+                  }}
+                  aria-label={`Filter ${col.label}`}
+                  class={`rounded p-0.5 transition-colors ${
+                    (colFilters[col.key]?.length ?? 0) > 0
+                      ? 'text-sky-400 hover:bg-sky-500/20'
+                      : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <ListFilter class="h-3 w-3" />
+                </button>
+              </div>
+
+              {#if activeFilterKey === col.key}
+                <div class="absolute left-0 top-full z-30 mt-1 w-56 rounded-lg border border-slate-700 bg-slate-900 p-2 text-left font-normal normal-case tracking-normal text-slate-200 shadow-2xl">
+                  <div class="mb-1.5 flex items-center justify-between gap-1">
+                    <input
+                      type="text"
+                      bind:value={filterSearch}
+                      placeholder={`Filter ${col.label}...`}
+                      class="w-full px-2 py-1 text-[11px]"
+                    />
+                    {#if (colFilters[col.key]?.length ?? 0) > 0}
+                      <button
+                        type="button"
+                        onclick={() => clearColFilter(col.key)}
+                        class="shrink-0 rounded px-1.5 py-1 text-[10px] text-sky-400 hover:bg-slate-800"
+                      >
+                        Clear
+                      </button>
+                    {/if}
+                  </div>
+                  <div class="max-h-48 space-y-0.5 overflow-y-auto">
+                    {#each distinctValuesFor(col.key) as item (item.value)}
+                      <label class="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-slate-800/80">
+                        <span class="flex min-w-0 items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={(colFilters[col.key] ?? []).includes(item.value)}
+                            onchange={() => toggleColFilterValue(col.key, item.value)}
+                            class="h-3.5 w-3.5 shrink-0"
+                          />
+                          <span class="truncate">{item.value}</span>
+                        </span>
+                        <span class="shrink-0 font-mono text-[10px] text-slate-500">{item.count}</span>
+                      </label>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
             </th>
           {/each}
         </tr>
@@ -144,7 +517,7 @@
       <tbody class="divide-y divide-slate-800/70">
         {#if filtered.length === 0}
           <tr>
-            <td colspan={columns.length} class="px-4 py-8 text-center text-slate-500">
+            <td colspan={visibleColumns.length} class="px-4 py-8 text-center text-slate-500">
               {emptyText}
             </td>
           </tr>
@@ -156,7 +529,7 @@
                 selectedKey === rowKey(row) ? 'bg-sky-500/15 text-white' : 'hover:bg-slate-800/60'
               }`}
             >
-              {#each columns as col (col.key)}
+              {#each visibleColumns as col (col.key)}
                 <td
                   class={`px-3 py-2 whitespace-nowrap ${col.mono ? 'font-mono tabular-nums' : ''} ${
                     col.align === 'right' ? 'text-right' : 'text-left'
@@ -178,6 +551,8 @@
                     >
                       {col.link(row)!.label}
                     </button>
+                  {:else if isZeroCountHTML(col, col.value(row))}
+                    <span class="text-slate-500">-</span>
                   {:else}
                     {col.value(row) ?? '-'}
                   {/if}

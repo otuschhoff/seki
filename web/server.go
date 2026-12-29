@@ -268,6 +268,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/audit/terminal-entries", viewer(s.handleAuditTerminalEntries))
 	s.registerConfigCRUDRoutes(mux)
 	s.registerBundleRoute(mux)
+	s.registerExportRoute(mux)
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {

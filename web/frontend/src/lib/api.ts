@@ -19,6 +19,7 @@ import type {
   RecorderFileInfo,
   RecorderStatus,
   ReloadResponse,
+  TableExportFormat,
   TerminalConfigInput,
   TerminalInfo,
   TerminalProbeResult,
@@ -185,6 +186,41 @@ export const api = {
     const cd = res.headers.get('Content-Disposition') ?? '';
     const match = /filename="([^"]+)"/.exec(cd);
     const filename = match?.[1] ?? 'seki-bundle.tar.gz';
+    return { filename, blob: await res.blob() };
+  },
+  exportTable: async (req: {
+    format: TableExportFormat;
+    filename: string;
+    title: string;
+    headers: string[];
+    rows: unknown[][];
+  }): Promise<{ filename: string; blob: Blob }> => {
+    const res = await fetch('/api/v1/export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Seki-CSRF': '1'
+      },
+      body: JSON.stringify(req),
+      credentials: 'same-origin'
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: string };
+          if (parsed.error) msg = parsed.error;
+        } catch {
+          msg = text.trim();
+        }
+      }
+      if (res.status === 401) unauthorizedListener?.();
+      throw new ApiError(res.status, msg);
+    }
+    const cd = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? `${req.filename}.${req.format}`;
     return { filename, blob: await res.blob() };
   }
 };

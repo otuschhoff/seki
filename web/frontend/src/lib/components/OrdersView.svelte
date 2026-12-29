@@ -30,7 +30,7 @@
         return { tone: 'warn', label: o.state };
       }
     },
-    { key: 'progress', label: 'Records', mono: true, align: 'right', value: (o) => `${o.records_sent}/${o.records_total}`, sortValue: (o) => o.records_sent },
+    { key: 'progress', label: 'Records', mono: true, align: 'right', count: true, value: (o) => `${o.records_sent}/${o.records_total}`, sortValue: (o) => o.records_sent },
     { key: 'created', label: 'Created', mono: true, value: (o) => formatTimestamp(o.created_at) },
     { key: 'finished', label: 'Finished', mono: true, value: (o) => formatTimestamp(o.finished_at) }
   ];
