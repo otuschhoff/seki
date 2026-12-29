@@ -27,7 +27,10 @@ export function createGroupResolver(groups: AccessGroupInfo[]): GroupResolver {
       const raw = badge.access_group?.trim();
       if (raw) {
         const parsed = Number(raw);
-        const match = byCode.get(raw) ?? (Number.isInteger(parsed) && parsed > 0 ? byId.get(parsed) : undefined);
+        // LoadBadgeDirectory populates access_group from dbo.PERSONAL.PEZUTRITT (ZGLNR = group.id);
+        // prefer exact group ID lookup before falling back to hardware profile code (ZGBEZGR).
+        const match =
+          (Number.isInteger(parsed) && parsed > 0 ? byId.get(parsed) : undefined) ?? byCode.get(raw);
         if (match) {
           return { id: match.id, name: match.name || badge.access_group_name || raw };
         }

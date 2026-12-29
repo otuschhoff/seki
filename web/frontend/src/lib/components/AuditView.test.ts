@@ -52,8 +52,8 @@ const doors: DoorInfo[] = [
 
 const groups: AccessGroupInfo[] = [
   {
-    id: 10,
-    code: '10',
+    id: 55,
+    code: '52',
     name: 'Employees',
     state: 'active',
     active: true,
@@ -73,6 +73,20 @@ const groups: AccessGroupInfo[] = [
         days: 'Mon-Sun'
       }
     ]
+  },
+  {
+    // Collision trap: another disabled group whose hardware code ('55') equals group 55's ZGLNR id.
+    id: 60,
+    code: '55',
+    name: 'Legacy Disabled Group',
+    state: 'deleted',
+    active: false,
+    deleted: true,
+    users_total: 0,
+    active_badges: 0,
+    door_count: 0,
+    rule_count: 0,
+    doors: []
   }
 ];
 
@@ -83,8 +97,8 @@ const badges: BadgeDirectoryEntry[] = [
     badge_id: '4',
     display_name: 'Smith',
     first_name: 'Alice',
-    access_group_id: 10,
-    access_group: '10',
+    access_group: '55',
+    access_group_name: 'Employees',
     active: true
   }
 ];
