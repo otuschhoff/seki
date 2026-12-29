@@ -150,7 +150,7 @@ terminal during off-hours) onto `sekid.exe` first:
 3. **Run the 8-Point Hardware Verification Checklist:**
    - [ ] **Cold power-cycle / reconnect:** Controller sends `ConfigRequest` (`0x0001`), receives `ConfigData` (`0x0002`, matching `BPS`, `Mode = 0x7B`, `InterfaceType`, `Flags`, `PollTimeout`), and resumes with `Seq = 1` `Status` → `LivePulse` (`0x0000`). Confirm `ConfigRequests = 1` and `Configured = true` in `sekictl.exe terminal show <id>`.
    - [ ] **Non-destructive probe:** `sekictl.exe check terminal <id>` returns `0x0003` (`AckStatusOK`) and reports `ProgramNumber`.
-   - [ ] **Live badge swipe:** Swipe a test badge; confirm `DataEightAck` (`0x0009`) in `sekictl.exe debug record show` and verify the resulting row in `TimeAccess` (`dbo.ZUTRITTSDATEN` or `dbo.BUCHUNGSDATEI`) has the exact expected `PENR` and `ZDB` (`1` granted / `0` denied).
+   - [ ] **Live badge swipe:** Swipe a test badge; confirm `DataEightAck` (`0x0009`) in `sekictl.exe debug record show` and verify the resulting row in `TimeAccess` (`dbo.ZUTRITTSDATEN` or `dbo.BUCHUNGSDATEI`) has the exact expected `PENR` and `ZDB` (`-1` granted / `0` denied).
    - [ ] **Live badge grant & revoke:** Queue a test badge update in `TimeAccess`, trigger sync (`sekictl.exe db sync`), and verify the physical reader unlocks after `Y0` + `Y9` and denies after `Y1` + `Y9`.
    - [ ] **Clock sync (`U1`):** Verify controller display clock updates cleanly on sync.
    - [ ] **DST sync (`>3E01`):** Verify `sekictl.exe audit changes` logs `T8 → [>8E01] → >3E01... → >9` with `0x0003` ACKs.

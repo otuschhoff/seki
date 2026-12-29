@@ -447,26 +447,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	}
 
 	if b.Kind == BookingKindAccess {
-		started := time.Now()
-		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
-			VALUES (@finr, @penr, @zeit, @ti, @zdb, 0)`
-		// ZDB=1 indicates access granted; lowercase "a0" or non-'0' ErrorByte (e.g. '9' denied) sets ZDB=0.
-		zdb := 1
-		if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
-			zdb = 0
-		}
-		_, err = s.db.ExecContext(qCtx, q,
-			sql.Named("finr", finr),
-			sql.Named("penr", penr),
-			sql.Named("zeit", b.Timestamp),
-			sql.Named("ti", b.TerminalIdx),
-			sql.Named("zdb", zdb),
-		)
-		s.traceSQL("InsertBooking.Access", q, started, 1, err)
-		if err != nil {
-			return fmt.Errorf("insert ZUTRITTSDATEN: %w", err)
-		}
-		return nil
+		return s.insertAccessBooking(qCtx, finr, penr, b)
 	}
 
 	// Parse badge ID as an exact non-negative base-10 int64 rather than float64
@@ -493,6 +474,61 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		return fmt.Errorf("insert BUCHUNGSDATEI: %w", err)
 	}
 	return nil
+}
+
+const (
+	// maxZDLNRRetries bounds per-(ZDFINR, ZDPENR, ZDZEIT) sequence probing on
+	// dbo.ZUTRITTSDATEN primary-key collisions (same employee swiping multiple
+	// times within the same minute) without requiring SELECT permission.
+	maxZDLNRRetries      = 64
+	mssqlErrPKViolation  = 2627
+	mssqlErrDupKeyIndex  = 2601
+	accessGrantedSQLFlag = -1
+)
+
+func isSQLDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqlNumErr interface{ SQLErrorNumber() int32 }
+	if errors.As(err, &sqlNumErr) {
+		n := sqlNumErr.SQLErrorNumber()
+		return n == mssqlErrPKViolation || n == mssqlErrDupKeyIndex
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "PRIMARY KEY") || strings.Contains(msg, "duplicate key")
+}
+
+func (s *MSSQLStore) insertAccessBooking(ctx context.Context, finr, penr int, b ParsedBooking) error {
+	const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDLNR, ZDTI, ZDB, ZDSUB)
+			VALUES (@finr, @penr, @zeit, @lnr, @ti, @zdb, NULL)`
+	// TimeAccess stores VB6/Access booleans in ZDB: -1 indicates access granted,
+	// while lowercase "a0" or non-'0' ErrorByte (e.g. '9' denied) sets ZDB=0.
+	zdb := accessGrantedSQLFlag
+	if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
+		zdb = 0
+	}
+	var lastErr error
+	for lnr := 1; lnr <= maxZDLNRRetries; lnr++ {
+		started := time.Now()
+		_, err := s.db.ExecContext(ctx, q,
+			sql.Named("finr", finr),
+			sql.Named("penr", penr),
+			sql.Named("zeit", b.Timestamp),
+			sql.Named("lnr", lnr),
+			sql.Named("ti", b.TerminalIdx),
+			sql.Named("zdb", zdb),
+		)
+		s.traceSQL("InsertBooking.Access", q, started, 1, err)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isSQLDuplicateKeyError(err) {
+			return fmt.Errorf("insert ZUTRITTSDATEN: %w", err)
+		}
+	}
+	return fmt.Errorf("insert ZUTRITTSDATEN after %d ZDLNR attempts: %w", maxZDLNRRetries, lastErr)
 }
 
 func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badgeID string) (int, int, error) {

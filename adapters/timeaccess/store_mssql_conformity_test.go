@@ -167,7 +167,7 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	store := newMockMSSQLStore(t, h)
 	ts := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
 
-	// 1. Access granted booking -> ZDB=1 and populates badge cache.
+	// 1. Access granted booking -> ZDB=-1, ZDLNR=1 and populates badge cache.
 	if err := store.InsertBooking(t.Context(), ParsedBooking{
 		Kind: BookingKindAccess, Code: "A0", ErrorByte: "0",
 		CompanyID: "1", BadgeID: "00113", TerminalIdx: 257, Timestamp: ts,
@@ -184,12 +184,34 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	if lookupCalls != 1 {
 		t.Fatalf("expected 1 SQL badge lookup (2nd served from cache), got %d", lookupCalls)
 	}
-	if h.execs[0].args["zdb"] != int64(1) || h.execs[0].args["penr"] != int64(1042) {
+	if h.execs[0].args["zdb"] != int64(-1) || h.execs[0].args["lnr"] != int64(1) || h.execs[0].args["penr"] != int64(1042) {
 		t.Fatalf("unexpected granted ZUTRITTSDATEN args: %+v", h.execs[0].args)
 	}
 	if h.execs[1].args["zdb"] != int64(0) {
 		t.Fatalf("expected ZDB=0 for ErrorByte='9', got %+v", h.execs[1].args)
 	}
+
+	// 2b. Primary-key collision on ZDLNR=1 automatically retries with ZDLNR=2 (no SELECT required).
+	h.onExec = func(query string, args []driver.NamedValue) (driver.Result, error) {
+		if strings.Contains(query, "INTO dbo.ZUTRITTSDATEN") {
+			for _, a := range args {
+				if a.Name == "lnr" && a.Value == int64(1) {
+					return nil, errors.New("mssql: Violation of PRIMARY KEY constraint 'aaaaaZUTRITTSDATEN_PK'. Cannot insert duplicate key")
+				}
+			}
+		}
+		return driver.RowsAffected(1), nil
+	}
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindAccess, Code: "A0", ErrorByte: "0",
+		CompanyID: "1", BadgeID: "00113", TerminalIdx: 257, Timestamp: ts,
+	}); err != nil {
+		t.Fatalf("InsertBooking ZDLNR collision retry: %v", err)
+	}
+	if got := h.execs[len(h.execs)-1].args["lnr"]; got != int64(2) {
+		t.Fatalf("expected retried ZDLNR=2, got %v", got)
+	}
+	h.onExec = nil
 
 	// 3. Transient SQL lookup error for uncached badge MUST propagate (never silently fall back to PENR=0).
 	lookupErr = errors.New("connection reset by peer")
