@@ -5,18 +5,22 @@
     AccessGroupDoorRule,
     AccessGroupInfo,
     AccessRuleConfigInput,
+    DoorInfo,
     TableColumn
   } from '../../types';
   import { api } from '../api';
+  import { doorsForGroup, formatBadgeHolderLabel, formatDoorLabel, formatRuleLabel } from '../topology';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
+  import MultiFilterPicker from './MultiFilterPicker.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import GroupModal from './modals/GroupModal.svelte';
   import RuleModal from './modals/RuleModal.svelte';
 
   interface Props {
     groups: AccessGroupInfo[];
+    doors?: DoorInfo[];
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
@@ -30,6 +34,7 @@
 
   let {
     groups,
+    doors = [],
     selectedId,
     isAdmin,
     onSelect,
@@ -50,6 +55,23 @@
   let deletingRule = $state<AccessGroupDoorRule | null>(null);
 
   let busy = $state(false);
+  let colFilters = $state<Record<string, string[]>>({});
+
+  const doorOptions = $derived(
+    [...doors]
+      .sort((a, b) => (a.name || a.door_id).localeCompare(b.name || b.door_id))
+      .map((d) => ({ value: formatDoorLabel(d), label: d.name || d.address, meta: d.door_id }))
+  );
+
+  function setDoorFilter(next: string[]) {
+    if (next.length === 0) {
+      const copy = { ...colFilters };
+      delete copy.doors;
+      colFilters = copy;
+    } else {
+      colFilters = { ...colFilters, doors: next };
+    }
+  }
 
   const selected = $derived(groups.find((g) => String(g.id) === selectedId) ?? groups[0] ?? null);
 
@@ -152,8 +174,26 @@
             ? { tone: 'ok', label: g.state || 'Active' }
             : { tone: 'muted', label: g.state || 'Inactive' }
     },
-    { key: 'active_badges', label: 'Active Badges', mono: true, align: 'right', count: true, value: (g) => g.active_badges, sortValue: (g) => g.active_badges },
-    { key: 'users_total', label: 'Total Users', mono: true, align: 'right', count: true, value: (g) => g.users_total, sortValue: (g) => g.users_total },
+    {
+      key: 'active_badges',
+      label: 'Active Badges',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (g) => g.active_badges,
+      filterValues: (g) => (g.members ?? []).filter((m) => m.active).map(formatBadgeHolderLabel),
+      sortValue: (g) => g.active_badges
+    },
+    {
+      key: 'users_total',
+      label: 'Total Users',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (g) => g.users_total,
+      filterValues: (g) => (g.members ?? []).map(formatBadgeHolderLabel),
+      sortValue: (g) => g.users_total
+    },
     {
       key: 'doors',
       label: 'Doors',
@@ -161,6 +201,10 @@
       align: 'right',
       count: true,
       value: (g) => (g.all_doors ? 'All (*)' : g.door_count),
+      filterValues: (g) =>
+        doors.length > 0
+          ? doorsForGroup(g, doors).map(formatDoorLabel)
+          : (g.doors ?? []).map((r) => (r.wildcard ? '* All Doors' : r.door_name || r.door_id || r.address || '-')),
       sortValue: (g) => g.door_count,
       link: (g) => {
         if ((!g.all_doors && g.door_count === 0) || !onOpenDoorsForGroup) return null;
@@ -171,7 +215,16 @@
         };
       }
     },
-    { key: 'rules', label: 'Rules', mono: true, align: 'right', count: true, value: (g) => g.rule_count, sortValue: (g) => g.rule_count },
+    {
+      key: 'rules',
+      label: 'Rules',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (g) => g.rule_count,
+      filterValues: (g) => (g.doors ?? []).map(formatRuleLabel),
+      sortValue: (g) => g.rule_count
+    },
     { key: 'id', label: 'ID', mono: true, align: 'right', value: (g) => g.id, sortValue: (g) => g.id },
     { key: 'code', label: 'Code', mono: true, value: (g) => g.code || '-' }
   ];
@@ -183,7 +236,17 @@
       <h1 class="text-base font-semibold text-slate-100">Access Groups</h1>
       <p class="text-xs text-slate-400">Door access profiles, day/time schedules, and badge memberships</p>
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      {#if doorOptions.length > 0}
+        <MultiFilterPicker
+          label="Doors"
+          placeholder="Filter groups by accessible door..."
+          options={doorOptions}
+          selected={colFilters.doors ?? []}
+          onChange={setDoorFilter}
+          testId="groups-door-filter-btn"
+        />
+      {/if}
       {#if isAdmin}
         <button
           type="button"
@@ -214,7 +277,8 @@
       rowKey={(g) => String(g.id)}
       selectedKey={selected ? String(selected.id) : null}
       onSelect={(g) => onSelect(String(g.id))}
-      searchPlaceholder="Filter groups by ID, code, name..."
+      bind:colFilters
+      searchPlaceholder="Filter groups by ID, code, name, member, door, rule..."
       exportName="seki-groups"
       emptyText="No access groups available."
     />

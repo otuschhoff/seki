@@ -1,12 +1,15 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
-  import type { AccessGroupInfo, BadgeDirectoryEntry, TableColumn } from '../../types';
+  import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TableColumn } from '../../types';
   import { resolveBadgeGroup } from '../companies';
+  import { doorsForBadge, formatDoorLabel } from '../topology';
   import DataTable from './DataTable.svelte';
+  import MultiFilterPicker from './MultiFilterPicker.svelte';
 
   interface Props {
     badges: BadgeDirectoryEntry[];
     groups?: AccessGroupInfo[];
+    doors?: DoorInfo[];
     selectedId: string | null;
     onSelect: (id: string) => void;
     onOpenCompany?: (companyId: string) => void;
@@ -14,9 +17,28 @@
     onRefresh: () => void;
   }
 
-  let { badges, groups = [], selectedId, onSelect, onOpenCompany, onOpenGroup, onRefresh }: Props = $props();
+  let { badges, groups = [], doors = [], selectedId, onSelect, onOpenCompany, onOpenGroup, onRefresh }: Props = $props();
 
   let filterMode = $state<'all' | 'active' | 'missing_ad'>('all');
+  let colFilters = $state<Record<string, string[]>>({});
+
+  const doorOptions = $derived(
+    [...doors]
+      .sort((a, b) => (a.name || a.door_id).localeCompare(b.name || b.door_id))
+      .map((d) => ({ value: formatDoorLabel(d), label: d.name || d.address, meta: d.door_id }))
+  );
+
+  const selectedDoorFilters = $derived(colFilters.doors ?? []);
+
+  function setDoorFilter(next: string[]) {
+    if (next.length === 0) {
+      const copy = { ...colFilters };
+      delete copy.doors;
+      colFilters = copy;
+    } else {
+      colFilters = { ...colFilters, doors: next };
+    }
+  }
 
   const filtered = $derived.by(() => {
     if (filterMode === 'active') return badges.filter((b) => b.active);
@@ -63,6 +85,16 @@
       }
     },
     {
+      key: 'doors',
+      label: 'Doors',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (b) => doorsForBadge(b, groups, doors).length,
+      filterValues: (b) => doorsForBadge(b, groups, doors).map(formatDoorLabel),
+      sortValue: (b) => doorsForBadge(b, groups, doors).length
+    },
+    {
       key: 'active',
       label: 'Status',
       value: (b) => (b.active ? 'active' : 'inactive'),
@@ -77,7 +109,17 @@
       <h1 class="text-base font-semibold text-slate-100">Badge Directory</h1>
       <p class="text-xs text-slate-400">Read-only badge-to-person directory synchronized from the database</p>
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      {#if doorOptions.length > 0}
+        <MultiFilterPicker
+          label="Doors"
+          placeholder="Filter doors by name or ID..."
+          options={doorOptions}
+          selected={selectedDoorFilters}
+          onChange={setDoorFilter}
+          testId="badges-door-filter-btn"
+        />
+      {/if}
       <div class="inline-flex rounded-md border border-slate-700 bg-slate-900 p-0.5 text-xs">
         <button
           type="button"
@@ -118,8 +160,9 @@
     rowKey={(b) => `${b.company_id}-${b.employee_no}-${b.badge_id}`}
     selectedKey={selectedBadgeRowKey}
     onSelect={(b) => onSelect(b.badge_id)}
+    bind:colFilters
     rowMuted={(b) => !b.active}
-    searchPlaceholder="Search badge ID, person name, AD username, email, group..."
+    searchPlaceholder="Search badge ID, person name, AD username, email, group, door..."
     exportName="seki-badges"
     emptyText="No badges match the current filter."
   />

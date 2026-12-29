@@ -68,4 +68,53 @@ describe('BadgesView', () => {
 
     unmount(comp);
   });
+
+  it('filters badges by allowed Door via multi-select Doors picker', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const comp = mount(BadgesView, {
+      target,
+      props: {
+        badges: [
+          ...sampleBadges,
+          {
+            company_id: 2,
+            company_name: 'Visitor Co',
+            employee_no: 99,
+            badge_id: '00555',
+            display_name: 'No Access Carl',
+            active: true
+          }
+        ],
+        groups: [
+          {
+            ...sampleGroups[0],
+            doors: [{ door_id: '0102', terminal_idx: 1, from_hhmm: '00:00', to_hhmm: '23:59', day_mask: '1111111', days: 'Mon-Sun' }]
+          }
+        ],
+        doors: [
+          { index: 1, door_id: '0102', address: 'AB', gid: 1, did: 2, name: 'Server Room', active: true, access_enabled: true, controller_id: '0100', source: 'sql' }
+        ],
+        selectedId: null,
+        onSelect: vi.fn(),
+        onRefresh: vi.fn()
+      }
+    });
+    flushSync();
+
+    expect(target.querySelectorAll('tbody tr')).toHaveLength(3);
+    (target.querySelector('[data-testid="badges-door-filter-btn"]') as HTMLButtonElement).click();
+    flushSync();
+    const doorLbl = Array.from(target.querySelectorAll('label')).find((l) => l.textContent?.includes('Server Room'))!;
+    const cb = doorLbl.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(target.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(target.textContent).not.toContain('No Access Carl');
+
+    unmount(comp);
+  });
 });

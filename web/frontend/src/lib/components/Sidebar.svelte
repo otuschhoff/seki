@@ -10,6 +10,7 @@
     Layers,
     ListChecks,
     Radio,
+    Route,
     Search,
     Shield,
     Users
@@ -79,7 +80,10 @@
   }> = [
     {
       group: 'Overview',
-      items: [{ id: 'dashboard', label: 'Dashboard', icon: Activity }]
+      items: [
+        { id: 'dashboard', label: 'Dashboard', icon: Activity },
+        { id: 'user-trace', label: 'User Trace', icon: Route }
+      ]
     },
     {
       group: 'Objects',

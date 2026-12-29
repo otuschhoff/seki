@@ -20,6 +20,7 @@
   import Sidebar from './lib/components/Sidebar.svelte';
   import StatusBadge from './lib/components/StatusBadge.svelte';
   import TerminalsView from './lib/components/TerminalsView.svelte';
+  import UserTraceView from './lib/components/UserTraceView.svelte';
   import type {
     AccessGroupInfo,
     AuthProviders,
@@ -402,6 +403,18 @@
             onDownloadBundle={() => void handleDownloadBundle()}
             onRefresh={() => void refreshAll()}
           />
+        {:else if activeSection === 'user-trace'}
+          <UserTraceView
+            {badges}
+            {groups}
+            {doors}
+            {terminals}
+            onOpenCompany={(companyId) => navigate('companies', companyId)}
+            onOpenBadge={(badgeId) => navigate('badges', badgeId)}
+            onOpenGroup={(groupId) => navigate('groups', groupId)}
+            onOpenDoor={(doorId) => navigate('doors', doorId)}
+            onOpenTerminal={(termId) => navigate('terminals', termId)}
+          />
         {:else if activeSection === 'terminals'}
           <TerminalsView
             {terminals}
@@ -434,6 +447,7 @@
         {:else if activeSection === 'groups'}
           <GroupsView
             {groups}
+            {doors}
             {selectedId}
             {isAdmin}
             onSelect={updateSelectedId}
@@ -447,6 +461,8 @@
         {:else if activeSection === 'companies'}
           <CompaniesView
             {companies}
+            {groups}
+            {doors}
             {selectedId}
             onSelect={updateSelectedId}
             onOpenGroup={(groupId) => navigate('groups', groupId)}
@@ -457,6 +473,7 @@
           <BadgesView
             {badges}
             {groups}
+            {doors}
             {selectedId}
             onSelect={updateSelectedId}
             onOpenCompany={(companyId) => navigate('companies', companyId)}

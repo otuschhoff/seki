@@ -3,9 +3,11 @@
   import type { DoorInfo, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { formatDoorLabel } from '../topology';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
+  import MultiFilterPicker from './MultiFilterPicker.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import TerminalModal from './modals/TerminalModal.svelte';
 
@@ -45,27 +47,50 @@
   let modalOpen = $state(false);
   let editingTerminal = $state<TerminalInfo | null>(null);
   let lastProbes = $state<Record<string, TerminalProbeResult>>({});
+  let colFilters = $state<Record<string, string[]>>({});
 
   const selected = $derived(terminals.find((t) => t.terminal_id === selectedId) ?? terminals[0] ?? null);
   const selectedProbe = $derived(selected ? lastProbes[selected.terminal_id] : undefined);
 
-  const doorCountsByTerminal = $derived.by(() => {
-    const counts = new Map<string, { active: number; total: number }>();
+  const doorsByTerminal = $derived.by(() => {
+    const map = new Map<string, DoorInfo[]>();
     for (const d of doors) {
       const key = d.controller_id || '';
       if (!key) continue;
-      const cur = counts.get(key) ?? { active: 0, total: 0 };
-      cur.total += 1;
-      if (d.active) cur.active += 1;
-      counts.set(key, cur);
+      const list = map.get(key) ?? [];
+      list.push(d);
+      map.set(key, list);
     }
-    return counts;
+    return map;
   });
 
-  const selectedDoors = $derived(selected ? doors.filter((d) => d.controller_id === selected.terminal_id) : []);
+  const doorOptions = $derived(
+    [...doors]
+      .sort((a, b) => (a.name || a.door_id).localeCompare(b.name || b.door_id))
+      .map((d) => ({ value: formatDoorLabel(d), label: d.name || d.address, meta: d.door_id }))
+  );
+
+  const selectedDoorFilters = $derived(colFilters.total_doors ?? []);
+
+  function setDoorFilter(next: string[]) {
+    if (next.length === 0) {
+      const copy = { ...colFilters };
+      delete copy.total_doors;
+      colFilters = copy;
+    } else {
+      colFilters = { ...colFilters, total_doors: next };
+    }
+  }
+
+  const selectedDoors = $derived(selected ? (doorsByTerminal.get(selected.terminal_id) ?? []) : []);
 
   function doorCountsFor(t: TerminalInfo): { active: number; total: number } {
-    return doorCountsByTerminal.get(t.terminal_id) ?? { active: 0, total: 0 };
+    const list = doorsByTerminal.get(t.terminal_id) ?? [];
+    let active = 0;
+    for (const d of list) {
+      if (d.active) active += 1;
+    }
+    return { active, total: list.length };
   }
 
   const columns: TableColumn<TerminalInfo>[] = [
@@ -79,6 +104,7 @@
       align: 'right',
       count: true,
       value: (t) => doorCountsFor(t).active,
+      filterValues: (t) => (doorsByTerminal.get(t.terminal_id) ?? []).filter((d) => d.active).map(formatDoorLabel),
       sortValue: (t) => doorCountsFor(t).active,
       link: (t) => {
         const c = doorCountsFor(t);
@@ -98,6 +124,7 @@
       align: 'right',
       count: true,
       value: (t) => doorCountsFor(t).total,
+      filterValues: (t) => (doorsByTerminal.get(t.terminal_id) ?? []).map(formatDoorLabel),
       sortValue: (t) => doorCountsFor(t).total,
       link: (t) => {
         const c = doorCountsFor(t);
@@ -193,7 +220,17 @@
       <h1 class="text-base font-semibold text-slate-100">Terminals</h1>
       <p class="text-xs text-slate-400">Controller hardware fleet, wire parameters, sequence counters, and live reachability</p>
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      {#if doorOptions.length > 0}
+        <MultiFilterPicker
+          label="Doors"
+          placeholder="Filter terminals by controlled door..."
+          options={doorOptions}
+          selected={selectedDoorFilters}
+          onChange={setDoorFilter}
+          testId="terminals-door-filter-btn"
+        />
+      {/if}
       {#if isAdmin}
         <button
           type="button"
@@ -234,7 +271,8 @@
       rowKey={(t) => t.terminal_id}
       selectedKey={selected?.terminal_id ?? null}
       onSelect={(t) => onSelect(t.terminal_id)}
-      searchPlaceholder="Filter by ID, address, name, IP, model..."
+      bind:colFilters
+      searchPlaceholder="Filter by ID, address, name, IP, model, door..."
       exportName="seki-terminals"
       emptyText="No terminals configured."
     />

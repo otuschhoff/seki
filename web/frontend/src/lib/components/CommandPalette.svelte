@@ -65,6 +65,7 @@
       { id: 'act-probe', category: 'Action', title: 'Probe all terminals', subtitle: 'Send live wire probe to all configured terminals', searchText: 'action probe all terminals wire reachability', run: onProbeAll },
       { id: 'act-drawer', category: 'Action', title: 'Toggle Live Event Monitor', subtitle: 'Show or hide bottom SSE log stream', searchText: 'action toggle live event monitor sse logs drawer', run: onToggleDrawer },
       { id: 'nav-dash', category: 'View', title: 'Dashboard', subtitle: 'Daemon status and KPI overview', searchText: 'view dashboard status kpi overview', run: () => onNavigate('dashboard') },
+      { id: 'nav-trace', category: 'View', title: 'User Trace', subtitle: 'Visual trace of user badges, access groups, doors, and terminals', searchText: 'view user trace diagram path badges doors terminals', run: () => onNavigate('user-trace') },
       { id: 'nav-comp', category: 'View', title: 'Companies', subtitle: 'Organizations and linked access groups', searchText: 'view companies organizations', run: () => onNavigate('companies') },
       { id: 'nav-db', category: 'View', title: 'SQL & Sync', subtitle: 'Database health, catch-up buffer, and sync', searchText: 'view sql database health sync spool', run: () => onNavigate('database') },
       { id: 'nav-audit', category: 'View', title: 'Audit Trail', subtitle: 'Config and terminal event audit streams', searchText: 'view audit trail config terminal events', run: () => onNavigate('audit') },

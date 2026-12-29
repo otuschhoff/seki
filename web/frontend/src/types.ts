@@ -1,5 +1,6 @@
 export type NavSection =
   | 'dashboard'
+  | 'user-trace'
   | 'terminals'
   | 'doors'
   | 'groups'
