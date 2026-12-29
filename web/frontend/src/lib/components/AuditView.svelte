@@ -161,7 +161,14 @@
   }
 
   const configCols: TableColumn<AuditConfigEntry>[] = [
-    { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
+    {
+      key: 'ts',
+      label: 'Timestamp',
+      mono: true,
+      value: (e) => formatTimestamp(e.ts_utc),
+      timestampValue: (e) => e.ts_utc,
+      sortValue: (e) => e.ts_utc
+    },
     {
       key: 'term',
       label: 'Terminal',
@@ -191,7 +198,14 @@
   ];
 
   const termCols: TableColumn<AuditTerminalEntry>[] = [
-    { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
+    {
+      key: 'ts',
+      label: 'Timestamp',
+      mono: true,
+      value: (e) => formatTimestamp(e.ts_utc),
+      timestampValue: (e) => e.ts_utc,
+      sortValue: (e) => e.ts_utc
+    },
     {
       key: 'door',
       label: 'Door',
@@ -239,7 +253,14 @@
   ];
 
   const sqlCols: TableColumn<AuditSQLEntry>[] = [
-    { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
+    {
+      key: 'ts',
+      label: 'Timestamp',
+      mono: true,
+      value: (e) => formatTimestamp(e.ts_utc),
+      timestampValue: (e) => e.ts_utc,
+      sortValue: (e) => e.ts_utc
+    },
     { key: 'op', label: 'Operation', mono: true, value: (e) => e.op },
     {
       key: 'dur',

@@ -52,6 +52,7 @@
 
   let columnOrder = $state<string[]>([]);
   let hiddenCols = $state<Record<string, boolean>>({});
+  let dateRangeFilters = $state<Record<string, { fromDate: string; fromTime: string; tillDate: string; tillTime: string }>>({});
   let activeFilterKey = $state<string | null>(null);
   let filterSearch = $state('');
   let columnsOpen = $state(false);
@@ -143,8 +144,68 @@
 
   const visibleColumns = $derived(orderedColumns.filter((c) => !hiddenCols[c.key]));
 
+  interface DateRangeFilter {
+    fromDate: string;
+    fromTime: string;
+    tillDate: string;
+    tillTime: string;
+  }
+
+  function emptyDateRange(): DateRangeFilter {
+    return { fromDate: '', fromTime: '', tillDate: '', tillTime: '' };
+  }
+
+  function isDateRangeActive(r?: DateRangeFilter): boolean {
+    return Boolean(r && (r.fromDate || r.fromTime || r.tillDate || r.tillTime));
+  }
+
+  function pad2(n: number): string {
+    return String(n).padStart(2, '0');
+  }
+
+  function toLocalDateStr(d: Date): string {
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function toLocalTimeStr(d: Date): string {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function normalizeTimeStr(t: string, fallback: string): string {
+    if (!t) return fallback;
+    return t.length === 5 ? `${t}:00` : t;
+  }
+
+  function matchesDateRange(iso: string | undefined | null, range: DateRangeFilter): boolean {
+    if (!iso) return false;
+    const d = new Date(iso);
+    const ms = d.getTime();
+    if (!Number.isFinite(ms)) return false;
+
+    const rowTime = toLocalTimeStr(d);
+    if (range.fromDate) {
+      const fromMs = new Date(`${range.fromDate}T${normalizeTimeStr(range.fromTime, '00:00:00')}`).getTime();
+      if (Number.isFinite(fromMs) && ms < fromMs) return false;
+    } else if (range.fromTime) {
+      if (rowTime < normalizeTimeStr(range.fromTime, '00:00:00')) return false;
+    }
+
+    if (range.tillDate) {
+      const tillMs = new Date(`${range.tillDate}T${normalizeTimeStr(range.tillTime, '23:59:59')}`).getTime() + 999;
+      if (Number.isFinite(tillMs) && ms > tillMs) return false;
+    } else if (range.tillTime) {
+      if (rowTime > normalizeTimeStr(range.tillTime, '23:59:59')) return false;
+    }
+    return true;
+  }
+
+  function isColumnFilterActive(key: string): boolean {
+    return (colFilters[key]?.length ?? 0) > 0 || isDateRangeActive(dateRangeFilters[key]);
+  }
+
   const activeFilterCount = $derived(
-    Object.values(colFilters).reduce((acc, vals) => acc + (vals.length > 0 ? 1 : 0), 0)
+    Object.values(colFilters).reduce((acc, vals) => acc + (vals.length > 0 ? 1 : 0), 0) +
+      Object.values(dateRangeFilters).reduce((acc, r) => acc + (isDateRangeActive(r) ? 1 : 0), 0)
   );
 
   function cellFilterValues(col: TableColumn<T>, row: T): string[] {
@@ -192,6 +253,7 @@
   const filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
     const activeEntries = Object.entries(colFilters).filter(([, vals]) => vals.length > 0);
+    const activeDateEntries = Object.entries(dateRangeFilters).filter(([, r]) => isDateRangeActive(r));
     const byKey = new Map(columns.map((c) => [c.key, c]));
 
     let list = rows;
@@ -202,6 +264,15 @@
           if (!col) return true;
           const rowVals = cellFilterValues(col, row);
           return rowVals.some((v) => selectedVals.includes(v));
+        })
+      );
+    }
+    if (activeDateEntries.length > 0) {
+      list = list.filter((row) =>
+        activeDateEntries.every(([k, range]) => {
+          const col = byKey.get(k);
+          if (!col?.timestampValue) return true;
+          return matchesDateRange(col.timestampValue(row), range);
         })
       );
     }
@@ -282,14 +353,46 @@
     colFilters = { ...colFilters, [key]: next };
   }
 
+  function updateDateRange(key: string, patch: Partial<DateRangeFilter>) {
+    const cur = dateRangeFilters[key] ?? emptyDateRange();
+    dateRangeFilters = { ...dateRangeFilters, [key]: { ...cur, ...patch } };
+  }
+
+  function applyDatePreset(key: string, preset: '15m' | '1h' | '24h' | 'today') {
+    const now = new Date();
+    if (preset === 'today') {
+      const today = toLocalDateStr(now);
+      dateRangeFilters = {
+        ...dateRangeFilters,
+        [key]: { fromDate: today, fromTime: '00:00:00', tillDate: today, tillTime: '23:59:59' }
+      };
+      return;
+    }
+    const mins = preset === '15m' ? 15 : preset === '1h' ? 60 : 24 * 60;
+    const start = new Date(now.getTime() - mins * 60 * 1000);
+    dateRangeFilters = {
+      ...dateRangeFilters,
+      [key]: {
+        fromDate: toLocalDateStr(start),
+        fromTime: toLocalTimeStr(start),
+        tillDate: toLocalDateStr(now),
+        tillTime: toLocalTimeStr(now)
+      }
+    };
+  }
+
   function clearColFilter(key: string) {
     const next = { ...colFilters };
     delete next[key];
     colFilters = next;
+    const nextDates = { ...dateRangeFilters };
+    delete nextDates[key];
+    dateRangeFilters = nextDates;
   }
 
   function clearAllFilters() {
     colFilters = {};
+    dateRangeFilters = {};
     search = '';
     activeFilterKey = null;
   }
@@ -542,7 +645,7 @@
                   }}
                   aria-label={`Filter ${col.label}`}
                   class={`rounded p-0.5 transition-colors ${
-                    (colFilters[col.key]?.length ?? 0) > 0
+                    isColumnFilterActive(col.key)
                       ? 'text-sky-400 hover:bg-sky-500/20'
                       : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
                   }`}
@@ -552,41 +655,130 @@
               </div>
 
               {#if activeFilterKey === col.key}
-                <div class="absolute left-0 top-full z-30 mt-1 w-56 rounded-lg border border-slate-700 bg-slate-900 p-2 text-left font-normal normal-case tracking-normal text-slate-200 shadow-2xl">
-                  <div class="mb-1.5 flex items-center justify-between gap-1">
-                    <input
-                      type="text"
-                      bind:value={filterSearch}
-                      placeholder={`Filter ${col.label}...`}
-                      class="w-full px-2 py-1 text-[11px]"
-                    />
-                    {#if (colFilters[col.key]?.length ?? 0) > 0}
-                      <button
-                        type="button"
-                        onclick={() => clearColFilter(col.key)}
-                        class="shrink-0 rounded px-1.5 py-1 text-[10px] text-sky-400 hover:bg-slate-800"
-                      >
-                        Clear
-                      </button>
-                    {/if}
-                  </div>
-                  <div class="max-h-48 space-y-0.5 overflow-y-auto">
-                    {#each distinctValuesFor(col.key) as item (item.value)}
-                      <label class="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-slate-800/80">
-                        <span class="flex min-w-0 items-center gap-1.5">
+                {#if col.timestampValue}
+                  <div class="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-slate-700 bg-slate-900 p-3 text-left font-normal normal-case tracking-normal text-slate-200 shadow-2xl">
+                    <div class="mb-2 flex items-center justify-between gap-2">
+                      <span class="text-[11px] font-semibold text-slate-200">{col.label} range (local)</span>
+                      {#if isDateRangeActive(dateRangeFilters[col.key])}
+                        <button
+                          type="button"
+                          onclick={() => clearColFilter(col.key)}
+                          class="rounded px-1.5 py-0.5 text-[10px] text-sky-400 hover:bg-slate-800"
+                        >
+                          Clear
+                        </button>
+                      {/if}
+                    </div>
+                    <div class="space-y-2.5 text-[11px]">
+                      <div class="space-y-1">
+                        <div class="text-[10px] font-medium uppercase tracking-wider text-slate-400">From</div>
+                        <div class="grid grid-cols-2 gap-1.5">
                           <input
-                            type="checkbox"
-                            checked={(colFilters[col.key] ?? []).includes(item.value)}
-                            onchange={() => toggleColFilterValue(col.key, item.value)}
-                            class="h-3.5 w-3.5 shrink-0"
+                            type="date"
+                            aria-label="From date"
+                            value={dateRangeFilters[col.key]?.fromDate ?? ''}
+                            oninput={(e) => updateDateRange(col.key, { fromDate: (e.currentTarget as HTMLInputElement).value })}
+                            class="w-full px-1.5 py-1 font-mono text-[11px]"
                           />
-                          <span class="truncate">{item.value}</span>
-                        </span>
-                        <span class="shrink-0 font-mono text-[10px] text-slate-500">{item.count}</span>
-                      </label>
-                    {/each}
+                          <input
+                            type="time"
+                            step="1"
+                            aria-label="From time"
+                            value={dateRangeFilters[col.key]?.fromTime ?? ''}
+                            oninput={(e) => updateDateRange(col.key, { fromTime: (e.currentTarget as HTMLInputElement).value })}
+                            class="w-full px-1.5 py-1 font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+                      <div class="space-y-1">
+                        <div class="text-[10px] font-medium uppercase tracking-wider text-slate-400">Till</div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="date"
+                            aria-label="Till date"
+                            value={dateRangeFilters[col.key]?.tillDate ?? ''}
+                            oninput={(e) => updateDateRange(col.key, { tillDate: (e.currentTarget as HTMLInputElement).value })}
+                            class="w-full px-1.5 py-1 font-mono text-[11px]"
+                          />
+                          <input
+                            type="time"
+                            step="1"
+                            aria-label="Till time"
+                            value={dateRangeFilters[col.key]?.tillTime ?? ''}
+                            oninput={(e) => updateDateRange(col.key, { tillTime: (e.currentTarget as HTMLInputElement).value })}
+                            class="w-full px-1.5 py-1 font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1 border-t border-slate-800 pt-2">
+                        <button
+                          type="button"
+                          onclick={() => applyDatePreset(col.key, '15m')}
+                          class="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                        >
+                          Last 15m
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => applyDatePreset(col.key, '1h')}
+                          class="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                        >
+                          Last 1h
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => applyDatePreset(col.key, '24h')}
+                          class="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                        >
+                          Last 24h
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => applyDatePreset(col.key, 'today')}
+                          class="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                        >
+                          Today
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
+                {:else}
+                  <div class="absolute left-0 top-full z-30 mt-1 w-56 rounded-lg border border-slate-700 bg-slate-900 p-2 text-left font-normal normal-case tracking-normal text-slate-200 shadow-2xl">
+                    <div class="mb-1.5 flex items-center justify-between gap-1">
+                      <input
+                        type="text"
+                        bind:value={filterSearch}
+                        placeholder={`Filter ${col.label}...`}
+                        class="w-full px-2 py-1 text-[11px]"
+                      />
+                      {#if (colFilters[col.key]?.length ?? 0) > 0}
+                        <button
+                          type="button"
+                          onclick={() => clearColFilter(col.key)}
+                          class="shrink-0 rounded px-1.5 py-1 text-[10px] text-sky-400 hover:bg-slate-800"
+                        >
+                          Clear
+                        </button>
+                      {/if}
+                    </div>
+                    <div class="max-h-48 space-y-0.5 overflow-y-auto">
+                      {#each distinctValuesFor(col.key) as item (item.value)}
+                        <label class="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-slate-800/80">
+                          <span class="flex min-w-0 items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={(colFilters[col.key] ?? []).includes(item.value)}
+                              onchange={() => toggleColFilterValue(col.key, item.value)}
+                              class="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span class="truncate">{item.value}</span>
+                          </span>
+                          <span class="shrink-0 font-mono text-[10px] text-slate-500">{item.count}</span>
+                        </label>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
               {/if}
             </th>
           {/each}

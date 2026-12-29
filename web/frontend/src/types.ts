@@ -393,6 +393,7 @@ export interface TableColumn<Row> {
   hiddenByDefault?: boolean;
   value: (row: Row) => string | number | boolean | undefined | null;
   filterValues?: (row: Row) => string[];
+  timestampValue?: (row: Row) => string | undefined | null;
   sortValue?: (row: Row) => string | number;
   badge?: (row: Row) => { tone: 'ok' | 'warn' | 'error' | 'info' | 'muted'; label: string } | null;
   link?: (row: Row) => { label: string; title?: string; onClick: () => void } | null;

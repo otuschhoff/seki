@@ -168,6 +168,42 @@ describe('AuditView terminal stream enrichment', () => {
     expect(openedTerminals).toEqual(['0100']);
     expect(openedBadges).toEqual(['4']);
 
+    // Open Timestamp filter popover and verify From/Till date & time inputs filter rows.
+    const filterTsBtn = host.querySelector('button[aria-label="Filter Timestamp"]') as HTMLButtonElement | null;
+    expect(filterTsBtn).toBeTruthy();
+    filterTsBtn?.click();
+    await flushMicrotasks();
+
+    const fromDate = host.querySelector('input[aria-label="From date"]') as HTMLInputElement | null;
+    const fromTime = host.querySelector('input[aria-label="From time"]') as HTMLInputElement | null;
+    const tillDate = host.querySelector('input[aria-label="Till date"]') as HTMLInputElement | null;
+    const tillTime = host.querySelector('input[aria-label="Till time"]') as HTMLInputElement | null;
+    expect(fromDate?.type).toBe('date');
+    expect(fromTime?.type).toBe('time');
+    expect(tillDate?.type).toBe('date');
+    expect(tillTime?.type).toBe('time');
+
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const mid = new Date('2026-12-29T19:11:07Z');
+    const midDate = `${mid.getFullYear()}-${pad(mid.getMonth() + 1)}-${pad(mid.getDate())}`;
+    const midTime = `${pad(mid.getHours())}:${pad(mid.getMinutes())}:${pad(mid.getSeconds())}`;
+    for (const [el, val] of [
+      [fromDate, midDate],
+      [fromTime, midTime],
+      [tillDate, midDate],
+      [tillTime, midTime]
+    ] as const) {
+      if (el) {
+        el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+    await flushMicrotasks();
+
+    expect(host.textContent).toContain('1 / 3');
+    expect(host.textContent).toContain('b0 — Door opened / feedback');
+    expect(host.textContent).not.toContain('A0 — Access granted');
+
     await unmount(inst);
   });
 });
