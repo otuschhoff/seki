@@ -1,4 +1,4 @@
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommandPalette from './CommandPalette.svelte';
 
@@ -7,7 +7,7 @@ describe('CommandPalette', () => {
     document.body.innerHTML = '';
   });
 
-  it('filters terminals and badges and invokes navigation on selection', () => {
+  it('auto-focuses input, searches full object fields (e.g. terminal model), and closes on Escape or backdrop click', async () => {
     const onNavigate = vi.fn();
     const onClose = vi.fn();
     const target = document.createElement('div');
@@ -32,13 +32,14 @@ describe('CommandPalette', () => {
             did: 2,
             device_range_start: 0,
             device_range_end: 0,
-            model: 'B9500',
+            model: 'TimeTerm-9300',
+            program_number: '666-00-X-001',
             dst_extended: false,
             bps: 9600,
             mode: 0,
             type: 0,
             flags: 0,
-            encoding: 'ascii',
+            encoding: 'din66003',
             disabled: false,
             configured: true,
             online: true,
@@ -55,28 +56,52 @@ describe('CommandPalette', () => {
         badges: [
           {
             company_id: 1,
+            company_name: 'Acme GmbH',
             employee_no: 42,
             badge_id: '00113',
             display_name: 'Alice Example',
             ad_username: 'alice',
+            email: 'alice@corp.example.com',
             active: true
           }
         ]
       }
     });
+    flushSync();
+    await tick();
 
     const input = target.querySelector('input[type="text"]') as HTMLInputElement;
-    input.value = '00113';
+    expect(document.activeElement).toBe(input);
+
+    // Search by terminal model name.
+    input.value = 'TimeTerm-9300';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
+    const modelButtons = target.querySelectorAll('button');
+    expect(modelButtons).toHaveLength(1);
+    expect(modelButtons[0].textContent).toContain('Server Room');
 
-    const buttons = target.querySelectorAll('button');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0].textContent).toContain('Alice Example');
+    // Search by badge email / company.
+    input.value = 'alice@corp.example.com';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const badgeButtons = target.querySelectorAll('button');
+    expect(badgeButtons).toHaveLength(1);
+    expect(badgeButtons[0].textContent).toContain('Alice Example');
 
-    buttons[0].click();
+    badgeButtons[0].click();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('badges', '00113');
+
+    // Window-level Escape closes modal even when input is blurred.
+    input.blur();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Clicking outside modal (on backdrop) closes modal.
+    const backdrop = target.querySelector('[data-testid="palette-backdrop"]') as HTMLElement;
+    backdrop.click();
+    expect(onClose).toHaveBeenCalledTimes(3);
 
     unmount(comp);
   });

@@ -40,6 +40,20 @@
   const offlineCount = $derived(terminals.filter((t) => !t.online && !t.disabled).length);
   const disabledCount = $derived(terminals.filter((t) => t.disabled).length);
   const recentEvents = $derived(events.slice(-12).reverse());
+
+  function eventLevelClass(lvl: string): string {
+    switch (lvl.toUpperCase()) {
+      case 'ERROR':
+        return 'border-rose-500/30 bg-rose-500/15 text-rose-300';
+      case 'WARN':
+      case 'WARNING':
+        return 'border-amber-500/30 bg-amber-500/15 text-amber-300';
+      case 'DEBUG':
+        return 'border-slate-700 bg-slate-800 text-slate-400';
+      default:
+        return 'border-sky-500/30 bg-sky-500/15 text-sky-300';
+    }
+  }
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
@@ -178,8 +192,8 @@
         {#each recentEvents as ev (ev.seq)}
           <div class="flex items-center gap-3 px-4 py-1.5">
             <span class="shrink-0 tabular-nums text-slate-500">{formatTimestamp(ev.timestamp)}</span>
-            <span class="w-12 shrink-0 uppercase text-sky-400">{ev.level}</span>
-            <span class="w-24 shrink-0 truncate text-slate-400">{ev.component || '-'}</span>
+            <span class={`w-14 shrink-0 rounded border px-1.5 py-0.5 text-center text-[10px] font-semibold uppercase ${eventLevelClass(ev.level)}`}>{ev.level}</span>
+            <span class="w-28 shrink-0 truncate text-slate-400">{ev.component || '-'}</span>
             <span class="min-w-0 flex-1 truncate text-slate-200">{ev.message}</span>
           </div>
         {/each}

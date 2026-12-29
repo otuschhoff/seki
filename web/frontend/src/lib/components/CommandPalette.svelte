@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Search } from '@lucide/svelte';
+  import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary, DoorInfo, NavSection, TerminalInfo } from '../../types';
 
   export interface PaletteItem {
@@ -7,6 +8,7 @@
     category: string;
     title: string;
     subtitle: string;
+    searchText: string;
     run: () => void;
   }
 
@@ -27,65 +29,148 @@
 
   let query = $state('');
   let cursor = $state(0);
+  let inputEl = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
     if (!open) {
       query = '';
       cursor = 0;
+      return;
     }
+    void tick().then(() => {
+      inputEl?.focus();
+      inputEl?.select();
+    });
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey, true);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKey, true);
+    };
+  });
+
+  $effect(() => {
+    // Keep selection cursor valid whenever the filter query changes.
+    void query;
+    cursor = 0;
   });
 
   const allItems = $derived.by<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
-      { id: 'act-probe', category: 'Action', title: 'Probe all terminals', subtitle: 'Send live wire probe to all configured terminals', run: onProbeAll },
-      { id: 'act-drawer', category: 'Action', title: 'Toggle Live Event Monitor', subtitle: 'Show or hide bottom SSE log stream', run: onToggleDrawer },
-      { id: 'nav-dash', category: 'View', title: 'Dashboard', subtitle: 'Daemon status and KPI overview', run: () => onNavigate('dashboard') },
-      { id: 'nav-db', category: 'View', title: 'SQL & Sync', subtitle: 'Database health, catch-up buffer, and sync', run: () => onNavigate('database') },
-      { id: 'nav-audit', category: 'View', title: 'Audit Trail', subtitle: 'Config and terminal event audit streams', run: () => onNavigate('audit') },
-      { id: 'nav-rec', category: 'View', title: 'Raw I/O Recorder', subtitle: 'Hex wire capture playback and toggles', run: () => onNavigate('recorder') }
+      { id: 'act-probe', category: 'Action', title: 'Probe all terminals', subtitle: 'Send live wire probe to all configured terminals', searchText: 'action probe all terminals wire reachability', run: onProbeAll },
+      { id: 'act-drawer', category: 'Action', title: 'Toggle Live Event Monitor', subtitle: 'Show or hide bottom SSE log stream', searchText: 'action toggle live event monitor sse logs drawer', run: onToggleDrawer },
+      { id: 'nav-dash', category: 'View', title: 'Dashboard', subtitle: 'Daemon status and KPI overview', searchText: 'view dashboard status kpi overview', run: () => onNavigate('dashboard') },
+      { id: 'nav-comp', category: 'View', title: 'Companies', subtitle: 'Organizations and linked access groups', searchText: 'view companies organizations', run: () => onNavigate('companies') },
+      { id: 'nav-db', category: 'View', title: 'SQL & Sync', subtitle: 'Database health, catch-up buffer, and sync', searchText: 'view sql database health sync spool', run: () => onNavigate('database') },
+      { id: 'nav-audit', category: 'View', title: 'Audit Trail', subtitle: 'Config and terminal event audit streams', searchText: 'view audit trail config terminal events', run: () => onNavigate('audit') },
+      { id: 'nav-rec', category: 'View', title: 'Raw I/O Recorder', subtitle: 'Hex wire capture playback and toggles', searchText: 'view raw io recorder hex udp capture', run: () => onNavigate('recorder') }
     ];
-    for (const t of terminals) {
+    for (const [idx, t] of terminals.entries()) {
+      const status = t.disabled ? 'disabled' : t.online ? 'online' : 'offline';
       items.push({
-        id: `term-${t.terminal_id}`,
+        id: `term-${t.terminal_id}-${idx}`,
         category: 'Terminal',
         title: `${t.terminal_id} · ${t.name || t.address}`,
-        subtitle: `${t.address} · ${t.ip} · ${t.online ? 'online' : 'offline'}`,
+        subtitle: `${t.address} · ${t.ip}:${t.port} · ${t.model || 'unknown model'} · ${status}`,
+        searchText: [
+          'terminal',
+          t.terminal_id,
+          t.address,
+          t.name,
+          t.ip,
+          String(t.port),
+          t.model,
+          t.program_number,
+          t.encoding,
+          status
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
         run: () => onNavigate('terminals', t.terminal_id)
       });
     }
-    for (const d of doors) {
+    for (const [idx, d] of doors.entries()) {
       items.push({
-        id: `door-${d.door_id}`,
+        id: `door-${d.door_id}-${idx}`,
         category: 'Door',
         title: `${d.door_id} · ${d.name || d.address}`,
-        subtitle: `${d.address} · ctrl ${d.controller_id || '-'}`,
+        subtitle: `${d.address} · ${d.controller_name || d.controller_id || '-'} · ${d.source}`,
+        searchText: [
+          'door',
+          d.door_id,
+          d.address,
+          d.name,
+          d.type,
+          d.controller_id,
+          d.controller_addr,
+          d.controller_name,
+          d.controller_ip,
+          d.controller_model,
+          d.source,
+          d.active ? 'active' : 'inactive'
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
         run: () => onNavigate('doors', d.door_id)
       });
     }
-    for (const g of groups) {
+    for (const [idx, g] of groups.entries()) {
       items.push({
-        id: `grp-${g.id}`,
+        id: `grp-${g.id}-${idx}`,
         category: 'Group',
         title: `#${g.id} · ${g.name}`,
-        subtitle: `${g.active_badges} active badges · ${g.door_count} doors`,
+        subtitle: `${g.active_badges} active badges · ${g.door_count} doors · ${g.schedule || g.state}`,
+        searchText: ['group', 'access group', String(g.id), g.code, g.name, g.state, g.schedule]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
         run: () => onNavigate('groups', String(g.id))
       });
     }
-    for (const c of companies) {
+    for (const [idx, c] of companies.entries()) {
       items.push({
-        id: `co-${c.id}`,
+        id: `co-${c.id}-${idx}`,
         category: 'Company',
         title: `#${c.id} · ${c.name}`,
         subtitle: `${c.active_badges}/${c.badges_total} badges · ${c.groups.length} groups`,
+        searchText: ['company', String(c.id), c.name, ...c.groups.map((g) => g.name)]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
         run: () => onNavigate('companies', String(c.id))
       });
     }
-    for (const [idx, b] of badges.slice(0, 300).entries()) {
+    for (const [idx, b] of badges.entries()) {
       items.push({
         id: `badge-${b.company_id}-${b.employee_no}-${b.badge_id}-${idx}`,
         category: 'Badge',
         title: `${b.badge_id} · ${b.display_name}`,
-        subtitle: `${b.ad_username || b.login_name || 'no AD user'} · ${b.access_group_name || '-'}`,
+        subtitle: `${b.ad_username || b.login_name || 'no AD user'} · ${b.company_name || ''} · ${b.access_group_name || '-'}`,
+        searchText: [
+          'badge',
+          b.badge_id,
+          b.display_name,
+          b.first_name,
+          b.ad_username,
+          b.login_name,
+          b.email,
+          b.company_name,
+          String(b.company_id),
+          String(b.employee_no),
+          b.access_group_name,
+          b.access_group,
+          b.active ? 'active' : 'inactive'
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
         run: () => onNavigate('badges', b.badge_id)
       });
     }
@@ -93,16 +178,13 @@
   });
 
   const matches = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 14);
-    return allItems
-      .filter(
-        (it) =>
-          it.title.toLowerCase().includes(q) ||
-          it.subtitle.toLowerCase().includes(q) ||
-          it.category.toLowerCase().includes(q)
-      )
-      .slice(0, 20);
+    const terms = query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (terms.length === 0) return allItems.slice(0, 14);
+    return allItems.filter((it) => terms.every((term) => it.searchText.includes(term))).slice(0, 30);
   });
 
   function choose(item: PaletteItem) {
@@ -128,7 +210,13 @@
 </script>
 
 {#if open}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
+    data-testid="palette-backdrop"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}
     class="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/70 pt-20 p-4 backdrop-blur-xs"
     role="dialog"
     aria-modal="true"
@@ -138,10 +226,11 @@
       <div class="flex items-center gap-2 border-b border-slate-800 px-3 py-2.5">
         <Search class="h-4 w-4 text-sky-400" />
         <input
+          bind:this={inputEl}
           type="text"
           bind:value={query}
           onkeydown={onKeydown}
-          placeholder="Search terminals, doors, groups, badges, or actions..."
+          placeholder="Search terminals, models, IPs, doors, groups, companies, badges..."
           aria-label="Search command palette"
           class="w-full border-none bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:ring-0"
         />
