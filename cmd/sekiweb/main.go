@@ -1,0 +1,318 @@
+// Command sekiweb runs the standalone HTTP/TLS web administration interface
+// for seki, serving the embedded Svelte SPA and communicating with sekid over
+// its local Unix socket or Windows Named Pipe.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+	_ "time/tzdata" // embed IANA timezone database for consistent formatting on Windows
+
+	"github.com/spf13/cobra"
+
+	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/internal/fsutil"
+	"github.com/otuschhoff/seki/logging"
+	"github.com/otuschhoff/seki/web"
+)
+
+// version is the semantic release version (override via -ldflags "-X main.version=...").
+var version = "0.6.0"
+
+const (
+	defaultWebConfigFile = "sekiweb.yaml"
+	httpReadHeaderTO     = 5 * time.Second
+	httpReadTO           = 15 * time.Second
+	httpWriteTO          = 30 * time.Second
+	httpIdleTO           = 60 * time.Second
+	httpShutdownTO       = 10 * time.Second
+)
+
+type webFlags struct {
+	cfgPath     string
+	socket      string
+	foreground  bool
+	logLevel    string
+	logFormat   string
+	showVersion bool
+}
+
+func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "sekiweb fatal: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func newRootCmd() *cobra.Command {
+	var f webFlags
+	cmd := &cobra.Command{
+		Use:           "sekiweb",
+		Short:         "Standalone web administration UI for seki",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.showVersion {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "sekiweb %s\n", version)
+				if err != nil {
+					return fmt.Errorf("write version: %w", err)
+				}
+				return nil
+			}
+			return runService(f.foreground, func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error {
+				return runWebServer(ctx, f, notifyReady)
+			})
+		},
+	}
+
+	cmd.PersistentFlags().StringVarP(&f.cfgPath, "config", "c", defaultWebConfigFile, "Path to sekiweb JSON or YAML configuration file")
+	cmd.Flags().StringVar(&f.socket, "socket", "", "Override sekid local control IPC path (Unix socket or Windows named pipe)")
+	cmd.Flags().BoolVarP(&f.foreground, "foreground", "f", false, "Run directly in foreground without systemd/Windows Service integration")
+	cmd.Flags().StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
+	cmd.Flags().StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
+	cmd.Flags().BoolVar(&f.showVersion, "version", false, "Print sekiweb version and exit")
+
+	cmd.AddCommand(
+		newInitConfigCmd(),
+		newValidateConfigCmd(&f),
+	)
+	return cmd
+}
+
+func newInitConfigCmd() *cobra.Command {
+	var (
+		outPath string
+		format  string
+	)
+	cmd := &cobra.Command{
+		Use:   "init-config",
+		Short: "Write default sekiweb configuration (YAML or JSON) to stdout or --out",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return writeWebConfig(cmd, web.DefaultConfig(), format, outPath)
+		},
+	}
+	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Output file path (default stdout; .yaml/.yml selects YAML)")
+	cmd.Flags().StringVar(&format, "format", "", "Output format: yaml or json (default inferred from --out or yaml)")
+	return cmd
+}
+
+func newValidateConfigCmd(f *webFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "validate-config",
+		Short: "Validate a sekiweb JSON or YAML configuration file",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := web.LoadConfig(f.cfgPath)
+			if err != nil {
+				return fmt.Errorf("validate sekiweb config: %w", err)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "OK: sekiweb %s (auth=%s, url=%s)\n",
+				cfg.ListenAddr, cfg.Auth.Mode, cfg.ExternalURL)
+			if err != nil {
+				return fmt.Errorf("write validation result: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
+func writeWebConfig(cmd *cobra.Command, cfg web.Config, format, outPath string) error {
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "" {
+		if outPath == "" || config.IsYAMLPath(outPath) {
+			f = "yaml"
+		} else {
+			f = "json"
+		}
+	}
+	var (
+		raw []byte
+		err error
+	)
+	switch f {
+	case "yaml", "yml":
+		raw, err = config.MarshalYAML(cfg)
+	case "json":
+		raw, err = json.MarshalIndent(cfg, "", "  ")
+		if err == nil {
+			raw = append(raw, '\n')
+		}
+	default:
+		return fmt.Errorf("unsupported config format %q (want yaml or json)", format)
+	}
+	if err != nil {
+		return fmt.Errorf("marshal %s config: %w", f, err)
+	}
+	if outPath == "" {
+		if _, err := cmd.OutOrStdout().Write(raw); err != nil {
+			return fmt.Errorf("write config output: %w", err)
+		}
+		return nil
+	}
+	perm := fsutil.FilePerm
+	if info, statErr := os.Stat(outPath); statErr == nil {
+		if existing := info.Mode().Perm() & fsutil.FilePerm; existing != 0 {
+			perm = existing
+		}
+	}
+	if err := fsutil.AtomicWriteFile(outPath, raw, perm); err != nil {
+		return fmt.Errorf("write config file %q: %w", outPath, err)
+	}
+	return nil
+}
+
+func resolveControlEndpoint(flagVal, cfgVal string) string {
+	if ep := strings.TrimSpace(flagVal); ep != "" {
+		return ep
+	}
+	if ep := strings.TrimSpace(cfgVal); ep != "" {
+		return ep
+	}
+	return control.DefaultEndpoint()
+}
+
+func applyLogOverrides(base config.LoggingConfig, f webFlags) config.LoggingConfig {
+	logCfg := base
+	if f.foreground {
+		if f.logFormat == "" && logCfg.Format == "" {
+			logCfg.Format = "text"
+		}
+		logCfg.OSLog = false
+	}
+	if f.logLevel != "" {
+		logCfg.Level = f.logLevel
+	}
+	if f.logFormat != "" {
+		logCfg.Format = f.logFormat
+	}
+	return logCfg
+}
+
+type healthzResponse struct {
+	Status      string `json:"status"`
+	Version     string `json:"version"`
+	AssetsBuilt bool   `json:"assets_built"`
+}
+
+func newPhase0Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		raw, err := json.Marshal(healthzResponse{
+			Status:      "ok",
+			Version:     version,
+			AssetsBuilt: web.AssetsBuilt(),
+		})
+		if err != nil {
+			http.Error(w, "marshal healthz failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(append(raw, '\n'))
+	})
+	mux.Handle("/", web.NewSPAHandler(web.Assets()))
+	return mux
+}
+
+func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func(context.Context) error)) error {
+	cfg, err := web.LoadConfig(f.cfgPath)
+	if err != nil {
+		return fmt.Errorf("load sekiweb config: %w", err)
+	}
+
+	//nolint:contextcheck // logging.Setup initializes static sinks before server lifecycle begins
+	logger, closeLog, err := logging.Setup(applyLogOverrides(cfg.Logging, f), os.Stderr)
+	if err != nil {
+		return fmt.Errorf("setup logging: %w", err)
+	}
+	defer func() { _ = closeLog() }()
+	slog.SetDefault(logger)
+
+	if cfg.TLS.AllowInsecureHTTP && !cfg.IsLoopbackListenAddr() {
+		logger.WarnContext(ctx, "sekiweb running with tls.allow_insecure_http=true on non-loopback address", "listen_addr", cfg.ListenAddr)
+	}
+	if !web.AssetsBuilt() {
+		logger.WarnContext(ctx, "sekiweb started without built Svelte frontend assets", "hint", web.ErrAssetsNotBuilt.Error())
+	}
+
+	endpoint := resolveControlEndpoint(f.socket, cfg.ControlSocket)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("listen %q: %w", cfg.ListenAddr, err)
+	}
+
+	srv := &http.Server{
+		Handler:           newPhase0Handler(),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: httpReadHeaderTO,
+		ReadTimeout:       httpReadTO,
+		WriteTimeout:      httpWriteTO,
+		IdleTimeout:       httpIdleTO,
+	}
+	if !cfg.TLS.AllowInsecureHTTP {
+		cert, certErr := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if certErr != nil {
+			_ = ln.Close()
+			return fmt.Errorf("load TLS keypair: %w", certErr)
+		}
+		srv.TLSConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}
+		ln = tls.NewListener(ln, srv.TLSConfig)
+	}
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		err := srv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- err
+			return
+		}
+		serveErrCh <- nil
+	}()
+
+	boundAddr := ln.Addr().String()
+	logger.InfoContext(ctx, "sekiweb started",
+		"version", version,
+		"listen_addr", boundAddr,
+		"control_socket", endpoint,
+		"auth_mode", string(cfg.Auth.Mode),
+		"tls", !cfg.TLS.AllowInsecureHTTP,
+		"assets_built", web.AssetsBuilt(),
+	)
+	if notifyReady != nil {
+		notifyReady(fmt.Sprintf("sekiweb listening on %s (ipc=%s)", boundAddr, endpoint), func(context.Context) error {
+			return nil
+		})
+	}
+
+	select {
+	case <-ctx.Done():
+		logger.InfoContext(ctx, "sekiweb shutting down")
+		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
+		defer cancel()
+		if serr := srv.Shutdown(shutCtx); serr != nil {
+			return fmt.Errorf("shutdown sekiweb HTTP server: %w", serr)
+		}
+		return <-serveErrCh
+	case serr := <-serveErrCh:
+		if serr != nil {
+			return fmt.Errorf("serve sekiweb HTTP: %w", serr)
+		}
+		return nil
+	}
+}
