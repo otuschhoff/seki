@@ -11,6 +11,8 @@ import (
 	"github.com/otuschhoff/seki/web/auth"
 )
 
+const maxQueryEntriesLimit = 5000
+
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.control.Ping(r.Context())
 	if err != nil {
@@ -37,7 +39,7 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	term, err := s.control.GetTerminal(r.Context(), id)
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, term)
@@ -47,7 +49,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	want := strings.TrimSpace(r.URL.Query().Get("id"))
 	results, err := s.control.ProbeTerminals(r.Context(), want)
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, control.TerminalProbeResponse{Results: results})
@@ -179,14 +181,14 @@ func (s *Server) handleRecordingFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRecordingEntries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit, err := parseOptionalNonNegInt(q.Get("limit"))
+	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
 	if err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid limit parameter")
 		return
 	}
 	entries, err := s.control.RecordingEntries(r.Context(), strings.TrimSpace(q.Get("file")), limit, strings.TrimSpace(q.Get("dir")))
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, control.RecordingEntriesResponse{Entries: entries})
@@ -208,7 +210,7 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditFiles(w http.ResponseWriter, r *http.Request) {
 	files, err := s.control.AuditFiles(r.Context(), strings.TrimSpace(r.URL.Query().Get("stream")))
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, control.AuditFilesResponse{Files: files})
@@ -224,7 +226,7 @@ type auditQueryParams struct {
 
 func parseAuditQueryParams(r *http.Request) (auditQueryParams, error) {
 	q := r.URL.Query()
-	limit, err := parseOptionalNonNegInt(q.Get("limit"))
+	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
 	if err != nil {
 		return auditQueryParams{}, err
 	}
@@ -250,7 +252,7 @@ func handleAuditEntries[T any](
 	}
 	entries, err := fetch(r.Context(), p)
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, wrap(entries))
@@ -288,6 +290,14 @@ func parseOptionalNonNegInt(raw string) (int, error) {
 	}
 	n, err := strconv.Atoi(trimmed)
 	if err != nil || n < 0 {
+		return 0, auth.ErrInvalidToken
+	}
+	return n, nil
+}
+
+func parseBoundedLimit(raw string, maxVal int) (int, error) {
+	n, err := parseOptionalNonNegInt(raw)
+	if err != nil || n > maxVal {
 		return 0, auth.ErrInvalidToken
 	}
 	return n, nil

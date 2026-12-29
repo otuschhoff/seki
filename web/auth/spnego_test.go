@@ -538,4 +538,9 @@ func TestKeytabNegotiateVerifierEndToEndSPNEGOAndReplayProtection(t *testing.T) 
 	if _, err := verifier.VerifyNegotiate(t.Context(), apReq3); err == nil {
 		t.Fatal("expected closed verifier to reject VerifyNegotiate")
 	}
+
+	// 6. NewADGroupAuthorizer fails closed when no admin or viewer groups are configured.
+	if _, err := NewADGroupAuthorizer(ADGroupAuthorizerOptions{Domain: "corp.example.com"}); err == nil {
+		t.Fatal("expected NewADGroupAuthorizer with zero groups to fail closed")
+	}
 }

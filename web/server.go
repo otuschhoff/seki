@@ -288,9 +288,39 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (tw *trackingResponseWriter) WriteHeader(code int) {
+	tw.wroteHeader = true
+	tw.ResponseWriter.WriteHeader(code)
+}
+
+func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
+	tw.wroteHeader = true
+	n, err := tw.ResponseWriter.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write HTTP response: %w", err)
+	}
+	return n, nil
+}
+
+func (tw *trackingResponseWriter) Flush() {
+	if fl, ok := tw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return tw.ResponseWriter
+}
+
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqCtx := r.Context()
+		tw := &trackingResponseWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.logger.ErrorContext(reqCtx, "panic recovered in sekiweb HTTP handler",
@@ -299,10 +329,12 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				writeErrorJSON(w, http.StatusInternalServerError, "internal server error")
+				if !tw.wroteHeader {
+					writeErrorJSON(tw, http.StatusInternalServerError, "internal server error")
+				}
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(tw, r)
 	})
 }
 

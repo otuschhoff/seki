@@ -22,11 +22,13 @@
   let resizing = $state(false);
 
   const HEIGHT_STORAGE_KEY = 'sekiweb.drawerHeight';
+  const MIN_DRAWER_HEIGHT = 110;
+  const MAX_DRAWER_HEIGHT = 520;
 
   $effect(() => {
     try {
       const saved = Number(localStorage.getItem(HEIGHT_STORAGE_KEY));
-      if (Number.isFinite(saved) && saved >= 110 && saved <= 520) {
+      if (Number.isFinite(saved) && saved >= MIN_DRAWER_HEIGHT && saved <= MAX_DRAWER_HEIGHT) {
         height = saved;
       }
     } catch {
@@ -40,7 +42,7 @@
     const startY = e.clientY;
     const startHeight = height;
     const onMove = (ev: PointerEvent) => {
-      const next = Math.min(520, Math.max(110, startHeight + (startY - ev.clientY)));
+      const next = Math.min(MAX_DRAWER_HEIGHT, Math.max(MIN_DRAWER_HEIGHT, startHeight + (startY - ev.clientY)));
       height = next;
     };
     const onUp = () => {

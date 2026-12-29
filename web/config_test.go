@@ -153,6 +153,7 @@ func TestWebConfigValidateConformity(t *testing.T) {
 		mutate  func(*Config)
 		wantSub string
 	}{
+		{"external_url with path", func(c *Config) { c.ExternalURL = "https://seki.corp.example.com/seki" }, "without path"},
 		{name: "empty listen_addr", mutate: func(c *Config) { c.ListenAddr = "" }, wantSub: "listen_addr is required"},
 		{name: "bad listen_addr port", mutate: func(c *Config) { c.ListenAddr = "127.0.0.1:70000" }, wantSub: "listen_addr port"},
 		{name: "trailing slash external_url", mutate: func(c *Config) { c.ExternalURL = "https://seki.corp.example.com/" }, wantSub: "trailing slash"},

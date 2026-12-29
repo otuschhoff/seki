@@ -17,12 +17,17 @@
     children
   }: Props = $props();
 
+  const VIEWPORT_MIN_TABLE_WIDTH = 420;
+
   let width = $state(540);
   let resizing = $state(false);
   let initialized = false;
 
   function clamp(val: number): number {
-    const viewportCap = typeof window !== 'undefined' && window.innerWidth > 0 ? Math.max(minWidth, window.innerWidth - 420) : maxWidth;
+    const viewportCap =
+      typeof window !== 'undefined' && window.innerWidth > 0
+        ? Math.max(minWidth, window.innerWidth - VIEWPORT_MIN_TABLE_WIDTH)
+        : maxWidth;
     return Math.min(Math.min(maxWidth, viewportCap), Math.max(minWidth, val));
   }
 

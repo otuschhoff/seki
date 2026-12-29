@@ -42,6 +42,9 @@ func (f *fakeControlClient) ListTerminals(context.Context) ([]control.TerminalIn
 }
 
 func (f *fakeControlClient) GetTerminal(_ context.Context, id string) (control.TerminalInfo, error) {
+	if id == "missing" {
+		return control.TerminalInfo{}, &control.APIError{StatusCode: http.StatusNotFound, Message: "terminal not found"}
+	}
 	return control.TerminalInfo{TerminalID: id, Address: "@@", Name: "SiteA-AC"}, nil
 }
 
@@ -334,7 +337,17 @@ func TestServerSecurityHeadersRBACCSRFAndLogout(t *testing.T) {
 	}
 	ctrl.panicOnPing = false
 
-	// 7. Logout revokes session server-side so subsequent /api/v1/me returns 401.
+	// 7. Upstream 404 propagates cleanly (not flattened to 502) and unbounded limits return 400.
+	if rr := doReq(http.MethodGet, "/api/v1/terminals/missing", viewerTok, "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/terminals/missing = %d, want 404", rr.Code)
+	}
+	for _, p := range []string{"/api/v1/recording/entries?limit=999999", "/api/v1/audit/config-entries?limit=999999", "/api/v1/audit/terminal-entries?limit=-5"} {
+		if rr := doReq(http.MethodGet, p, viewerTok, "", false); rr.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d, want 400", p, rr.Code)
+		}
+	}
+
+	// 8. Logout revokes session server-side so subsequent /api/v1/me returns 401.
 	if rr := doReq(http.MethodPost, "/auth/logout", viewerTok, "", true); rr.Code != http.StatusOK {
 		t.Fatalf("POST /auth/logout = %d, want 200", rr.Code)
 	}
@@ -348,7 +361,7 @@ func TestServerEventsSSEAndCapacityLimit(t *testing.T) {
 
 	ctrl := &fakeControlClient{
 		streamEvents: []control.Event{
-			{Seq: 42, Timestamp: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC), Level: "INFO", Component: "termproto", Message: "terminal online"},
+			{Seq: 42, Timestamp: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC), Level: "INFO", Component: "termproto", Message: "terminal online\nline2"},
 		},
 	}
 	srv, sessions, handler := newTestWebServer(t, ctrl)

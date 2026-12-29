@@ -16,6 +16,7 @@
   } from '@lucide/svelte';
   import type { TableColumn, TableExportFormat } from '../../types';
   import { api } from '../api';
+  import { triggerBlobDownload } from '../format';
 
   interface Props {
     rows: T[];
@@ -58,6 +59,32 @@
   let exporting = $state<TableExportFormat | null>(null);
   let exportError = $state<string | null>(null);
   let draggingColKey = $state<string | null>(null);
+  let containerEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (!columnsOpen && !exportOpen && activeFilterKey === null) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && containerEl && !containerEl.contains(target)) {
+        columnsOpen = false;
+        exportOpen = false;
+        activeFilterKey = null;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        columnsOpen = false;
+        exportOpen = false;
+        activeFilterKey = null;
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   function storageKey(): string {
     return `sekiweb.table.v5.${exportName}`;
@@ -286,14 +313,7 @@
         headers,
         rows: exportRows
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(filename, blob);
     } catch (err) {
       exportError = err instanceof Error ? err.message : `Export ${format} failed`;
     } finally {
@@ -310,7 +330,7 @@
   };
 </script>
 
-<div class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-900/70">
+<div bind:this={containerEl} class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-900/70">
   <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
     <div class="flex min-w-[200px] flex-1 items-center gap-2">
       <div class="relative flex-1 max-w-sm">

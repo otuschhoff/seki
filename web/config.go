@@ -283,8 +283,8 @@ func validateExternalURL(raw string, allowHTTP bool) error {
 	if !validScheme {
 		return fmt.Errorf("external_url %q must use https:// (or http:// only when tls.allow_insecure_http is true)", raw)
 	}
-	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("external_url %q must be a clean origin (scheme://host[:port]) without userinfo, query, or fragment", raw)
+	if u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("external_url %q must be a clean origin (scheme://host[:port]) without path, userinfo, query, or fragment", raw)
 	}
 	return nil
 }

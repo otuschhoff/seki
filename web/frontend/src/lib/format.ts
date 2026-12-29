@@ -48,8 +48,7 @@ export function buildCSV(headers: string[], rows: unknown[][]): string {
   return lines.join('\r\n') + '\r\n';
 }
 
-export function triggerDownload(filename: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
+export function triggerBlobDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -58,4 +57,8 @@ export function triggerDownload(filename: string, content: string, mimeType: str
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+export function triggerDownload(filename: string, content: string, mimeType: string): void {
+  triggerBlobDownload(filename, new Blob([content], { type: mimeType }));
 }

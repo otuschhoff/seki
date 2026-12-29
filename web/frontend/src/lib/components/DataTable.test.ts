@@ -79,6 +79,7 @@ describe('DataTable', () => {
       filename: 'test-smart.xlsx',
       blob: new Blob([new Uint8Array([0x50, 0x4b])])
     });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     vi.stubGlobal('URL', {
       createObjectURL: vi.fn().mockReturnValue('blob:mock'),
       revokeObjectURL: vi.fn()
@@ -128,7 +129,7 @@ describe('DataTable', () => {
     flushSync();
     const xlsxBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('Excel')) as HTMLButtonElement;
     xlsxBtn.click();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
 
     expect(exportSpy).toHaveBeenCalledWith({
       format: 'xlsx',
@@ -137,6 +138,7 @@ describe('DataTable', () => {
       headers: ['ID', 'Name', 'Count'],
       rows: [['0002', 'Beta Door', 0]]
     });
+    expect(clickSpy).toHaveBeenCalledTimes(1);
 
     unmount(comp);
   });

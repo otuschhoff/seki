@@ -42,6 +42,29 @@ export function setUnauthorizedListener(fn: (() => void) | null): void {
   unauthorizedListener = fn;
 }
 
+async function parseApiError(res: Response, suppressUnauthorized = false): Promise<ApiError> {
+  let msg = `${res.status} ${res.statusText}`;
+  const text = await res.text();
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      msg = text.trim();
+    }
+  }
+  if (res.status === 401 && !suppressUnauthorized) {
+    unauthorizedListener?.();
+  }
+  return new ApiError(res.status, msg);
+}
+
+function extractDownloadFilename(res: Response, fallback: string): string {
+  const cd = res.headers.get('Content-Disposition') ?? '';
+  const match = /filename="([^"]+)"/.exec(cd);
+  return match?.[1] ?? fallback;
+}
+
 async function requestJSON<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (method !== 'GET' && method !== 'HEAD') {
@@ -59,22 +82,10 @@ async function requestJSON<T>(method: string, path: string, body?: unknown): Pro
     credentials: 'same-origin'
   });
 
-  const text = await res.text();
   if (!res.ok) {
-    let msg = `${res.status} ${res.statusText}`;
-    if (text) {
-      try {
-        const parsed = JSON.parse(text) as { error?: string };
-        if (parsed.error) msg = parsed.error;
-      } catch {
-        msg = text.trim();
-      }
-    }
-    if (res.status === 401 && path !== '/api/v1/me') {
-      unauthorizedListener?.();
-    }
-    throw new ApiError(res.status, msg);
+    throw await parseApiError(res, path === '/api/v1/me');
   }
+  const text = await res.text();
   if (!text) return undefined as T;
   return JSON.parse(text) as T;
 }
@@ -170,23 +181,9 @@ export const api = {
       credentials: 'same-origin'
     });
     if (!res.ok) {
-      let msg = `${res.status} ${res.statusText}`;
-      const text = await res.text();
-      if (text) {
-        try {
-          const parsed = JSON.parse(text) as { error?: string };
-          if (parsed.error) msg = parsed.error;
-        } catch {
-          msg = text.trim();
-        }
-      }
-      if (res.status === 401) unauthorizedListener?.();
-      throw new ApiError(res.status, msg);
+      throw await parseApiError(res);
     }
-    const cd = res.headers.get('Content-Disposition') ?? '';
-    const match = /filename="([^"]+)"/.exec(cd);
-    const filename = match?.[1] ?? 'seki-bundle.tar.gz';
-    return { filename, blob: await res.blob() };
+    return { filename: extractDownloadFilename(res, 'seki-bundle.tar.gz'), blob: await res.blob() };
   },
   exportTable: async (req: {
     format: TableExportFormat;
@@ -205,22 +202,8 @@ export const api = {
       credentials: 'same-origin'
     });
     if (!res.ok) {
-      let msg = `${res.status} ${res.statusText}`;
-      const text = await res.text();
-      if (text) {
-        try {
-          const parsed = JSON.parse(text) as { error?: string };
-          if (parsed.error) msg = parsed.error;
-        } catch {
-          msg = text.trim();
-        }
-      }
-      if (res.status === 401) unauthorizedListener?.();
-      throw new ApiError(res.status, msg);
+      throw await parseApiError(res);
     }
-    const cd = res.headers.get('Content-Disposition') ?? '';
-    const match = /filename="([^"]+)"/.exec(cd);
-    const filename = match?.[1] ?? `${req.filename}.${req.format}`;
-    return { filename, blob: await res.blob() };
+    return { filename: extractDownloadFilename(res, `${req.filename}.${req.format}`), blob: await res.blob() };
   }
 };

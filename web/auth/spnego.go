@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -304,6 +305,7 @@ func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) 
 	}
 	role, displayName, email, err := h.authorizer.Authorize(r.Context(), res.Principal, res.Realm)
 	if err != nil {
+		slog.WarnContext(r.Context(), "SPNEGO directory authorization failed", "principal", res.Principal, "err", err)
 		http.Error(w, "directory authorization unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -405,6 +407,9 @@ type ADGroupAuthorizer struct {
 func NewADGroupAuthorizer(opts ADGroupAuthorizerOptions) (*ADGroupAuthorizer, error) {
 	if strings.TrimSpace(opts.Domain) == "" {
 		return nil, errors.New("spnego: AD domain is required")
+	}
+	if len(opts.AdminGroups) == 0 && len(opts.ViewerGroups) == 0 {
+		return nil, errors.New("spnego: at least one admin_groups or viewer_groups DN is required")
 	}
 	ttl := opts.CacheTTL
 	if ttl <= 0 {

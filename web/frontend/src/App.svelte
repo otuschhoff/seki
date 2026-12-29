@@ -3,6 +3,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { ApiError, api, setUnauthorizedListener } from './lib/api';
   import { summarizeCompanies } from './lib/companies';
+  import { triggerBlobDownload } from './lib/format';
   import { createNavHistory, pushNavHistory, stepNavHistory, type NavEntry } from './lib/history';
   import { EventStreamClient } from './lib/sse';
   import AuditView from './lib/components/AuditView.svelte';
@@ -80,6 +81,7 @@
   let nextToastId = 1;
   let sseClient: EventStreamClient | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  const toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const isAdmin = $derived(identity?.role === 'admin');
   const onlineTerminals = $derived(terminals.filter((t) => t.online && !t.disabled).length);
@@ -88,9 +90,11 @@
   function notify(tone: ToastMessage['tone'], text: string) {
     const id = nextToastId++;
     toasts = [...toasts.slice(-3), { id, tone, text }];
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimers.delete(timer);
       toasts = toasts.filter((t) => t.id !== id);
     }, 5000);
+    toastTimers.add(timer);
   }
 
   function stopLive() {
@@ -213,14 +217,7 @@
     busyBundle = true;
     try {
       const { filename, blob } = await api.downloadBundle(true);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(filename, blob);
       notify('ok', `Downloaded redacted bundle ${filename}.`);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to download diagnostic bundle');
@@ -300,6 +297,8 @@
   onDestroy(() => {
     setUnauthorizedListener(null);
     window.removeEventListener('keydown', onWindowKeydown);
+    for (const timer of toastTimers) clearTimeout(timer);
+    toastTimers.clear();
     stopLive();
   });
 </script>

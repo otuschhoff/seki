@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -283,10 +285,84 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 		t.Fatalf("callback without bind cookie = %d, want 401", noBindRR.Code)
 	}
 
-	errReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/oidc/callback?error=access_denied", nil)
+	errReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/oidc/callback?error=access_denied%0D%0A%3Cscript%3E", nil)
 	errRR := httptest.NewRecorder()
 	h.HandleCallback(errRR, errReq)
-	if errRR.Code != http.StatusUnauthorized || !strings.Contains(errRR.Body.String(), "access_denied") {
+	if errRR.Code != http.StatusUnauthorized || !strings.Contains(errRR.Body.String(), "access_denied") || strings.Contains(errRR.Body.String(), "<script>") {
 		t.Fatalf("callback with error param = (%d, %q)", errRR.Code, errRR.Body.String())
+	}
+
+	// 6. Pending login eviction removes earliest-expiring entry deterministically.
+	for i := range oidcMaxPendingLogins {
+		h.storePendingLogin(
+			fmt.Sprintf("state-%03d", i),
+			oidcPendingLogin{
+				bindToken: "b",
+				expiresAt: now.Add(time.Duration(i+1) * time.Second),
+			},
+		)
+	}
+	h.storePendingLogin("state-newest", oidcPendingLogin{
+		bindToken: "b",
+		expiresAt: now.Add(10 * time.Minute),
+	})
+	if _, ok := h.consumePendingLogin("state-000", "b"); ok {
+		t.Fatal("expected earliest-expiring pending login state-000 to be evicted")
+	}
+	if _, ok := h.consumePendingLogin("state-newest", "b"); !ok {
+		t.Fatal("expected newest pending login state-newest to survive eviction")
+	}
+
+	// 7. Concurrent discovery requests coalesce into a single IdP metadata fetch.
+	var discoveryHits atomic.Int32
+	slowMux := http.NewServeMux()
+	var slowSrv *httptest.Server
+	slowMux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		discoveryHits.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(oidcDiscoveryDoc{
+			Issuer:                slowSrv.URL,
+			AuthorizationEndpoint: slowSrv.URL + "/authorize",
+			TokenEndpoint:         slowSrv.URL + "/token",
+			JWKSURI:               slowSrv.URL + "/jwks",
+		})
+	})
+	slowMux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		pub := idp.key.PublicKey
+		_ = json.NewEncoder(w).Encode(oidcJWKS{
+			Keys: []oidcJWK{{
+				Kty: "RSA",
+				Use: "sig",
+				Alg: "RS256",
+				Kid: idp.kid,
+				N:   base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+				E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
+			}},
+		})
+	})
+	slowSrv = httptest.NewServer(slowMux)
+	defer slowSrv.Close()
+
+	hCoal, err := NewOIDCHandler(OIDCOptions{
+		IssuerURL:   slowSrv.URL,
+		ClientID:    "cid",
+		RedirectURL: "https://seki.corp.example.com/auth/oidc/callback",
+		AdminRoles:  []string{"Seki.Admin"},
+		HTTPClient:  slowSrv.Client(),
+	}, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, derr := hCoal.discovery(t.Context(), false); derr != nil {
+				t.Errorf("concurrent discovery: %v", derr)
+			}
+		})
+	}
+	wg.Wait()
+	if got := discoveryHits.Load(); got != 1 {
+		t.Fatalf("coalesced discovery HTTP hits = %d, want 1", got)
 	}
 }

@@ -1,9 +1,6 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,16 +11,15 @@ import (
 	"github.com/otuschhoff/tblx"
 	"github.com/spf13/cobra"
 
-	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/internal/bundle"
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
 const (
 	defaultBundleAuditLimit = 200
-	bundleFilePerm          = 0o600
-	bundleTimestampLayout   = "20060102-150405Z"
-	redactedPlaceholder     = "[REDACTED]"
+	bundleFilePerm          = bundle.FilePerm
+	redactedPlaceholder     = bundle.RedactedPlaceholder
 )
 
 type bundleMeta struct {
@@ -35,11 +31,6 @@ type bundleMeta struct {
 	RedactPII   bool              `json:"redact_pii"`
 	AuditLimit  int               `json:"audit_limit"`
 	Errors      map[string]string `json:"errors,omitempty"`
-}
-
-type bundleFile struct {
-	name string
-	data []byte
 }
 
 func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
@@ -57,13 +48,13 @@ func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
 			now := time.Now().UTC()
 			target := strings.TrimSpace(outPath)
 			if target == "" {
-				target = fmt.Sprintf("seki-bundle-%s.tar.gz", now.Format(bundleTimestampLayout))
+				target = fmt.Sprintf("seki-bundle-%s.tar.gz", now.Format(bundle.TimestampLayout))
 			}
 			if limit < 0 {
 				limit = 0
 			}
 			var (
-				files   []bundleFile
+				files   []bundle.File
 				meta    bundleMeta
 				offline bool
 			)
@@ -79,11 +70,11 @@ func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("marshal bundle metadata: %w", err)
 			}
-			allFiles := make([]bundleFile, 0, len(files)+1)
-			allFiles = append(allFiles, bundleFile{name: "meta.json", data: metaJSON})
+			allFiles := make([]bundle.File, 0, len(files)+1)
+			allFiles = append(allFiles, bundle.File{Name: "meta.json", Data: metaJSON})
 			allFiles = append(allFiles, files...)
 
-			archive, err := buildTarGzBundle(allFiles, now)
+			archive, err := bundle.BuildTarGz(allFiles, now)
 			if err != nil {
 				return fmt.Errorf("build bundle archive: %w", err)
 			}
@@ -93,7 +84,7 @@ func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
 
 			rows := make([]tblx.Row, 0, len(allFiles))
 			for _, f := range allFiles {
-				rows = append(rows, tblx.Row{f.name, len(f.data)})
+				rows = append(rows, tblx.Row{f.Name, len(f.Data)})
 			}
 			model := tblx.Table{
 				Title:   fmt.Sprintf("Diagnostic Bundle Written: %s (%d bytes, %d section errors)", target, len(archive), len(meta.Errors)),
@@ -109,196 +100,44 @@ func newDebugBundleCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
-func addBundleJSON(files *[]bundleFile, errs map[string]string, name string, val any, err error) {
-	if err != nil {
-		errs[name] = sanitizeBundleError(err.Error())
-		return
-	}
-	raw, merr := json.MarshalIndent(val, "", "  ")
-	if merr != nil {
-		errs[name] = sanitizeBundleError(merr.Error())
-		return
-	}
-	*files = append(*files, bundleFile{name: name, data: raw})
-}
-
-// sanitizeBundleError scrubs credentials that may appear inside wrapped
-// driver/config errors (URL userinfo passwords, ODBC/query password/pwd/token/
-// secret/apikey parameters, and Bearer tokens) before writing meta.json into a
-// shareable support bundle. Always applied regardless of --redact-pii.
-func sanitizeBundleError(raw string) string {
-	return redactKVSecrets(redactURLCredentials(raw))
-}
-
-func redactURLCredentials(s string) string {
-	if !strings.Contains(s, "://") {
-		return s
-	}
-	var out strings.Builder
-	out.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		rel := strings.Index(s[i:], "://")
-		if rel < 0 {
-			out.WriteString(s[i:])
-			break
-		}
-		schemeEnd := i + rel + len("://")
-		out.WriteString(s[i:schemeEnd])
-		authEnd := schemeEnd
-		for authEnd < len(s) && !isURLAuthDelim(s[authEnd]) {
-			authEnd++
-		}
-		auth := s[schemeEnd:authEnd]
-		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-			userInfo := auth[:at]
-			if colon := strings.IndexByte(userInfo, ':'); colon >= 0 {
-				out.WriteString(userInfo[:colon+1])
-				out.WriteString(redactedPlaceholder)
-				out.WriteString(auth[at:])
-			} else {
-				out.WriteString(auth)
-			}
-		} else {
-			out.WriteString(auth)
-		}
-		i = authEnd
-	}
-	return out.String()
-}
-
-func isURLAuthDelim(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', '/', '?', '#', '"', '\'', ';', ',', ')', ']':
-		return true
-	default:
-		return false
-	}
-}
-
-func redactKVSecrets(s string) string {
-	lower := strings.ToLower(s)
-	var out strings.Builder
-	out.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		if matchLen := matchSecretPrefixAt(lower, i); matchLen > 0 {
-			out.WriteString(s[i : i+matchLen])
-			valStart := i + matchLen
-			valEnd := valStart
-			for valEnd < len(s) && !isSecretValDelim(s[valEnd]) {
-				valEnd++
-			}
-			if valEnd > valStart {
-				out.WriteString(redactedPlaceholder)
-			}
-			i = valEnd
-			continue
-		}
-		out.WriteByte(s[i])
-		i++
-	}
-	return out.String()
-}
-
-func matchSecretPrefixAt(lower string, idx int) int {
-	if idx > 0 && !isSecretKeyBoundary(lower[idx-1]) {
-		return 0
-	}
-	for _, prefix := range []string{
-		"password=", "passwd=", "pwd=", "secret=", "token=", "apikey=", "api_key=", "bearer ",
-	} {
-		if strings.HasPrefix(lower[idx:], prefix) {
-			return len(prefix)
-		}
-	}
-	return 0
-}
-
-func isSecretKeyBoundary(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', ';', '&', '?', ',', '"', '\'', '(', '[', ':':
-		return true
-	default:
-		return false
-	}
-}
-
-func isSecretValDelim(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', ';', '&', ',', '"', '\'', ')', ']':
-		return true
-	default:
-		return false
-	}
-}
-
-func redactConfigAuditEntries(entries []audit.ConfigEntry) []audit.ConfigEntry {
-	out := make([]audit.ConfigEntry, len(entries))
-	for i, e := range entries {
-		if e.Badge != "" {
-			e.Badge = redactedPlaceholder
-		}
-		if e.Details != "" {
-			e.Details = redactedPlaceholder
-		}
-		out[i] = e
-	}
-	return out
-}
-
-func redactTerminalAuditEntries(entries []audit.TerminalEntry) []audit.TerminalEntry {
-	out := make([]audit.TerminalEntry, len(entries))
-	for i, e := range entries {
-		if e.Badge != "" {
-			e.Badge = redactedPlaceholder
-		}
-		if e.Raw != "" {
-			e.Raw = redactedPlaceholder
-		}
-		out[i] = e
-	}
-	return out
-}
-
-func collectDiagnosticBundle(ctx context.Context, r stateReader, now time.Time, limit int, redactPII bool) ([]bundleFile, bundleMeta) {
+func collectDiagnosticBundle(ctx context.Context, r stateReader, now time.Time, limit int, redactPII bool) ([]bundle.File, bundleMeta) {
 	errs := make(map[string]string)
-	var files []bundleFile
+	var files []bundle.File
 
 	if cl, ok := r.(*control.Client); ok {
 		ping, err := cl.Ping(ctx)
-		addBundleJSON(&files, errs, "ping.json", ping, err)
+		bundle.AppendJSON(&files, errs, "ping.json", ping, err)
 	}
 	terms, err := r.ListTerminals(ctx)
-	addBundleJSON(&files, errs, "terminals.json", terms, err)
+	bundle.AppendJSON(&files, errs, "terminals.json", terms, err)
 
 	ords, err := r.ListOrders(ctx)
-	addBundleJSON(&files, errs, "orders.json", ords, err)
+	bundle.AppendJSON(&files, errs, "orders.json", ords, err)
 
 	dbCfg, err := r.DBConfig(ctx)
-	addBundleJSON(&files, errs, "db_config.json", dbCfg, err)
+	bundle.AppendJSON(&files, errs, "db_config.json", dbCfg, err)
 
 	dbHealth, err := r.DBHealth(ctx)
-	addBundleJSON(&files, errs, "db_health.json", dbHealth, err)
+	bundle.AppendJSON(&files, errs, "db_health.json", dbHealth, err)
 
 	recStatus, err := r.RecordingStatus(ctx)
-	addBundleJSON(&files, errs, "recording_status.json", recStatus, err)
+	bundle.AppendJSON(&files, errs, "recording_status.json", recStatus, err)
 
 	audStatus, err := r.AuditStatus(ctx)
-	addBundleJSON(&files, errs, "audit_status.json", audStatus, err)
+	bundle.AppendJSON(&files, errs, "audit_status.json", audStatus, err)
 
 	if limit > 0 {
 		cfgEntries, cerr := r.AuditConfigEntries(ctx, "", limit, "", "", "")
 		if cerr == nil && redactPII {
-			cfgEntries = redactConfigAuditEntries(cfgEntries)
+			cfgEntries = bundle.RedactConfigAuditEntries(cfgEntries)
 		}
-		addBundleJSON(&files, errs, "audit_changes.json", cfgEntries, cerr)
+		bundle.AppendJSON(&files, errs, "audit_changes.json", cfgEntries, cerr)
 
 		termEntries, terr := r.AuditTerminalEntries(ctx, "", limit, "", "", "")
 		if terr == nil && redactPII {
-			termEntries = redactTerminalAuditEntries(termEntries)
+			termEntries = bundle.RedactTerminalAuditEntries(termEntries)
 		}
-		addBundleJSON(&files, errs, "audit_bookings.json", termEntries, terr)
+		bundle.AppendJSON(&files, errs, "audit_bookings.json", termEntries, terr)
 	}
 
 	meta := bundleMeta{
@@ -313,36 +152,4 @@ func collectDiagnosticBundle(ctx context.Context, r stateReader, now time.Time, 
 		meta.Errors = errs
 	}
 	return files, meta
-}
-
-func buildTarGzBundle(files []bundleFile, modTime time.Time) ([]byte, error) {
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gw)
-	for _, f := range files {
-		hdr := &tar.Header{
-			Name:    f.name,
-			Mode:    bundleFilePerm,
-			Size:    int64(len(f.data)),
-			ModTime: modTime,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			_ = tw.Close()
-			_ = gw.Close()
-			return nil, fmt.Errorf("write tar header %q: %w", f.name, err)
-		}
-		if _, err := tw.Write(f.data); err != nil {
-			_ = tw.Close()
-			_ = gw.Close()
-			return nil, fmt.Errorf("write tar body %q: %w", f.name, err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		_ = gw.Close()
-		return nil, fmt.Errorf("close tar writer: %w", err)
-	}
-	if err := gw.Close(); err != nil {
-		return nil, fmt.Errorf("close gzip writer: %w", err)
-	}
-	return buf.Bytes(), nil
 }

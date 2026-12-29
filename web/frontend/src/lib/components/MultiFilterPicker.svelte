@@ -27,6 +27,26 @@
 
   let open = $state(false);
   let search = $state('');
+  let rootEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && rootEl && !rootEl.contains(target)) {
+        open = false;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') open = false;
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   const visibleOptions = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -45,7 +65,7 @@
   }
 </script>
 
-<div class="relative">
+<div bind:this={rootEl} class="relative">
   <button
     type="button"
     onclick={() => {

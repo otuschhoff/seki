@@ -4,17 +4,32 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"os/signal"
+	"runtime/debug"
 	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 )
 
-const windowsServiceName = "sekid"
+const (
+	windowsServiceName   = "sekid"
+	winServiceErrorEvent = 3001
+)
 
 type winService struct {
 	run func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error
+}
+
+func reportWindowsServiceError(err error) {
+	slog.Error("Windows service fatal error", "service", windowsServiceName, "err", err)
+	if el, openErr := eventlog.Open(windowsServiceName); openErr == nil {
+		_ = el.Error(winServiceErrorEvent, fmt.Sprintf("%s fatal error: %v", windowsServiceName, err))
+		_ = el.Close()
+	}
 }
 
 func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
@@ -27,6 +42,11 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 	var stopping atomic.Bool
 	errCh := make(chan error, 1)
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				errCh <- fmt.Errorf("panic in %s service: %v\n%s", windowsServiceName, rec, string(debug.Stack()))
+			}
+		}()
 		errCh <- s.run(ctx, func(_ string, _ func(context.Context) error) {
 			// Guard against sending SERVICE_RUNNING after SCM already
 			// transitioned to SERVICE_STOP_PENDING during startup.
@@ -46,16 +66,20 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 				stopping.Store(true)
 				status <- svc.Status{State: svc.StopPending}
 				cancel()
-				<-errCh
+				if err := <-errCh; err != nil {
+					reportWindowsServiceError(err)
+				}
 				status <- svc.Status{State: svc.Stopped}
 				return false, 0
 			}
 		case err := <-errCh:
 			stopping.Store(true)
-			status <- svc.Status{State: svc.Stopped}
 			if err != nil {
+				reportWindowsServiceError(err)
+				status <- svc.Status{State: svc.Stopped}
 				return false, 1
 			}
+			status <- svc.Status{State: svc.Stopped}
 			return false, 0
 		}
 	}

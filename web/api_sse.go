@@ -84,6 +84,11 @@ func startSSEHeartbeat(
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if recover() != nil {
+				cancel()
+			}
+		}()
 		ticker := time.NewTicker(sseHeartbeatInterval)
 		defer ticker.Stop()
 		for {

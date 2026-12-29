@@ -29,6 +29,7 @@ const (
 	oidcClockSkew        = 2 * time.Minute
 	oidcJWTPartCount     = 3
 	oidcLoginCookieName  = "seki_oidc_bind"
+	oidcMaxErrorCodeLen  = 64
 )
 
 // OIDCOptions configures [NewOIDCHandler].
@@ -96,6 +97,12 @@ type oidcIDTokenClaims struct {
 	Groups            []string        `json:"groups"`
 }
 
+type oidcMetaFlight struct {
+	done chan struct{}
+	doc  oidcDiscoveryDoc
+	err  error
+}
+
 // OIDCHandler implements Microsoft Entra ID OpenID Connect Authorization Code
 // flow with PKCE (S256), RS256 JWKS verification, single-use login state bound
 // to an HttpOnly cookie, and Entra App Role RBAC mapping.
@@ -109,6 +116,7 @@ type OIDCHandler struct {
 	doc         oidcDiscoveryDoc
 	keys        map[string]*rsa.PublicKey
 	metaExpires time.Time
+	metaFlight  *oidcMetaFlight
 
 	loginMu       sync.Mutex
 	pendingLogins map[string]oidcPendingLogin
@@ -210,7 +218,7 @@ func (h *OIDCHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	h.clearLoginBindCookie(w)
 	q := r.URL.Query()
-	if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {
+	if errCode := sanitizeOIDCErrorCode(q.Get("error")); errCode != "" {
 		http.Error(w, "OIDC authentication failed: "+errCode, http.StatusUnauthorized)
 		return
 	}
@@ -242,7 +250,7 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := ResolveRole(append(claims.Roles, claims.Groups...), h.opts.AdminRoles, h.opts.ViewerRoles)
+	role := ResolveRole(slices.Concat(claims.Roles, claims.Groups), h.opts.AdminRoles, h.opts.ViewerRoles)
 	if role == RoleNone {
 		http.Error(w, ErrForbidden.Error(), http.StatusForbidden)
 		return
@@ -298,6 +306,25 @@ func (h *OIDCHandler) clearLoginBindCookie(w http.ResponseWriter) {
 	})
 }
 
+func sanitizeOIDCErrorCode(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), oidcMaxErrorCodeLen))
+	for i := range len(trimmed) {
+		ch := trimmed[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			b.WriteByte(ch)
+			if b.Len() >= oidcMaxErrorCodeLen {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
 func (h *OIDCHandler) storePendingLogin(state string, entry oidcPendingLogin) {
 	now := h.now().UTC()
 	h.loginMu.Lock()
@@ -308,9 +335,21 @@ func (h *OIDCHandler) storePendingLogin(state string, entry oidcPendingLogin) {
 		}
 	}
 	if len(h.pendingLogins) >= oidcMaxPendingLogins {
-		for k := range h.pendingLogins {
-			delete(h.pendingLogins, k)
-			break
+		// Evict the earliest-expiring pending login deterministically (FIFO/LRU).
+		var (
+			evictKey string
+			evictExp time.Time
+			found    bool
+		)
+		for k, v := range h.pendingLogins {
+			if !found || v.expiresAt.Before(evictExp) {
+				evictKey = k
+				evictExp = v.expiresAt
+				found = true
+			}
+		}
+		if found {
+			delete(h.pendingLogins, evictKey)
 		}
 	}
 	h.pendingLogins[state] = entry
@@ -339,31 +378,52 @@ func (h *OIDCHandler) discovery(ctx context.Context, forceRefresh bool) (oidcDis
 		h.metaMu.Unlock()
 		return doc, nil
 	}
+	if fl := h.metaFlight; fl != nil {
+		h.metaMu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.doc, fl.err
+		case <-ctx.Done():
+			return oidcDiscoveryDoc{}, fmt.Errorf("wait for OIDC discovery: %w", ctx.Err())
+		}
+	}
+	fl := &oidcMetaFlight{done: make(chan struct{})}
+	h.metaFlight = fl
 	h.metaMu.Unlock()
 
+	doc, keys, err := h.fetchDiscoveryAndJWKS(ctx)
+	h.metaMu.Lock()
+	if err == nil {
+		h.doc = doc
+		h.keys = keys
+		h.metaExpires = h.now().UTC().Add(oidcMetadataCacheTTL)
+	}
+	fl.doc = doc
+	fl.err = err
+	h.metaFlight = nil
+	close(fl.done)
+	h.metaMu.Unlock()
+	return doc, err
+}
+
+func (h *OIDCHandler) fetchDiscoveryAndJWKS(ctx context.Context) (oidcDiscoveryDoc, map[string]*rsa.PublicKey, error) {
 	docURL := h.opts.IssuerURL + "/.well-known/openid-configuration"
 	var doc oidcDiscoveryDoc
 	if err := h.fetchJSON(ctx, docURL, &doc); err != nil {
-		return oidcDiscoveryDoc{}, fmt.Errorf("fetch OIDC discovery: %w", err)
+		return oidcDiscoveryDoc{}, nil, fmt.Errorf("fetch OIDC discovery: %w", err)
 	}
 	if doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKSURI == "" {
-		return oidcDiscoveryDoc{}, errors.New("incomplete OIDC discovery document")
+		return oidcDiscoveryDoc{}, nil, errors.New("incomplete OIDC discovery document")
 	}
 	var jwks oidcJWKS
 	if err := h.fetchJSON(ctx, doc.JWKSURI, &jwks); err != nil {
-		return oidcDiscoveryDoc{}, fmt.Errorf("fetch OIDC JWKS: %w", err)
+		return oidcDiscoveryDoc{}, nil, fmt.Errorf("fetch OIDC JWKS: %w", err)
 	}
 	keys := parseRSAJWKS(jwks)
 	if len(keys) == 0 {
-		return oidcDiscoveryDoc{}, errors.New("OIDC JWKS contains no usable RS256 public keys")
+		return oidcDiscoveryDoc{}, nil, errors.New("OIDC JWKS contains no usable RS256 public keys")
 	}
-
-	h.metaMu.Lock()
-	h.doc = doc
-	h.keys = keys
-	h.metaExpires = now.Add(oidcMetadataCacheTTL)
-	h.metaMu.Unlock()
-	return doc, nil
+	return doc, keys, nil
 }
 
 func (h *OIDCHandler) lookupKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {

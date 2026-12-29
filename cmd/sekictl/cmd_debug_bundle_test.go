@@ -17,6 +17,7 @@ import (
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/internal/bundle"
 )
 
 func readTarGzEntries(t *testing.T, path string) map[string][]byte {
@@ -163,10 +164,10 @@ func TestSanitizeBundleErrorRedactsCredentials(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		var files []bundleFile
+		var files []bundle.File
 		errs := make(map[string]string)
-		addBundleJSON(&files, errs, "db_health.json", nil, os.ErrInvalid)
-		got := sanitizeBundleError(tc.in)
+		bundle.AppendJSON(&files, errs, "db_health.json", nil, os.ErrInvalid)
+		got := bundle.SanitizeError(tc.in)
 		for _, sec := range tc.secrets {
 			if strings.Contains(got, sec) {
 				t.Errorf("%s: secret %q leaked in %q", tc.name, sec, got)
