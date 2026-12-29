@@ -53,6 +53,7 @@ type NetworkTransport struct {
 	logger *slog.Logger
 
 	mu            sync.Mutex
+	started       bool
 	ln            net.Listener
 	sem           chan struct{}
 	cancel        context.CancelFunc
@@ -90,16 +91,20 @@ func (t *NetworkTransport) BookingAddr() net.Addr {
 }
 
 // Start creates StagingDir and starts the UTF-16BE TCP :3005 booking receiver if configured.
+// Calling Start more than once while running is a safe no-op.
 func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) error {
 	if err := os.MkdirAll(t.cfg.StagingDir, fsutil.DirPerm); err != nil {
 		return fmt.Errorf("create staging dir %q: %w", t.cfg.StagingDir, err)
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.started {
+		return nil
+	}
 	runCtx, cancel := context.WithCancel(ctx)
-	t.cancel = cancel
-	t.mu.Unlock()
-
 	if strings.TrimSpace(t.cfg.BookingListen) == "" {
+		t.cancel = cancel
+		t.started = true
 		return nil
 	}
 	var lc net.ListenConfig
@@ -108,11 +113,13 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 		cancel()
 		return fmt.Errorf("listen booking receiver %q: %w", t.cfg.BookingListen, err)
 	}
-	t.mu.Lock()
+	t.cancel = cancel
 	t.ln = ln
-	t.mu.Unlock()
+	t.started = true
 
 	t.logger.InfoContext(ctx, "listening for Seki live bookings (UTF-16BE)", "addr", ln.Addr().String())
+	// Register acceptLoop with t.wg while holding t.mu so concurrent Stop()
+	// cannot race wg.Wait() against wg.Add(1).
 	t.wg.Go(func() {
 		t.acceptLoop(runCtx, ln, onBooking)
 	})
@@ -120,12 +127,14 @@ func (t *NetworkTransport) Start(ctx context.Context, onBooking BookingHandler) 
 }
 
 // Stop closes the TCP :3005 booking listener, pooled TCP :3001 Helper connection,
-// and waits for active connections to exit.
+// and waits for active connections to exit. Safe to call multiple times.
 func (t *NetworkTransport) Stop(_ context.Context) error {
 	t.mu.Lock()
 	cancel := t.cancel
+	t.cancel = nil
 	ln := t.ln
 	t.ln = nil
+	t.started = false
 	t.mu.Unlock()
 
 	if cancel != nil {

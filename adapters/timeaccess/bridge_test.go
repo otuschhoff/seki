@@ -403,6 +403,49 @@ func TestInMemoryTransportDefaultsTimeoutAndClearsDaemonOnStop(t *testing.T) {
 	}
 }
 
+func TestNetworkTransportIdempotentStartAndConcurrentStop(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig(ModeNetwork)
+	cfg.StagingDir = t.TempDir()
+	cfg.BookingListen = "127.0.0.1:0"
+	nt := NewNetworkTransport(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if err := nt.Start(t.Context(), nil); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	addr1 := nt.BookingAddr()
+	if addr1 == nil {
+		t.Fatal("expected non-nil BookingAddr after Start")
+	}
+	// Second Start while running must be an idempotent no-op keeping the same listener.
+	if err := nt.Start(t.Context(), nil); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if addr2 := nt.BookingAddr(); addr2 == nil || addr2.String() != addr1.String() {
+		t.Fatalf("second Start replaced listener: got %v, want %v", addr2, addr1)
+	}
+	if err := nt.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if nt.BookingAddr() != nil {
+		t.Fatal("expected nil BookingAddr after Stop")
+	}
+
+	// Concurrent Start/Stop cycles must never race WaitGroup.Add against WaitGroup.Wait.
+	for range 6 {
+		nt2 := NewNetworkTransport(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done := make(chan struct{})
+		go func() {
+			_ = nt2.Start(t.Context(), nil)
+			close(done)
+		}()
+		_ = nt2.Stop(t.Context())
+		<-done
+		_ = nt2.Stop(t.Context())
+	}
+}
+
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
