@@ -9,10 +9,10 @@ import (
 func TestBuildWindowsPipeSDDLConformity(t *testing.T) {
 	t.Parallel()
 
-	// Empty list returns hardened default SDDL unchanged.
+	// Empty list returns hardened default SDDL unchanged (never uses CO placeholder).
 	got, err := buildWindowsPipeSDDL(nil, nil)
-	if err != nil || got != baseWindowsPipeSDDL {
-		t.Fatalf("empty accounts = (%q, %v), want (%q, nil)", got, err, baseWindowsPipeSDDL)
+	if err != nil || got != baseWindowsPipeSDDL || strings.Contains(got, ";;;CO)") {
+		t.Fatalf("empty accounts = (%q, %v), want (%q, nil) without CO", got, err, baseWindowsPipeSDDL)
 	}
 
 	// Account names resolve via resolver, explicit SIDs pass through, duplicates deduplicate.

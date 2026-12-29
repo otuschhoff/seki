@@ -5,10 +5,14 @@ import (
 	"strings"
 )
 
-// baseWindowsPipeSDDL restricts Windows Named Pipe access to BUILTIN\Administrators (BA),
-// NT AUTHORITY\SYSTEM (SY), and CREATOR OWNER (CO) by default.
+// baseWindowsPipeSDDL restricts Windows Named Pipe access to BUILTIN\Administrators (BA)
+// and NT AUTHORITY\SYSTEM (SY) by default. Note that CREATOR OWNER (CO / S-1-3-0)
+// is intentionally NOT used because Windows only expands CO for inherited child
+// objects; non-admin service accounts (such as CORP\svc_seki) must have their
+// explicit process token SID included so go-winio's subsequent CreateNamedPipe
+// instance calls succeed.
 const (
-	baseWindowsPipeSDDL       = "D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;CO)"
+	baseWindowsPipeSDDL       = "D:P(A;;GA;;;BA)(A;;GA;;;SY)"
 	minWindowsSIDParts        = 2
 	maxWindowsSIDLen          = 184
 	maxWindowsSIDComponentLen = 10

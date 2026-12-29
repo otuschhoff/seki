@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -54,9 +55,30 @@ func lookupWindowsAccountSID(account string) (string, error) {
 	return sid.String(), nil
 }
 
+func currentWindowsUserSID() (string, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", fmt.Errorf("GetTokenUser: %w", err)
+	}
+	if user == nil || user.User.Sid == nil {
+		return "", errors.New("current process token user SID is unavailable")
+	}
+	return user.User.Sid.String(), nil
+}
+
 func listenIPC(_ context.Context, endpoint string, allowedAccounts []string) (net.Listener, error) {
 	pipePath := normalizeWindowsPipeEndpoint(endpoint)
-	sddl, err := buildWindowsPipeSDDL(allowedAccounts, lookupWindowsAccountSID)
+	ownerSID, err := currentWindowsUserSID()
+	if err != nil {
+		return nil, fmt.Errorf("resolve current Windows user SID for %q: %w", pipePath, err)
+	}
+	// Always include the current process user SID explicitly so unprivileged
+	// service accounts can create subsequent go-winio pipe instances on Accept().
+	accounts := make([]string, 0, 1+len(allowedAccounts))
+	accounts = append(accounts, ownerSID)
+	accounts = append(accounts, allowedAccounts...)
+
+	sddl, err := buildWindowsPipeSDDL(accounts, lookupWindowsAccountSID)
 	if err != nil {
 		return nil, fmt.Errorf("build windows named pipe ACL for %q: %w", pipePath, err)
 	}
