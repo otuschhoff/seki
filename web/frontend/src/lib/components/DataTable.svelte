@@ -296,7 +296,7 @@
   };
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-900/70">
+<div class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-900/70">
   <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
     <div class="flex min-w-[200px] flex-1 items-center gap-2">
       <div class="relative flex-1 max-w-sm">

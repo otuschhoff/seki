@@ -178,9 +178,18 @@
     role="separator"
     aria-orientation="vertical"
     aria-label="Resize sidebar"
+    title="Drag to resize sidebar (double-click to reset)"
     onpointerdown={startResize}
-    class={`absolute right-0 top-0 h-full w-1 cursor-col-resize transition-colors ${
-      resizing ? 'bg-sky-400' : 'hover:bg-sky-500/50'
+    ondblclick={() => {
+      width = 240;
+      try {
+        localStorage.setItem(STORAGE_KEY, '240');
+      } catch {
+        // Ignore storage errors.
+      }
+    }}
+    class={`absolute right-0 top-0 h-full w-1.5 cursor-col-resize transition-colors ${
+      resizing ? 'bg-sky-400' : 'hover:bg-sky-500/60'
     }`}
   ></div>
 </aside>

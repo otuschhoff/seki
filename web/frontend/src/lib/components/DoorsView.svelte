@@ -4,6 +4,7 @@
   import { api } from '../api';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
+  import DetailPane from './DetailPane.svelte';
   import DoorModal from './modals/DoorModal.svelte';
 
   interface Props {
@@ -157,7 +158,7 @@
     </div>
   </div>
 
-  <div class="flex min-h-0 flex-1 gap-3">
+  <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
       rows={doors}
       {columns}
@@ -171,7 +172,7 @@
     />
 
     {#if selected}
-      <aside class="w-72 shrink-0 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/80 p-4 text-xs">
+      <DetailPane defaultWidth={320}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">{selected.door_id} · {selected.address}</div>
           <div class="text-slate-400">{selected.name || 'Unnamed door'}</div>
@@ -249,7 +250,7 @@
             </div>
           </div>
         {/if}
-      </aside>
+      </DetailPane>
     {/if}
   </div>
 

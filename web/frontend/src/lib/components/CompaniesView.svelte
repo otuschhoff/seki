@@ -2,6 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import type { CompanySummary, TableColumn } from '../../types';
   import DataTable from './DataTable.svelte';
+  import DetailPane from './DetailPane.svelte';
 
   interface Props {
     companies: CompanySummary[];
@@ -65,7 +66,7 @@
     </button>
   </div>
 
-  <div class="flex min-h-0 flex-1 gap-3">
+  <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
       rows={companies}
       {columns}
@@ -78,7 +79,7 @@
     />
 
     {#if selected}
-      <aside class="flex w-96 shrink-0 flex-col overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/80 p-4 text-xs">
+      <DetailPane defaultWidth={384}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">#{selected.id} · {selected.name}</div>
           <div class="mt-1 font-mono text-[11px] tabular-nums text-slate-400">
@@ -137,7 +138,7 @@
             {/each}
           </div>
         </div>
-      </aside>
+      </DetailPane>
     {/if}
   </div>
 </div>

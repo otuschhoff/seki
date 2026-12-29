@@ -18,6 +18,44 @@
 
   let minLevel = $state('info');
   let component = $state('');
+  let height = $state(176);
+  let resizing = $state(false);
+
+  const HEIGHT_STORAGE_KEY = 'sekiweb.drawerHeight';
+
+  $effect(() => {
+    try {
+      const saved = Number(localStorage.getItem(HEIGHT_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= 110 && saved <= 520) {
+        height = saved;
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  });
+
+  function startResize(e: PointerEvent) {
+    e.preventDefault();
+    resizing = true;
+    const startY = e.clientY;
+    const startHeight = height;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(520, Math.max(110, startHeight + (startY - ev.clientY)));
+      height = next;
+    };
+    const onUp = () => {
+      resizing = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      try {
+        localStorage.setItem(HEIGHT_STORAGE_KEY, String(Math.round(height)));
+      } catch {
+        // Ignore storage errors.
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
 
   const visible = $derived(filterDaemonEvents(events, minLevel, component).slice(-200).reverse());
 
@@ -36,7 +74,19 @@
   }
 </script>
 
-<div class="border-t border-slate-800 bg-slate-900/95">
+<div class="relative border-t border-slate-800 bg-slate-900/95">
+  {#if open}
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize live monitor drawer"
+      title="Drag to resize monitor height"
+      onpointerdown={startResize}
+      class={`absolute left-0 right-0 top-0 h-1.5 -translate-y-1/2 cursor-row-resize transition-colors ${
+        resizing ? 'bg-sky-400' : 'hover:bg-sky-500/60'
+      }`}
+    ></div>
+  {/if}
   <div class="flex items-center justify-between px-3 py-1.5 text-xs">
     <button
       type="button"
@@ -91,7 +141,10 @@
   </div>
 
   {#if open}
-    <div class="h-44 overflow-y-auto border-t border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px]">
+    <div
+      style={`height: ${height}px;`}
+      class="overflow-y-auto border-t border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px]"
+    >
       {#if visible.length === 0}
         <div class="py-6 text-center text-slate-500">Waiting for daemon events...</div>
       {:else}

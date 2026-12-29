@@ -3,6 +3,7 @@
   import type { Order, TableColumn } from '../../types';
   import { formatTimestamp } from '../format';
   import DataTable from './DataTable.svelte';
+  import DetailPane from './DetailPane.svelte';
 
   interface Props {
     orders: Order[];
@@ -52,7 +53,7 @@
     </button>
   </div>
 
-  <div class="flex min-h-0 flex-1 gap-3">
+  <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
       rows={orders}
       {columns}
@@ -65,7 +66,7 @@
     />
 
     {#if selected}
-      <aside class="w-80 shrink-0 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/80 p-4 text-xs">
+      <DetailPane defaultWidth={340}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">{selected.id}</div>
           <div class="text-slate-400">{selected.order_type} · {selected.state}</div>
@@ -84,7 +85,7 @@
             {selected.error_message}
           </div>
         {/if}
-      </aside>
+      </DetailPane>
     {/if}
   </div>
 </div>

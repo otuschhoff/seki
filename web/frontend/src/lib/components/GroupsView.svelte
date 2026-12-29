@@ -10,6 +10,7 @@
   import { api } from '../api';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
+  import DetailPane from './DetailPane.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import GroupModal from './modals/GroupModal.svelte';
   import RuleModal from './modals/RuleModal.svelte';
@@ -187,7 +188,7 @@
     </div>
   </div>
 
-  <div class="flex min-h-0 flex-1 gap-3">
+  <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
       rows={groups}
       {columns}
@@ -200,7 +201,7 @@
     />
 
     {#if selected}
-      <aside class="flex w-96 shrink-0 flex-col overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/80 p-4 text-xs">
+      <DetailPane defaultWidth={384}>
         <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <div class="font-mono text-sm font-semibold text-slate-100">#{selected.id} · {selected.name}</div>
@@ -356,7 +357,7 @@
             </div>
           {/if}
         </div>
-      </aside>
+      </DetailPane>
     {/if}
   </div>
 
