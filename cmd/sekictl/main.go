@@ -40,6 +40,8 @@ const (
 	labelTerminalAddress = "TermProto Address"
 	labelDisabled        = "Disabled"
 	labelConfigured      = "Configured"
+	labelStatus          = "Status"
+	labelError           = "Error"
 
 	simStartupDelay = 150 * time.Millisecond
 	isoDateTimeFmt  = "2006-01-02 15:04:05"
@@ -135,6 +137,8 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 
 	root.AddCommand(
 		newMonitorCmd(opts),
+		newModeCmd(opts),
+		newPendingCmd(opts),
 		newAuditCmd(opts),
 		newBadgesCmd(opts),
 		newGroupsCmd(opts),

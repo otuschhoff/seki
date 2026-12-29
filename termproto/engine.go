@@ -55,7 +55,24 @@ type Engine struct {
 
 	wg             sync.WaitGroup
 	stopped        atomic.Bool
+	readOnly       atomic.Bool
 	droppedPackets atomic.Uint64
+}
+
+// ReadOnly reports whether outbound terminal transmission is currently suppressed.
+func (e *Engine) ReadOnly() bool {
+	return e.readOnly.Load()
+}
+
+// SetReadOnly atomically toggles outbound terminal write suppression across
+// the engine and all running terminal actors at runtime.
+func (e *Engine) SetReadOnly(ro bool) {
+	e.readOnly.Store(ro)
+	e.actorsMu.RLock()
+	for _, actor := range e.actors {
+		actor.readOnly.Store(ro)
+	}
+	e.actorsMu.RUnlock()
 }
 
 // SetRawIOHook registers (or clears if nil) a callback for raw UDP rx/tx capture.
@@ -112,6 +129,7 @@ func NewEngine(cfg config.Config, onBook BookingSink, logger *slog.Logger) (*Eng
 			},
 		},
 	}
+	e.readOnly.Store(cfg.EffectiveTerminalMode() == config.TerminalModeReadOnly)
 
 	savedSeq := loadTerminalSeqState(cfg.DataDir, e.logger)
 	loc := cfg.Location()
@@ -177,7 +195,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.receiveLoop(recvCtx, conn)
 	})
 
-	e.logger.InfoContext(ctx, "termproto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.cfg.ReadOnly)
+	e.logger.InfoContext(ctx, "termproto UDP engine listening", "addr", conn.LocalAddr().String(), "terminals", activeCount, "read_only", e.readOnly.Load())
 	return nil
 }
 
@@ -217,7 +235,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 	actorsSnap := append([]*terminalActor(nil), e.actors...)
 	e.actorsMu.Unlock()
 
-	if modeCmd, ok := OperatingModeCommand(e.cfg.ShutdownMode); ok && !e.cfg.ReadOnly && e.conn.Load() != nil {
+	if modeCmd, ok := OperatingModeCommand(e.cfg.ShutdownMode); ok && !e.readOnly.Load() && e.conn.Load() != nil {
 		e.sendShutdownMode(ctx, actorsSnap, modeCmd)
 	}
 

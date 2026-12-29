@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Register the pure-Go SQL Server driver ("sqlserver") with database/sql.
@@ -32,6 +33,10 @@ type badgeCacheEntry struct {
 	expiresAt time.Time
 }
 
+// SQLTracer receives per-statement SQL execution telemetry (operation name,
+// parameterized SQL text, elapsed duration, row count, and any error).
+type SQLTracer func(op, query string, dur time.Duration, rows int64, err error)
+
 // MSSQLStore implements Store against live SQL Server TimeAccess.
 type MSSQLStore struct {
 	db         *sql.DB
@@ -46,7 +51,30 @@ type MSSQLStore struct {
 	hasFirmen       bool
 	hasAccessGroups bool
 
-	adCache *adclient.UserIndexCache
+	adCache   *adclient.UserIndexCache
+	sqlTracer atomic.Pointer[SQLTracer]
+}
+
+// SetSQLTracer installs or clears the callback invoked after every SQL query or
+// exec performed by s. Passing nil disables tracing with zero allocations.
+func (s *MSSQLStore) SetSQLTracer(fn SQLTracer) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.sqlTracer.Store(nil)
+		return
+	}
+	s.sqlTracer.Store(&fn)
+}
+
+func (s *MSSQLStore) traceSQL(op, query string, started time.Time, rows int64, err error) {
+	if s == nil {
+		return
+	}
+	if ptr := s.sqlTracer.Load(); ptr != nil && *ptr != nil {
+		(*ptr)(op, query, time.Since(started), rows, err)
+	}
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -98,9 +126,12 @@ func (s *MSSQLStore) Ping(ctx context.Context) error {
 	if s.db == nil {
 		return errors.New("timeaccess: sql.DB is nil")
 	}
+	started := time.Now()
 	pingCtx, cancel := context.WithTimeout(ctx, sqlPingTimeout)
 	defer cancel()
-	if err := s.db.PingContext(pingCtx); err != nil {
+	err := s.db.PingContext(pingCtx)
+	s.traceSQL("Ping", "PING", started, 0, err)
+	if err != nil {
 		return fmt.Errorf("ping sqlserver: %w", err)
 	}
 	return nil
@@ -126,12 +157,14 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 	}
 	defer cancel()
 
+	started := time.Now()
 	const q = `SELECT TEINDEX, COALESCE(TEBEZ,''), COALESCE(TELINIE,''), COALESCE(TENR,''),
 		COALESCE(TEART,''), TEAKTIV, COALESCE(TESTAMM,0), COALESCE(TEZUTRITT,0),
 		COALESCE(TECOM,''), COALESCE(TEGRUPPE,'')
 		FROM dbo.TERMINALS WHERE TEAKTIV <> 0 ORDER BY TEINDEX`
 	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
+		s.traceSQL("LoadActiveTerminals", q, started, 0, err)
 		return nil, fmt.Errorf("query TERMINALS: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -148,7 +181,9 @@ func (s *MSSQLStore) LoadActiveTerminals(ctx context.Context) ([]Terminal, error
 		t.AccessEnabled = zutritt != 0
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	rerr := rows.Err()
+	s.traceSQL("LoadActiveTerminals", q, started, int64(len(out)), rerr)
+	return out, rerr
 }
 
 // LoadActiveEmployees queries current dbo.PERSONAL badge records, chunking
@@ -209,8 +244,10 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 	}
 	q += " ORDER BY P1.PEFINR, P1.PENR"
 
+	started := time.Now()
 	rows, err := s.db.QueryContext(qCtx, q, args...)
 	if err != nil {
+		s.traceSQL("LoadActiveEmployees", q, started, 0, err)
 		return nil, fmt.Errorf("query PERSONAL: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -221,6 +258,7 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 		var penr float64
 		var aktiv, tarif int
 		if err := rows.Scan(&e.CompanyID, &penr, &e.BadgeID, &e.SequenceNo, &e.DisplayName, &e.AccessGroup, &e.PIN, &aktiv, &e.TerminalGroupID, &tarif); err != nil {
+			s.traceSQL("LoadActiveEmployees", q, started, int64(len(out)), err)
 			return nil, fmt.Errorf("scan PERSONAL: %w", err)
 		}
 		empNo, err := safeFloatToInt(penr)
@@ -235,8 +273,10 @@ func (s *MSSQLStore) loadActiveEmployeesBatch(ctx context.Context, filter []Badg
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
+		s.traceSQL("LoadActiveEmployees", q, started, int64(len(out)), err)
 		return nil, err
 	}
+	s.traceSQL("LoadActiveEmployees", q, started, int64(len(out)), nil)
 	s.refreshBadgeCache(out, len(filter) == 0)
 	return out, nil
 }
@@ -267,8 +307,10 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 			WHERE Z2.ZUGUELTIG <= GETDATE() AND Z2.ZULNR = Z.ZULNR
 		)
 		ORDER BY Z.ZULNR, Z.ZUTERMINAL, Z.ZUVON`
+	started := time.Now()
 	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
+		s.traceSQL("LoadAccessRules", q, started, 0, err)
 		return nil, fmt.Errorf("query ZUTRITT: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -277,6 +319,7 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 	for rows.Next() {
 		var r AccessRule
 		if err := rows.Scan(&r.RuleID, &r.GroupID, &r.GroupCode, &r.TerminalIdx, &r.FromHHMM, &r.ToHHMM, &r.DayMask, &r.SpecialMask, &r.SubReader, &r.ValidFrom); err != nil {
+			s.traceSQL("LoadAccessRules", q, started, int64(len(out)), err)
 			return nil, fmt.Errorf("scan ZUTRITT: %w", err)
 		}
 		r.GroupCode = strings.TrimSpace(r.GroupCode)
@@ -287,7 +330,9 @@ func (s *MSSQLStore) LoadAccessRules(ctx context.Context) ([]AccessRule, error) 
 		r.ValidFrom = strings.TrimSpace(r.ValidFrom)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	rerr := rows.Err()
+	s.traceSQL("LoadAccessRules", q, started, int64(len(out)), rerr)
+	return out, rerr
 }
 
 // LoadAccessGroups queries dbo.ZUTRITTSGRUPPEN for all defined access groups.
@@ -298,11 +343,13 @@ func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error
 	}
 	defer cancel()
 
+	started := time.Now()
 	const q = `SELECT ZGLNR, COALESCE(CONVERT(varchar(16), ZGBEZGR), ''), COALESCE(ZGNAME, ''), COALESCE(ZGLKZ, 0)
 		FROM dbo.ZUTRITTSGRUPPEN
 		ORDER BY ZGLNR`
 	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
+		s.traceSQL("LoadAccessGroups", q, started, 0, err)
 		return nil, fmt.Errorf("query ZUTRITTSGRUPPEN: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -311,13 +358,16 @@ func (s *MSSQLStore) LoadAccessGroups(ctx context.Context) ([]AccessGroup, error
 	for rows.Next() {
 		var g AccessGroup
 		if err := rows.Scan(&g.ID, &g.Code, &g.Name, &g.Deleted); err != nil {
+			s.traceSQL("LoadAccessGroups", q, started, int64(len(out)), err)
 			return nil, fmt.Errorf("scan ZUTRITTSGRUPPEN: %w", err)
 		}
 		g.Code = strings.TrimSpace(g.Code)
 		g.Name = strings.TrimSpace(g.Name)
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	rerr := rows.Err()
+	s.traceSQL("LoadAccessGroups", q, started, int64(len(out)), rerr)
+	return out, rerr
 }
 
 // PopBadgeQueue atomically drains dbo.AUSWEISWARTESCHLANGE using SQL Server
@@ -329,8 +379,11 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 	}
 	defer cancel()
 
-	rows, err := s.db.QueryContext(qCtx, `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`)
+	started := time.Now()
+	const q = `DELETE FROM dbo.AUSWEISWARTESCHLANGE OUTPUT DELETED.AWFINR, DELETED.AWPENR`
+	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
+		s.traceSQL("PopBadgeQueue", q, started, 0, err)
 		return nil, fmt.Errorf("pop AUSWEISWARTESCHLANGE: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -340,6 +393,7 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 		var finr int
 		var penr float64
 		if err := rows.Scan(&finr, &penr); err != nil {
+			s.traceSQL("PopBadgeQueue", q, started, int64(len(out)), err)
 			return nil, fmt.Errorf("scan AUSWEISWARTESCHLANGE: %w", err)
 		}
 		empNo, err := safeFloatToInt(penr)
@@ -348,7 +402,9 @@ func (s *MSSQLStore) PopBadgeQueue(ctx context.Context) ([]BadgeQueueItem, error
 		}
 		out = append(out, BadgeQueueItem{CompanyID: finr, EmployeeNo: empNo})
 	}
-	return out, rows.Err()
+	rerr := rows.Err()
+	s.traceSQL("PopBadgeQueue", q, started, int64(len(out)), rerr)
+	return out, rerr
 }
 
 // PollAndClearFlag atomically clears dbo.FLAGS row flnr if currently TRUE and reports whether it was set.
@@ -359,14 +415,15 @@ func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, erro
 	}
 	defer cancel()
 
-	res, err := s.db.ExecContext(qCtx,
-		`UPDATE dbo.FLAGS SET FLW = 'FALSE' WHERE FLNR = @flnr AND UPPER(FLW) = 'TRUE'`,
-		sql.Named("flnr", flnr),
-	)
+	started := time.Now()
+	const q = `UPDATE dbo.FLAGS SET FLW = 'FALSE' WHERE FLNR = @flnr AND UPPER(FLW) = 'TRUE'`
+	res, err := s.db.ExecContext(qCtx, q, sql.Named("flnr", flnr))
 	if err != nil {
+		s.traceSQL("PollAndClearFlag", q, started, 0, err)
 		return false, fmt.Errorf("poll FLAGS %d: %w", flnr, err)
 	}
 	n, err := res.RowsAffected()
+	s.traceSQL("PollAndClearFlag", q, started, n, err)
 	if err != nil {
 		return false, fmt.Errorf("poll FLAGS %d rows affected: %w", flnr, err)
 	}
@@ -390,6 +447,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	}
 
 	if b.Kind == BookingKindAccess {
+		started := time.Now()
 		const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDTI, ZDB, ZDSUB)
 			VALUES (@finr, @penr, @zeit, @ti, @zdb, 0)`
 		// ZDB=1 indicates access granted; lowercase "a0" or non-'0' ErrorByte (e.g. '9' denied) sets ZDB=0.
@@ -397,13 +455,15 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
 			zdb = 0
 		}
-		if _, err = s.db.ExecContext(qCtx, q,
+		_, err = s.db.ExecContext(qCtx, q,
 			sql.Named("finr", finr),
 			sql.Named("penr", penr),
 			sql.Named("zeit", b.Timestamp),
 			sql.Named("ti", b.TerminalIdx),
 			sql.Named("zdb", zdb),
-		); err != nil {
+		)
+		s.traceSQL("InsertBooking.Access", q, started, 1, err)
+		if err != nil {
 			return fmt.Errorf("insert ZUTRITTSDATEN: %w", err)
 		}
 		return nil
@@ -416,6 +476,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if err != nil || badgeNum < 0 {
 		return fmt.Errorf("parse numeric badge ID %q for BUCHUNGSDATEI: expected non-negative integer", b.BadgeID)
 	}
+	started := time.Now()
 	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
 		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
 	_, err = s.db.ExecContext(qCtx, q,
@@ -427,6 +488,7 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		sql.Named("term", b.TerminalIdx),
 		sql.Named("text", b.Raw),
 	)
+	s.traceSQL("InsertBooking.Time", q, started, 1, err)
 	if err != nil {
 		return fmt.Errorf("insert BUCHUNGSDATEI: %w", err)
 	}
@@ -455,24 +517,28 @@ func (s *MSSQLStore) lookupEmployeeByBadge(ctx context.Context, companyID, badge
 	}
 	defer cancel()
 
+	started := time.Now()
+	const badgeQ = `SELECT TOP 1 PEFINR, PENR FROM dbo.PERSONAL
+		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), CAST(PEAUSWEIS AS bigint)))) IN (@b1, @b2)
+		 ORDER BY PEGUELTIG_AB DESC`
 	var finr int
 	var penr float64
-	err = s.db.QueryRowContext(qCtx,
-		`SELECT TOP 1 PEFINR, PENR FROM dbo.PERSONAL
-		 WHERE LTRIM(RTRIM(CONVERT(varchar(32), CAST(PEAUSWEIS AS bigint)))) IN (@b1, @b2)
-		 ORDER BY PEGUELTIG_AB DESC`,
+	err = s.db.QueryRowContext(qCtx, badgeQ,
 		sql.Named("b1", strings.TrimSpace(badgeID)),
 		sql.Named("b2", badge),
 	).Scan(&finr, &penr)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			s.traceSQL("LookupEmployeeByBadge", badgeQ, started, 0, nil)
 			if c, convErr := strconv.Atoi(strings.TrimSpace(companyID)); convErr == nil {
 				return c, 0, nil
 			}
 			return 0, 0, nil
 		}
+		s.traceSQL("LookupEmployeeByBadge", badgeQ, started, 0, err)
 		return 0, 0, fmt.Errorf("lookup PERSONAL by badge: %w", err)
 	}
+	s.traceSQL("LookupEmployeeByBadge", badgeQ, started, 1, nil)
 	empNo, convErr := safeFloatToInt(penr)
 	if convErr != nil {
 		return 0, 0, fmt.Errorf("invalid PENR %v for badge lookup: %w", penr, convErr)
@@ -532,8 +598,11 @@ func (s *MSSQLStore) WriteEvent(ctx context.Context, level int, msg string) erro
 	}
 	defer cancel()
 
+	started := time.Now()
 	const q = `INSERT INTO dbo.EREIGNIS (Ebene, Datum, Benutzer, Nachricht) VALUES (@lvl, GETDATE(), 'Online', @msg)`
-	if _, err := s.db.ExecContext(qCtx, q, sql.Named("lvl", level), sql.Named("msg", msg)); err != nil {
+	_, err = s.db.ExecContext(qCtx, q, sql.Named("lvl", level), sql.Named("msg", msg))
+	s.traceSQL("WriteEvent", q, started, 1, err)
+	if err != nil {
 		return fmt.Errorf("insert EREIGNIS: %w", err)
 	}
 	return nil

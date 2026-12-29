@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
@@ -342,6 +343,76 @@ func (c *Client) AuditTerminalEntries(ctx context.Context, fileName string, limi
 	var resp AuditTerminalEntriesResponse
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
 	return resp.Entries, err
+}
+
+// AuditSQLEntries fetches SQL query execution audit entries.
+func (c *Client) AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error) {
+	q := url.Values{}
+	if fileName != "" {
+		q.Set("file", fileName)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if opFilter != "" {
+		q.Set("op", opFilter)
+	}
+	if errorsOnly {
+		q.Set("errors_only", "true")
+	}
+	path := "/v1/audit/sql-entries"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var resp AuditSQLEntriesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Entries, err
+}
+
+// TerminalMode queries the daemon's active outbound terminal operating mode.
+func (c *Client) TerminalMode(ctx context.Context) (TerminalModeResponse, error) {
+	var resp TerminalModeResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/mode", nil, &resp)
+	return resp, err
+}
+
+// SetTerminalMode updates the daemon's outbound operating mode at runtime.
+func (c *Client) SetTerminalMode(ctx context.Context, mode string) (TerminalModeResponse, error) {
+	var resp TerminalModeResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/mode", TerminalModeRequest{TerminalMode: mode}, &resp)
+	return resp, err
+}
+
+// ListPendingChanges fetches staged manual-confirm changes (optionally filtered by status).
+func (c *Client) ListPendingChanges(ctx context.Context, status string) ([]seki.PendingChange, error) {
+	path := "/v1/pending"
+	if strings.TrimSpace(status) != "" {
+		path += "?status=" + url.QueryEscape(strings.TrimSpace(status))
+	}
+	var resp PendingChangesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Changes, err
+}
+
+// GetPendingChange fetches one staged manual-confirm change with its full raw record batches.
+func (c *Client) GetPendingChange(ctx context.Context, id string) (seki.PendingChange, error) {
+	var resp seki.PendingChange
+	err := c.doJSON(ctx, http.MethodGet, "/v1/pending/"+url.PathEscape(strings.TrimSpace(id)), nil, &resp)
+	return resp, err
+}
+
+// ApprovePendingChange confirms and transmits a staged manual-confirm change to terminals.
+func (c *Client) ApprovePendingChange(ctx context.Context, id, note string) (seki.PendingChange, error) {
+	var resp seki.PendingChange
+	err := c.doJSON(ctx, http.MethodPost, "/v1/pending/"+url.PathEscape(strings.TrimSpace(id))+"/approve", PendingDecisionRequest{Note: note}, &resp)
+	return resp, err
+}
+
+// RejectPendingChange discards a staged manual-confirm change without transmitting it.
+func (c *Client) RejectPendingChange(ctx context.Context, id, note string) (seki.PendingChange, error) {
+	var resp seki.PendingChange
+	err := c.doJSON(ctx, http.MethodPost, "/v1/pending/"+url.PathEscape(strings.TrimSpace(id))+"/reject", PendingDecisionRequest{Note: note}, &resp)
+	return resp, err
 }
 
 // CreateTerminal appends a terminal config entry, validates/persists seki.yaml, and hot-reloads sekid.

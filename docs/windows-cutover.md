@@ -209,6 +209,29 @@ Cutover sequence during a maintenance window:
    `consecutive_timeouts`, `last_ack_rtt_ms`, `udp_dropped_packets`,
    `buffer_pending_bookings`) is flowing into your dashboards/alerts.
 
+### Safe Cutover Modes & Post-Mortem Logging
+
+`sekid` supports three runtime-switchable outbound operating modes (`terminal_mode` in `seki.yaml` or `--terminal-mode` on `sekid`):
+
+- **`read-only`**: Receives live terminal `Status` / `DataEight` swipes (echoes `LivePulse` / `DataEightAck` and persists swipes to SQL) while suppressing all outbound controller writes and SQL `FLAGS`/`AUSWEISWARTESCHLANGE` polling.
+- **`manual-confirm`**: Same outbound safety as `read-only` by default, except any outbound provisioning sync, clock/DST update, commit, or terminal reset is staged into the **Pending Changes** queue with its exact raw TermProto wire records. Operators can inspect every record and approve or reject it via `sekictl pending list|show|approve|reject` or the `sekiweb` **Pending Changes** view.
+- **`active`**: Autonomous live operation.
+
+Switch modes live without restarting `sekid` or dropping controller sessions:
+```powershell
+& "C:\Program Files\seki\sekictl.exe" mode set manual-confirm
+& "C:\Program Files\seki\sekictl.exe" pending list
+& "C:\Program Files\seki\sekictl.exe" pending show chg-1 --raw
+& "C:\Program Files\seki\sekictl.exe" pending approve chg-1 --note "verified badge update"
+```
+
+For full post-mortem capture during cutover, enable raw UDP capture and all three daily NDJSON audit streams (config changes, terminal events, and parameterized SQL query telemetry) in `seki.yaml` or at runtime without restarting:
+```powershell
+& "C:\Program Files\seki\sekictl.exe" debug record config --enable
+& "C:\Program Files\seki\sekictl.exe" audit config --config-enable --terminal-enable --sql-enable
+& "C:\Program Files\seki\sekictl.exe" audit sql --limit 50
+```
+
 ---
 
 ## Optional: Installing `sekiweb.exe` as a Windows Service

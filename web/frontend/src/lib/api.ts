@@ -4,6 +4,7 @@ import type {
   AccessRuleConfigInput,
   AuditConfigEntry,
   AuditFileInfo,
+  AuditSQLEntry,
   AuditStatus,
   AuditTerminalEntry,
   AuthProviders,
@@ -14,6 +15,7 @@ import type {
   DoorInfo,
   Identity,
   Order,
+  PendingChange,
   PingResponse,
   RecorderEntry,
   RecorderFileInfo,
@@ -22,6 +24,8 @@ import type {
   TableExportFormat,
   TerminalConfigInput,
   TerminalInfo,
+  TerminalMode,
+  TerminalModeResponse,
   TerminalProbeResult,
   TerminalResetResponse
 } from '../types';
@@ -105,6 +109,18 @@ export const api = {
   me: () => requestJSON<Identity>('GET', '/api/v1/me'),
   logout: () => requestJSON<{ status: string }>('POST', '/auth/logout'),
   ping: () => getJSON<PingResponse>('/api/v1/ping'),
+  terminalMode: () => getJSON<TerminalModeResponse>('/api/v1/mode'),
+  setTerminalMode: (terminal_mode: TerminalMode) =>
+    requestJSON<TerminalModeResponse>('POST', '/api/v1/mode', { terminal_mode }),
+  pendingChanges: (status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return getJSON<{ changes: PendingChange[] }>(`/api/v1/pending${qs}`).then((r) => r.changes ?? []);
+  },
+  pendingChange: (id: string) => getJSON<PendingChange>(`/api/v1/pending/${encodeURIComponent(id)}`),
+  approvePendingChange: (id: string, note = '') =>
+    requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/approve`, { note }),
+  rejectPendingChange: (id: string, note = '') =>
+    requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/reject`, { note }),
   terminals: () => getJSON<{ terminals: TerminalInfo[] }>('/api/v1/terminals').then((r) => r.terminals ?? []),
   terminal: (id: string) => getJSON<TerminalInfo>(`/api/v1/terminals/${encodeURIComponent(id)}`),
   probeTerminals: (id?: string) => {
@@ -132,7 +148,7 @@ export const api = {
     return getJSON<{ entries: RecorderEntry[] }>(`/api/v1/recording/entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
   },
   auditStatus: () => getJSON<AuditStatus>('/api/v1/audit/status'),
-  setAuditConfig: (body: { config_enabled?: boolean; terminal_enabled?: boolean; max_bytes?: number }) =>
+  setAuditConfig: (body: { config_enabled?: boolean; terminal_enabled?: boolean; sql_enabled?: boolean; max_bytes?: number }) =>
     requestJSON<AuditStatus>('POST', '/api/v1/audit/config', body),
   auditFiles: (stream?: string) => {
     const qs = stream ? `?stream=${encodeURIComponent(stream)}` : '';
@@ -157,6 +173,15 @@ export const api = {
     if (params.type) q.set('type', params.type);
     const qs = q.toString();
     return getJSON<{ entries: AuditTerminalEntry[] }>(`/api/v1/audit/terminal-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
+  },
+  auditSQLEntries: (params: { file?: string; limit?: number; op?: string; errors_only?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params.file) q.set('file', params.file);
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.op) q.set('op', params.op);
+    if (params.errors_only) q.set('errors_only', 'true');
+    const qs = q.toString();
+    return getJSON<{ entries: AuditSQLEntry[] }>(`/api/v1/audit/sql-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
   },
   createTerminal: (body: TerminalConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/terminals', body),
   updateTerminal: (id: string, body: TerminalConfigInput) =>

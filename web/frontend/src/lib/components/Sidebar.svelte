@@ -12,6 +12,7 @@
     Route,
     Search,
     Shield,
+    ShieldCheck,
     Users
   } from '@lucide/svelte';
   import type { NavSection } from '../../types';
@@ -27,6 +28,7 @@
       groups: number;
       companies: number;
       badges: number;
+      pending: number;
       orders: number;
     };
     version?: string;
@@ -97,6 +99,7 @@
     {
       group: 'Operations',
       items: [
+        { id: 'pending', label: 'Pending Changes', icon: ShieldCheck, badge: () => (counts.pending > 0 ? String(counts.pending) : '') },
         { id: 'orders', label: 'Orders', icon: ListChecks, badge: () => String(counts.orders) },
         { id: 'database', label: 'SQL & Sync', icon: Database }
       ]

@@ -59,6 +59,8 @@ func ListFilesInDir(dir, stream string) ([]FileInfo, error) {
 			st = StreamConfig
 		case strings.HasPrefix(name, terminalPrefix):
 			st = StreamTerminal
+		case strings.HasPrefix(name, sqlPrefix):
+			st = StreamSQL
 		default:
 			continue
 		}
@@ -106,6 +108,29 @@ func ReadTerminalEntriesFromDir(dir, fileName string, limit int, terminal, badge
 			return e.TerminalID, e.TerminalIP, e.Address, e.Badge, e.EventType
 		},
 	)
+}
+
+// ReadSQLEntries reads up to limit SQL query audit entries matching opFilter and errorsOnly.
+func (t *Trail) ReadSQLEntries(fileName string, limit int, opFilter string, errorsOnly bool) ([]SQLEntry, error) {
+	return ReadSQLEntriesFromDir(t.dir, fileName, limit, opFilter, errorsOnly)
+}
+
+// ReadSQLEntriesFromDir reads SQL query audit entries from dir without constructing a Trail writer.
+func ReadSQLEntriesFromDir(dir, fileName string, limit int, opFilter string, errorsOnly bool) ([]SQLEntry, error) {
+	targets, err := resolveTargetsInDir(dir, StreamSQL, sqlPrefix, fileName)
+	if err != nil {
+		return nil, err
+	}
+	wantOp := strings.ToLower(strings.TrimSpace(opFilter))
+	return readAuditEntries(dir, targets, fileName != "", clampLimit(limit), func(e SQLEntry) bool {
+		if wantOp != "" && !strings.Contains(strings.ToLower(e.Op), wantOp) {
+			return false
+		}
+		if errorsOnly && strings.TrimSpace(e.Error) == "" {
+			return false
+		}
+		return true
+	})
 }
 
 func readFilteredEntries[T any](

@@ -85,7 +85,7 @@ func newDBHealthCmd(opts *rootOpts) *cobra.Command {
 				{"Reachable", h.Reachable},
 				{"Latency (ms)", fmt.Sprintf("%.2f", h.LatencyMS)},
 				{"Checked At", formatTime(h.CheckedAt)},
-				{"Error", h.Error},
+				{labelError, h.Error},
 				{"Buffered Bookings (Pending)", h.BufferedPending},
 				{"Replayed Bookings (Total)", h.ReplayedTotal},
 				{"Buffer File", h.BufferFile},

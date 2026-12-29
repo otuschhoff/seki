@@ -100,7 +100,7 @@ type terminalActor struct {
 	ackTimeout time.Duration
 	maxRetries int
 	aliveTO    time.Duration
-	readOnly   bool
+	readOnly   atomic.Bool
 
 	sendUDP   func(dst netip.AddrPort, data []byte) error
 	releaseRX func(*[MaxPacketLen]byte)
@@ -152,7 +152,7 @@ func newTerminalActor(
 	if loc == nil {
 		loc = time.Local
 	}
-	return &terminalActor{
+	a := &terminalActor{
 		cfg:         cfg,
 		addrs:       addrs,
 		peerIP:      peerIP,
@@ -162,7 +162,6 @@ func newTerminalActor(
 		ackTimeout:  ackTimeout,
 		maxRetries:  maxRetries,
 		aliveTO:     aliveTO,
-		readOnly:    readOnly,
 		sendUDP:     sendUDP,
 		releaseRX:   releaseRX,
 		onBook:      onBook,
@@ -174,6 +173,8 @@ func newTerminalActor(
 		doneCh:      make(chan struct{}),
 		peerPort:    clampUint16(cfg.Port),
 	}
+	a.readOnly.Store(readOnly)
+	return a
 }
 
 // isDSTExtended reports whether this terminal uses extended 23-byte DST records,
@@ -492,7 +493,7 @@ func (a *terminalActor) processNewDataEight(ctx context.Context, pkt Packet) boo
 }
 
 func (a *terminalActor) sendRecordWithRetry(runCtx context.Context, reqDone <-chan struct{}, reqErr func() error, record string) sendResult {
-	if a.readOnly {
+	if a.readOnly.Load() {
 		prefix := record
 		for i, count := 0, 0; i < len(record); {
 			if count == readOnlyPrefixLen {
@@ -619,7 +620,7 @@ func (a *terminalActor) safeSendReset(ctx context.Context) error {
 }
 
 func (a *terminalActor) sendResetOnActor(ctx context.Context) error {
-	if a.readOnly {
+	if a.readOnly.Load() {
 		a.logger.WarnContext(ctx, "read-only mode: suppressed outbound BlockReset")
 		return nil
 	}

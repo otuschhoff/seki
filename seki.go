@@ -43,6 +43,7 @@ type daemonOpts struct {
 	logger          *slog.Logger
 	readOnlySet     bool
 	readOnly        bool
+	terminalMode    string
 	extraSinks      []termproto.BookingSink
 	appPushEnabled  *bool
 	helperEnabled   *bool
@@ -65,6 +66,14 @@ func WithReadOnly(readOnly bool) Option {
 	return func(o *daemonOpts) {
 		o.readOnlySet = true
 		o.readOnly = readOnly
+	}
+}
+
+// WithTerminalMode overrides Config.TerminalMode ("active", "manual-confirm",
+// or "read-only").
+func WithTerminalMode(mode string) Option {
+	return func(o *daemonOpts) {
+		o.terminalMode = mode
 	}
 }
 
@@ -128,6 +137,7 @@ type Daemon struct {
 	manager      *orders.Manager
 	rec          *recorder.Recorder
 	auditTrail   *audit.Trail
+	pending      *pendingQueue
 	helperSrv    *helperxml.Server
 	influxSender *influx.Sender
 
@@ -156,6 +166,31 @@ func resolveDaemonFeatures(cfg config.Config, o daemonOpts) (bool, bool, bool, e
 	return helperEnabled, influxEnabled, appPushEnabled, nil
 }
 
+func applyDaemonModeOverrides(cfg *config.Config, o daemonOpts) error {
+	if o.readOnlySet {
+		cfg.ReadOnly = o.readOnly
+		if o.readOnly {
+			cfg.TerminalMode = config.TerminalModeReadOnly
+		} else if cfg.TerminalMode == "" || cfg.TerminalMode == config.TerminalModeReadOnly {
+			cfg.TerminalMode = config.TerminalModeActive
+		}
+	}
+	if o.terminalMode != "" {
+		norm, err := config.NormalizeTerminalMode(o.terminalMode)
+		if err != nil {
+			return fmt.Errorf("invalid terminal_mode %q: %w", o.terminalMode, err)
+		}
+		cfg.TerminalMode = norm
+		cfg.ReadOnly = norm == config.TerminalModeReadOnly
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
+	cfg.TerminalMode = cfg.EffectiveTerminalMode()
+	cfg.ReadOnly = cfg.TerminalMode == config.TerminalModeReadOnly
+	return nil
+}
+
 // New validates cfg and wires all seki components without binding network ports.
 // Call Start(ctx) or Run(ctx) to begin serving.
 func New(cfg config.Config, opts ...Option) (*Daemon, error) {
@@ -168,11 +203,8 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 			fn(&o)
 		}
 	}
-	if o.readOnlySet {
-		cfg.ReadOnly = o.readOnly
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
+	if err := applyDaemonModeOverrides(&cfg, o); err != nil {
+		return nil, err
 	}
 
 	helperEnabled, influxEnabled, appPushEnabled, err := resolveDaemonFeatures(cfg, o)
@@ -185,6 +217,7 @@ func New(cfg config.Config, opts ...Option) (*Daemon, error) {
 		logger:          o.logger,
 		shutdownTimeout: o.shutdownTimeout,
 		helperEnabled:   helperEnabled,
+		pending:         newPendingQueue(),
 	}
 	ok := false
 	defer func() {
@@ -227,12 +260,15 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 		return fmt.Errorf("init raw recorder: %w", err)
 	}
 	auditMax := cfg.Audit.MaxBytes
-	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
+	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled {
 		auditMax = audit.DefaultMaxBytes
 	}
 	d.auditTrail, err = audit.New(cfg.AuditDir(), cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
 	if err != nil {
 		return fmt.Errorf("init audit trail: %w", err)
+	}
+	if err = d.auditTrail.SetSQLEnabled(cfg.Audit.SQLEnabled); err != nil {
+		return fmt.Errorf("configure sql audit trail: %w", err)
 	}
 	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, d.auditTrail)
 	d.engine, err = termproto.NewEngine(cfg, sink, o.logger)
@@ -395,6 +431,11 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		}
 	}
 	d.manager.Stop()
+	// Prevent unexpected ShutdownMode (T1 Offline) packets when stopping in
+	// manual-confirm or read-only mode.
+	if d.TerminalMode() != config.TerminalModeActive {
+		d.engine.SetReadOnly(true)
+	}
 	if err := d.engine.Stop(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("termproto stop: %w", err))
 	}
@@ -432,7 +473,32 @@ func (d *Daemon) ReadOrderStatus(orderID string) (orders.Order, bool) {
 }
 
 // SendRecord synchronously delivers a TermProto record to the terminal at (gid, did).
+// In manual-confirm mode, the record is staged into the pending-change queue
+// instead of being transmitted immediately.
 func (d *Daemon) SendRecord(ctx context.Context, gid, did int, record string) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		addr, err := termproto.FormatAddress(gid, did)
+		if err != nil {
+			return fmt.Errorf("format terminal address (%d,%d): %w", gid, did, err)
+		}
+		meta := d.terminalMetaByAddr()[addr]
+		batches := []PendingBatch{{
+			Address:      addr,
+			TerminalID:   meta.tid,
+			TerminalName: meta.name,
+			Records:      []string{record},
+		}}
+		_, err = d.StagePendingAction(
+			"api-send-record",
+			"record",
+			fmt.Sprintf("Send record to %s (%02d/%02d)", addr, gid, did),
+			batches,
+			func(applyCtx context.Context) error {
+				return d.manager.SendDataRecord(applyCtx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record)
+			},
+		)
+		return err
+	}
 	if err := d.manager.SendDataRecord(ctx, d.cfg.ClientName, d.cfg.StreamName, gid, did, record); err != nil {
 		return fmt.Errorf("send record: %w", err)
 	}
@@ -451,7 +517,27 @@ func (d *Daemon) ProbeTerminal(ctx context.Context, addr string) (uint16, error)
 
 // ResetTerminal sends a 4-byte TermProto BlockReset (0x0003, Seq=0) to the
 // controller at addr to force a fresh ConfigRequest -> ConfigData re-handshake.
+// In manual-confirm mode, the reset is staged for operator confirmation.
 func (d *Daemon) ResetTerminal(ctx context.Context, addr string) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		meta := d.terminalMetaByAddr()[addr]
+		batches := []PendingBatch{{
+			Address:      addr,
+			TerminalID:   meta.tid,
+			TerminalName: meta.name,
+			Records:      []string{fmt.Sprintf("BLOCK_RESET %s (0x0003 seq=0)", addr)},
+		}}
+		_, err := d.StagePendingAction(
+			"api-reset",
+			"reset",
+			fmt.Sprintf("Reset terminal %s (%s)", addr, meta.name),
+			batches,
+			func(applyCtx context.Context) error {
+				return d.engine.ResetTerminal(applyCtx, addr)
+			},
+		)
+		return err
+	}
 	if err := d.engine.ResetTerminal(ctx, addr); err != nil {
 		return fmt.Errorf("reset terminal %q: %w", addr, err)
 	}
@@ -460,7 +546,18 @@ func (d *Daemon) ResetTerminal(ctx context.Context, addr string) error {
 
 // SendBatches delivers per-address TermProto records directly to terminals via the
 // TermProto UDP engine (parallelized per physical controller, zero LegacyBridge serdes).
+// In manual-confirm mode, batches are staged into the pending-change queue.
 func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		_, err := d.StagePendingBatches(
+			"api-batches",
+			"batches",
+			fmt.Sprintf("Send record batch across %d address(es)", len(byAddr)),
+			byAddr,
+			nil,
+		)
+		return err
+	}
 	if err := d.engine.SendBatches(ctx, byAddr); err != nil {
 		return fmt.Errorf("send batches: %w", err)
 	}
@@ -468,7 +565,25 @@ func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) er
 }
 
 // BroadcastCommit sends "<addr> >9" directly to all configured terminals.
+// In manual-confirm mode, the commit is staged for operator confirmation.
 func (d *Daemon) BroadcastCommit(ctx context.Context) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		addrs := d.engine.Addresses()
+		byAddr := make(map[string][]string, len(addrs))
+		for _, a := range addrs {
+			byAddr[a] = []string{a + termproto.ParameterCommitCmd}
+		}
+		_, err := d.StagePendingBatches(
+			"api-commit",
+			"commit",
+			fmt.Sprintf("Broadcast commit (>9) to %d address(es)", len(addrs)),
+			byAddr,
+			func(applyCtx context.Context) error {
+				return d.engine.BroadcastCommit(applyCtx)
+			},
+		)
+		return err
+	}
 	if err := d.engine.BroadcastCommit(ctx); err != nil {
 		return fmt.Errorf("broadcast commit: %w", err)
 	}
@@ -476,7 +591,27 @@ func (d *Daemon) BroadcastCommit(ctx context.Context) error {
 }
 
 // SyncDateTime sends "<addr> U1YYMMDDHHMMSS" clock updates directly to all configured terminals.
+// In manual-confirm mode, the clock sync is staged for operator confirmation.
 func (d *Daemon) SyncDateTime(ctx context.Context, now time.Time) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		addrs := d.engine.Addresses()
+		loc := d.Config().Location()
+		stamp := now.In(loc).Format(termproto.DateTimeWriteLayout)
+		byAddr := make(map[string][]string, len(addrs))
+		for _, a := range addrs {
+			byAddr[a] = []string{a + termproto.DateTimeWritePrefix + stamp}
+		}
+		_, err := d.StagePendingBatches(
+			"clock-sync",
+			"clock_sync",
+			fmt.Sprintf("Clock sync (%s) to %d address(es)", stamp, len(addrs)),
+			byAddr,
+			func(applyCtx context.Context) error {
+				return d.engine.SyncDateTime(applyCtx, time.Now())
+			},
+		)
+		return err
+	}
 	if err := d.engine.SyncDateTime(ctx, now); err != nil {
 		return fmt.Errorf("sync date/time: %w", err)
 	}
@@ -484,7 +619,25 @@ func (d *Daemon) SyncDateTime(ctx context.Context, now time.Time) error {
 }
 
 // SyncDST sends the DST schedule (T8 -> [>8E01] -> >3E01... -> >9) directly to all configured terminals.
+// In manual-confirm mode, the DST schedule is staged for operator confirmation.
 func (d *Daemon) SyncDST(ctx context.Context, now time.Time) error {
+	if d.TerminalMode() == config.TerminalModeManualConfirm {
+		addrs := d.engine.Addresses()
+		byAddr := make(map[string][]string, len(addrs))
+		for _, a := range addrs {
+			byAddr[a] = []string{a + " >3E01 (DST schedule for " + now.Format("2006") + ") + >9"}
+		}
+		_, err := d.StagePendingBatches(
+			"dst-sync",
+			"dst_sync",
+			fmt.Sprintf("DST schedule sync (%s) to %d address(es)", now.Format("2006"), len(addrs)),
+			byAddr,
+			func(applyCtx context.Context) error {
+				return d.engine.SyncDST(applyCtx, now)
+			},
+		)
+		return err
+	}
 	if err := d.engine.SyncDST(ctx, now); err != nil {
 		return fmt.Errorf("sync DST: %w", err)
 	}

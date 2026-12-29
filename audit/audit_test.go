@@ -153,3 +153,52 @@ func TestAuditReaderRejectsSymlinkAndTraversalViaOpenRoot(t *testing.T) {
 		t.Fatalf("expected 0 entries from symlink-only dir, got %d", len(entries))
 	}
 }
+
+func TestTrailSQLStreamToggleAndFilter(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := New(dir, false, false, 1024*1024, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+
+	// Disabled by default: RecordSQLQuery is a zero-write no-op.
+	tr.RecordSQLQuery("Ping", "PING", 2*time.Millisecond, 0, nil)
+	entries, err := tr.ReadSQLEntries("", 50, "", false)
+	if err != nil {
+		t.Fatalf("ReadSQLEntries disabled: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 SQL entries while disabled, got %d", len(entries))
+	}
+
+	// Enable at runtime and verify both OK and error entries persist with op/error filtering.
+	if err := tr.SetSQLEnabled(true); err != nil {
+		t.Fatalf("SetSQLEnabled(true): %v", err)
+	}
+	tr.RecordSQLQuery("LoadActiveTerminals", "SELECT TEINDEX FROM dbo.TERMINALS", 12*time.Millisecond, 6, nil)
+	tr.RecordSQLQuery("InsertBooking.Access", "INSERT INTO dbo.ZUTRITTSDATEN VALUES (@finr)", 5*time.Millisecond, 0, os.ErrPermission)
+
+	st := tr.Status()
+	if !st.SQLEnabled || st.SQLFiles != 1 || st.SQLEntries != 2 {
+		t.Fatalf("unexpected SQL audit status: %+v", st)
+	}
+
+	all, err := tr.ReadSQLEntries("", 50, "", false)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ReadSQLEntries all: len=%d err=%v", len(all), err)
+	}
+	byOp, err := tr.ReadSQLEntries("", 50, "InsertBooking", false)
+	if err != nil || len(byOp) != 1 || byOp[0].Op != "InsertBooking.Access" {
+		t.Fatalf("ReadSQLEntries op filter: got=%+v err=%v", byOp, err)
+	}
+	errsOnly, err := tr.ReadSQLEntries("", 50, "", true)
+	if err != nil || len(errsOnly) != 1 || errsOnly[0].Error == "" {
+		t.Fatalf("ReadSQLEntries errorsOnly: got=%+v err=%v", errsOnly, err)
+	}
+
+	files, err := tr.ListFiles(StreamSQL)
+	if err != nil || len(files) != 1 || files[0].Stream != StreamSQL {
+		t.Fatalf("ListFiles(sql): got=%+v err=%v", files, err)
+	}
+}

@@ -178,8 +178,14 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.SQLEnabled != nil {
+		if err := tr.SetSQLEnabled(*req.SQLEnabled); err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	st := tr.Status()
-	s.auditAdminAction(r, "audit_config", "audit", fmt.Sprintf("config=%t terminal=%t max_bytes=%d", st.ConfigEnabled, st.TerminalEnabled, st.MaxBytes), nil)
+	s.auditAdminAction(r, "audit_config", "audit", fmt.Sprintf("config=%t terminal=%t sql=%t max_bytes=%d", st.ConfigEnabled, st.TerminalEnabled, st.SQLEnabled, st.MaxBytes), nil)
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -256,4 +262,26 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 		}
 		return AuditTerminalEntriesResponse{Entries: entries}, nil
 	})
+}
+
+func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+	tr := s.getAuditTrail()
+	if tr == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
+		return
+	}
+	q := r.URL.Query()
+	limit, err := parseLimitParam(q)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	opFilter := strings.TrimSpace(q.Get("op"))
+	errorsOnly := strings.EqualFold(strings.TrimSpace(q.Get("errors_only")), "true") || strings.TrimSpace(q.Get("errors_only")) == "1"
+	entries, err := tr.ReadSQLEntries(strings.TrimSpace(q.Get("file")), limit, opFilter, errorsOnly)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, AuditSQLEntriesResponse{Entries: entries})
 }

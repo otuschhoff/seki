@@ -105,6 +105,32 @@ func (d Duration) Std() time.Duration {
 	return time.Duration(d)
 }
 
+// Terminal operating mode constants for [Config.TerminalMode].
+const (
+	// TerminalModeActive transmits all scheduled, triggered, and admin terminal changes immediately.
+	TerminalModeActive = "active"
+	// TerminalModeManualConfirm stages outbound terminal changes in a pending queue for explicit
+	// operator inspection and approval before anything is transmitted to controllers.
+	TerminalModeManualConfirm = "manual-confirm"
+	// TerminalModeReadOnly suppresses all outbound terminal changes and SQL sync/queue polling.
+	TerminalModeReadOnly = "read-only"
+)
+
+// NormalizeTerminalMode validates and normalizes a terminal operating mode string.
+func NormalizeTerminalMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", TerminalModeActive:
+		return TerminalModeActive, nil
+	case TerminalModeManualConfirm, "manual", "confirm":
+		return TerminalModeManualConfirm, nil
+	case TerminalModeReadOnly, "readonly":
+		return TerminalModeReadOnly, nil
+	default:
+		return "", fmt.Errorf("invalid terminal_mode %q (want %q, %q, or %q)",
+			raw, TerminalModeActive, TerminalModeManualConfirm, TerminalModeReadOnly)
+	}
+}
+
 // Config is the top-level configuration for seki.
 type Config struct {
 	ClientName    string              `json:"client_name"`
@@ -117,6 +143,7 @@ type Config struct {
 	DataDir       string              `json:"data_dir"`
 	StagingDir    string              `json:"staging_dir"`
 	ReadOnly      bool                `json:"read_only_terminals"`
+	TerminalMode  string              `json:"terminal_mode,omitempty"` // "active" (default), "manual-confirm", or "read-only"
 	ShutdownMode  string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
 	BackupTime    string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
 	Logging       LoggingConfig       `json:"logging,omitzero"`
@@ -129,6 +156,20 @@ type Config struct {
 	Doors         []DoorConfig        `json:"doors,omitempty"`
 	AccessGroups  []AccessGroupConfig `json:"access_groups,omitempty"`
 	AccessRules   []AccessRuleConfig  `json:"access_rules,omitempty"`
+}
+
+// EffectiveTerminalMode returns the resolved operating mode for c, preserving
+// backwards compatibility with legacy read_only_terminals: true configurations.
+func (c Config) EffectiveTerminalMode() string {
+	if strings.TrimSpace(c.TerminalMode) != "" {
+		if m, err := NormalizeTerminalMode(c.TerminalMode); err == nil {
+			return m
+		}
+	}
+	if c.ReadOnly {
+		return TerminalModeReadOnly
+	}
+	return TerminalModeActive
 }
 
 // RecordingDir returns the resolved raw I/O recordings directory.
@@ -175,11 +216,12 @@ type RawRecordingConfig struct {
 	SegmentBytes int64  `json:"segment_bytes,omitempty"` // default 16 MiB
 }
 
-// AuditConfig configures persistent authorization/config and terminal-originated
-// event audit trails (separate from raw UDP recordings).
+// AuditConfig configures persistent authorization/config, terminal-originated,
+// and SQL query audit trails (separate from raw UDP recordings).
 type AuditConfig struct {
 	ConfigEnabled   bool   `json:"config_enabled,omitempty"`   // audit badge auth/revoke & terminal config changes
 	TerminalEnabled bool   `json:"terminal_enabled,omitempty"` // audit terminal-originated swipes/timelogs/events
+	SQLEnabled      bool   `json:"sql_enabled,omitempty"`      // audit SQL queries executed against TimeAccess DB
 	Dir             string `json:"dir,omitempty"`              // default <data_dir>/audit
 	MaxBytes        int64  `json:"max_bytes,omitempty"`        // default 512 MiB (0 = unlimited)
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
@@ -147,6 +148,34 @@ func (f *fakeControlClient) AuditConfigEntries(context.Context, string, int, str
 
 func (f *fakeControlClient) AuditTerminalEntries(context.Context, string, int, string, string, string) ([]audit.TerminalEntry, error) {
 	return f.auditTerminalEntries, nil
+}
+
+func (f *fakeControlClient) AuditSQLEntries(context.Context, string, int, string, bool) ([]audit.SQLEntry, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) TerminalMode(context.Context) (control.TerminalModeResponse, error) {
+	return control.TerminalModeResponse{TerminalMode: "active"}, nil
+}
+
+func (f *fakeControlClient) SetTerminalMode(_ context.Context, mode string) (control.TerminalModeResponse, error) {
+	return control.TerminalModeResponse{TerminalMode: mode, ReadOnly: mode == "read-only"}, nil
+}
+
+func (f *fakeControlClient) ListPendingChanges(context.Context, string) ([]seki.PendingChange, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) GetPendingChange(_ context.Context, id string) (seki.PendingChange, error) {
+	return seki.PendingChange{ID: id, Status: seki.PendingStatusPending}, nil
+}
+
+func (f *fakeControlClient) ApprovePendingChange(_ context.Context, id, _ string) (seki.PendingChange, error) {
+	return seki.PendingChange{ID: id, Status: seki.PendingStatusApplied}, nil
+}
+
+func (f *fakeControlClient) RejectPendingChange(_ context.Context, id, _ string) (seki.PendingChange, error) {
+	return seki.PendingChange{ID: id, Status: seki.PendingStatusRejected}, nil
 }
 
 func (f *fakeControlClient) recordCRUD(ctx context.Context) (control.ReloadResponse, error) {

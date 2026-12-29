@@ -35,6 +35,7 @@ func newAuditCmd(opts *rootOpts) *cobra.Command {
 		newAuditFilesCmd(opts),
 		newAuditChangesCmd(opts),
 		newAuditBookingsCmd(opts),
+		newAuditSQLCmd(opts),
 	)
 	return parent
 }
@@ -50,13 +51,16 @@ func renderAuditStatus(cmd *cobra.Command, st audit.Status, tf tableFlags) error
 		Rows: []tblx.Row{
 			{"Config/Auth Audit Enabled", st.ConfigEnabled},
 			{"Terminal Event Audit Enabled", st.TerminalEnabled},
+			{"SQL Query Audit Enabled", st.SQLEnabled},
 			{"Directory", st.Dir},
 			{"Max Storage", maxStr},
 			{"Current Usage", fmt.Sprintf("%s (%d B)", formatBytes(st.CurrentBytes), st.CurrentBytes)},
 			{"Config Audit Files", st.ConfigFiles},
 			{"Terminal Audit Files", st.TerminalFiles},
+			{"SQL Audit Files", st.SQLFiles},
 			{"Config Entries Recorded", st.ConfigEntries},
 			{"Terminal Entries Recorded", st.TerminalEntries},
+			{"SQL Entries Recorded", st.SQLEntries},
 			{"Retired Files", st.RetiredFiles},
 		},
 	}
@@ -100,12 +104,15 @@ func buildAuditToggleReq(stream string, on bool) (control.AuditConfigRequest, er
 	case "", "all":
 		req.ConfigEnabled = &on
 		req.TerminalEnabled = &on
+		req.SQLEnabled = &on
 	case audit.StreamConfig:
 		req.ConfigEnabled = &on
 	case audit.StreamTerminal:
 		req.TerminalEnabled = &on
+	case audit.StreamSQL:
+		req.SQLEnabled = &on
 	default:
-		return req, fmt.Errorf("invalid --stream %q (want all, config, terminal)", stream)
+		return req, fmt.Errorf("invalid --stream %q (want all, config, terminal, sql)", stream)
 	}
 	return req, nil
 }
@@ -118,6 +125,8 @@ type auditConfigFlags struct {
 	configDisable bool
 	termEnable    bool
 	termDisable   bool
+	sqlEnable     bool
+	sqlDisable    bool
 	maxSize       string
 }
 
@@ -157,6 +166,11 @@ func buildAuditConfigRequest(f auditConfigFlags, maxSizeChanged bool) (control.A
 	} else if ok {
 		changed = true
 	}
+	if ok, err := applyBoolToggle(&req.SQLEnabled, f.sqlEnable, f.sqlDisable, "--sql-enable and --sql-disable"); err != nil {
+		return req, err
+	} else if ok {
+		changed = true
+	}
 	if maxSizeChanged {
 		b, err := parseByteSize(f.maxSize)
 		if err != nil {
@@ -166,7 +180,7 @@ func buildAuditConfigRequest(f auditConfigFlags, maxSizeChanged bool) (control.A
 		changed = true
 	}
 	if !changed {
-		return req, errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, or --max-size")
+		return req, errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, --sql-enable, --sql-disable, or --max-size")
 	}
 	return req, nil
 }
@@ -195,13 +209,15 @@ func newAuditConfigCmd(opts *rootOpts) *cobra.Command {
 			return renderAuditStatus(cmd, st, tf)
 		},
 	}
-	cmd.Flags().StringVar(&f.stream, "stream", "all", "Stream targeted by --enable/--disable: all, config, terminal")
+	cmd.Flags().StringVar(&f.stream, "stream", "all", "Stream targeted by --enable/--disable: all, config, terminal, sql")
 	cmd.Flags().BoolVar(&f.enable, "enable", false, "Enable the selected audit stream(s)")
 	cmd.Flags().BoolVar(&f.disable, "disable", false, "Disable the selected audit stream(s)")
 	cmd.Flags().BoolVar(&f.configEnable, "config-enable", false, "Enable the config/authorization audit stream")
 	cmd.Flags().BoolVar(&f.configDisable, "config-disable", false, "Disable the config/authorization audit stream")
 	cmd.Flags().BoolVar(&f.termEnable, "terminal-enable", false, "Enable the terminal-event audit stream")
 	cmd.Flags().BoolVar(&f.termDisable, "terminal-disable", false, "Disable the terminal-event audit stream")
+	cmd.Flags().BoolVar(&f.sqlEnable, "sql-enable", false, "Enable the SQL query execution audit stream")
+	cmd.Flags().BoolVar(&f.sqlDisable, "sql-disable", false, "Disable the SQL query execution audit stream")
 	cmd.Flags().StringVar(&f.maxSize, "max-size", "", "Max combined storage cap (e.g. 512MB, 1GB, or 0 for unlimited)")
 	addTableFlags(cmd, &tf, "sekid-audit-status")
 	return cmd
@@ -252,7 +268,7 @@ func newAuditFilesCmd(opts *rootOpts) *cobra.Command {
 			return renderAndExport(cmd, model, tf)
 		},
 	}
-	cmd.Flags().StringVar(&stream, "stream", "all", "Filter by stream: all, config, terminal")
+	cmd.Flags().StringVar(&stream, "stream", "all", "Filter by stream: all, config, terminal, sql")
 	addTableFlags(cmd, &tf, "sekid-audit-files")
 	return cmd
 }
@@ -362,6 +378,60 @@ func newAuditBookingsCmd(opts *rootOpts) *cobra.Command {
 		load:        stateReader.AuditTerminalEntries,
 		toRow:       terminalAuditRow,
 	})
+}
+
+func newAuditSQLCmd(opts *rootOpts) *cobra.Command {
+	var (
+		fileName   string
+		limit      int
+		opFilter   string
+		errorsOnly bool
+		tf         tableFlags
+	)
+	cmd := &cobra.Command{
+		Use:     "sql",
+		Aliases: []string{"queries"},
+		Short:   "Show SQL query execution audit entries (parameterized statements, durations, rows, errors)",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.SQLEntry, error) {
+				return r.AuditSQLEntries(cmd.Context(), fileName, limit, opFilter, errorsOnly)
+			})
+			if err != nil {
+				return err
+			}
+			rows := make([]tblx.Row, 0, len(entries))
+			for _, e := range entries {
+				rows = append(rows, tblx.Row{
+					e.Timestamp.UTC().Format(auditTimestampFmt),
+					e.Op,
+					fmt.Sprintf("%.2f ms", e.DurationMs),
+					e.Rows,
+					e.Error,
+					e.Query,
+				})
+			}
+			model := tblx.Table{
+				Title: fmt.Sprintf("SQL Query Audit (%d)", len(entries)),
+				Columns: []tblx.Column{
+					tblx.LeftColumn("TimestampUTC"),
+					tblx.LeftColumn("Operation"),
+					tblx.RightColumn("Duration"),
+					tblx.RightColumn("Rows"),
+					tblx.LeftColumn("Error"),
+					tblx.LeftColumn("Query"),
+				},
+				Rows: rows,
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	cmd.Flags().StringVar(&fileName, "file", "", "Specific SQL audit file name (sql-YYYY-MM-DD.ndjson)")
+	cmd.Flags().IntVarP(&limit, "limit", "n", defaultShowLimit, "Maximum number of entries to show")
+	cmd.Flags().StringVar(&opFilter, "op", "", "Filter by SQL operation name (e.g. InsertBooking, PollAndClearFlag)")
+	cmd.Flags().BoolVar(&errorsOnly, "errors-only", false, "Only show failed SQL statements")
+	addTableFlags(cmd, &tf, "sekid-audit-sql")
+	return cmd
 }
 
 // parseByteSize parses human-readable byte sizes such as "64KB", "256MB", "1GB", or raw integers.

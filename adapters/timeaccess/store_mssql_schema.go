@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // TableCheck summarizes existence and permission verification for one TimeAccess table.
@@ -72,8 +73,10 @@ FROM (VALUES
 	('dbo.EREIGNIS',             'INSERT')
 ) AS v(tbl, perm)`
 
+	started := time.Now()
 	rows, err := s.db.QueryContext(checkCtx, q)
 	if err != nil {
+		s.traceSQL("VerifySchema", q, started, 0, err)
 		return nil, fmt.Errorf("verify timeaccess schema: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -109,8 +112,10 @@ FROM (VALUES
 		}
 	}
 	if err := rows.Err(); err != nil {
+		s.traceSQL("VerifySchema", q, started, int64(len(out)), err)
 		return nil, fmt.Errorf("iterate schema checks: %w", err)
 	}
+	s.traceSQL("VerifySchema", q, started, int64(len(out)), nil)
 	for i := range out {
 		out[i].OK = out[i].Exists && len(out[i].Missing) == 0 && out[i].Error == ""
 	}
@@ -143,7 +148,10 @@ func (s *MSSQLStore) probeBadgeSchema(ctx context.Context) (bool, bool, bool, bo
 		      AND COL_LENGTH('dbo.ZUTRITTSGRUPPEN', 'ZGNAME') IS NOT NULL
 		      AND HAS_PERMS_BY_NAME('dbo.ZUTRITTSGRUPPEN', 'OBJECT', 'SELECT') = 1
 		     THEN 1 ELSE 0 END`
-	if err := s.db.QueryRowContext(ctx, probeQ).Scan(&v, &e, &w, &f, &zg); err != nil {
+	started := time.Now()
+	err := s.db.QueryRowContext(ctx, probeQ).Scan(&v, &e, &w, &f, &zg)
+	s.traceSQL("ProbeBadgeSchema", probeQ, started, 1, err)
+	if err != nil {
 		return false, false, false, false, false, fmt.Errorf("probe badge directory schema: %w", err)
 	}
 	s.hasVorname = v != 0
@@ -220,8 +228,10 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 	)
 	ORDER BY P1.PEFINR, P1.PENR`, companyExpr, firstExpr, emailExpr, loginExpr, groupNameExpr, webJoin, firmenJoin, groupJoin)
 
+	started := time.Now()
 	rows, err := s.db.QueryContext(qCtx, q)
 	if err != nil {
+		s.traceSQL("LoadBadgeDirectory", q, started, 0, err)
 		return nil, fmt.Errorf("query badge directory: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -263,8 +273,10 @@ func (s *MSSQLStore) LoadBadgeDirectory(ctx context.Context) ([]BadgeDirectoryEn
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
+		s.traceSQL("LoadBadgeDirectory", q, started, int64(len(out)), err)
 		return nil, err
 	}
+	s.traceSQL("LoadBadgeDirectory", q, started, int64(len(out)), nil)
 	if adIdx := s.adCache.Get(ctx); adIdx != nil {
 		for i := range out {
 			out[i].ADUsername = matchADBadgeUser(adIdx, out[i])

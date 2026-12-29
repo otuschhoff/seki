@@ -6,10 +6,13 @@ export type NavSection =
   | 'groups'
   | 'companies'
   | 'badges'
+  | 'pending'
   | 'orders'
   | 'database'
   | 'audit'
   | 'recorder';
+
+export type TerminalMode = 'active' | 'manual-confirm' | 'read-only';
 
 export type UserRole = 'none' | 'viewer' | 'admin';
 
@@ -40,8 +43,40 @@ export interface PingResponse {
   uptime_seconds: number;
   client_name: string;
   stream_name: string;
+  terminal_mode?: TerminalMode;
   read_only: boolean;
+  pending_changes?: number;
   dropped_packets: number;
+}
+
+export interface TerminalModeResponse {
+  terminal_mode: TerminalMode;
+  read_only: boolean;
+  pending_changes: number;
+}
+
+export interface PendingBatch {
+  address: string;
+  terminal_id?: string;
+  terminal_name?: string;
+  records: string[];
+}
+
+export type PendingStatus = 'pending' | 'applying' | 'applied' | 'rejected' | 'failed';
+
+export interface PendingChange {
+  id: string;
+  created_at: string;
+  source: string;
+  kind: string;
+  summary: string;
+  record_count: number;
+  batches?: PendingBatch[];
+  status: PendingStatus;
+  decided_at?: string;
+  decided_by?: string;
+  decision_note?: string;
+  error?: string;
 }
 
 export interface TerminalInfo {
@@ -101,6 +136,7 @@ export interface TerminalResetResponse {
   ip: string;
   read_only: boolean;
   reset_sent: boolean;
+  staged?: boolean;
 }
 
 export interface DoorInfo {
@@ -286,13 +322,16 @@ export interface RecorderEntry {
 export interface AuditStatus {
   config_enabled: boolean;
   terminal_enabled: boolean;
+  sql_enabled?: boolean;
   dir: string;
   max_bytes: number;
   current_bytes: number;
   config_files: number;
   terminal_files: number;
+  sql_files?: number;
   config_entries: number;
   terminal_entries: number;
+  sql_entries?: number;
   retired_files: number;
 }
 
@@ -326,6 +365,15 @@ export interface AuditTerminalEntry {
   code?: string;
   seq: number;
   raw?: string;
+}
+
+export interface AuditSQLEntry {
+  ts_utc: string;
+  op: string;
+  query: string;
+  duration_ms: number;
+  rows: number;
+  error?: string;
 }
 
 export interface ToastMessage {

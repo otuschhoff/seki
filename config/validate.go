@@ -35,6 +35,11 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if strings.TrimSpace(c.TerminalMode) != "" {
+		if _, err := NormalizeTerminalMode(c.TerminalMode); err != nil {
+			return err
+		}
+	}
 	if err := c.validateIntegrations(); err != nil {
 		return err
 	}

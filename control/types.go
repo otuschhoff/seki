@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
@@ -28,8 +29,32 @@ type PingResponse struct {
 	UptimeSeconds  int64     `json:"uptime_seconds"`
 	ClientName     string    `json:"client_name"`
 	StreamName     string    `json:"stream_name"`
+	TerminalMode   string    `json:"terminal_mode"`
 	ReadOnly       bool      `json:"read_only"`
+	PendingChanges int       `json:"pending_changes"`
 	DroppedPackets uint64    `json:"dropped_packets"`
+}
+
+// TerminalModeRequest updates the daemon's outbound operating mode at runtime (POST /v1/mode).
+type TerminalModeRequest struct {
+	TerminalMode string `json:"terminal_mode"`
+}
+
+// TerminalModeResponse reports the active outbound operating mode (GET/POST /v1/mode).
+type TerminalModeResponse struct {
+	TerminalMode   string `json:"terminal_mode"`
+	ReadOnly       bool   `json:"read_only"`
+	PendingChanges int    `json:"pending_changes"`
+}
+
+// PendingChangesResponse is returned by GET /v1/pending.
+type PendingChangesResponse struct {
+	Changes []seki.PendingChange `json:"changes"`
+}
+
+// PendingDecisionRequest supplies an optional operator note for approve/reject actions.
+type PendingDecisionRequest struct {
+	Note string `json:"note,omitempty"`
 }
 
 // TerminalInfo combines static TerminalConfig and live TerminalHealth.
@@ -103,6 +128,7 @@ type TerminalResetResponse struct {
 	IP         string `json:"ip"`
 	ReadOnly   bool   `json:"read_only"`
 	ResetSent  bool   `json:"reset_sent"`
+	Staged     bool   `json:"staged,omitempty"`
 }
 
 // ReloadResponse summarizes a hot-reload operation across terminals, doors, or groups/rules.
@@ -260,6 +286,7 @@ type RecordingEntriesResponse struct {
 type AuditConfigRequest struct {
 	ConfigEnabled   *bool  `json:"config_enabled,omitempty"`
 	TerminalEnabled *bool  `json:"terminal_enabled,omitempty"`
+	SQLEnabled      *bool  `json:"sql_enabled,omitempty"`
 	MaxBytes        *int64 `json:"max_bytes,omitempty"`
 }
 
@@ -282,6 +309,28 @@ type TerminalProber interface {
 // AuditTerminalEntriesResponse is returned by GET /v1/audit/terminal-entries.
 type AuditTerminalEntriesResponse struct {
 	Entries []audit.TerminalEntry `json:"entries"`
+}
+
+// AuditSQLEntriesResponse is returned by GET /v1/audit/sql-entries.
+type AuditSQLEntriesResponse struct {
+	Entries []audit.SQLEntry `json:"entries"`
+}
+
+// TerminalModeProvider is optionally implemented by DaemonProvider to inspect
+// and switch the outbound terminal operating mode at runtime.
+type TerminalModeProvider interface {
+	TerminalMode() string
+	SetTerminalMode(mode, actor string) (string, error)
+}
+
+// PendingChangeProvider is optionally implemented by DaemonProvider to manage
+// staged manual-confirm terminal changes.
+type PendingChangeProvider interface {
+	ListPendingChanges(status string) []seki.PendingChange
+	GetPendingChange(id string) (seki.PendingChange, bool)
+	PendingChangesCount() int
+	ApprovePendingChange(ctx context.Context, id, actor, note string) (seki.PendingChange, error)
+	RejectPendingChange(id, actor, note string) (seki.PendingChange, error)
 }
 
 // DaemonProvider exposes live seki.Daemon state to the control server.

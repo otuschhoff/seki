@@ -17,11 +17,13 @@
   import GroupsView from './lib/components/GroupsView.svelte';
   import LoginView from './lib/components/LoginView.svelte';
   import OrdersView from './lib/components/OrdersView.svelte';
+  import PendingView from './lib/components/PendingView.svelte';
   import RecorderView from './lib/components/RecorderView.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import StatusBadge from './lib/components/StatusBadge.svelte';
   import TerminalsView from './lib/components/TerminalsView.svelte';
   import UserTraceView from './lib/components/UserTraceView.svelte';
+  import ConfirmModal from './lib/components/ConfirmModal.svelte';
   import type {
     AccessGroupInfo,
     AuthProviders,
@@ -35,6 +37,7 @@
     Order,
     PingResponse,
     TerminalInfo,
+    TerminalMode,
     ToastMessage
   } from './types';
 
@@ -76,6 +79,8 @@
   let busyProbe = $state(false);
   let busySync = $state(false);
   let busyBundle = $state(false);
+  let pendingModeTarget = $state<TerminalMode | null>(null);
+  let busyMode = $state(false);
   let toasts = $state<ToastMessage[]>([]);
 
   let nextToastId = 1;
@@ -84,6 +89,10 @@
   const toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const isAdmin = $derived(identity?.role === 'admin');
+  const terminalMode = $derived<TerminalMode>(
+    ping?.terminal_mode ?? (ping?.read_only ? 'read-only' : 'active')
+  );
+  const pendingChangesCount = $derived(ping?.pending_changes ?? 0);
   const onlineTerminals = $derived(terminals.filter((t) => t.online && !t.disabled).length);
   const companies = $derived(summarizeCompanies(badges, groups));
 
@@ -193,11 +202,41 @@
   async function handleResetTerminal(id: string) {
     try {
       const res = await api.resetTerminal(id);
-      notify(res.reset_sent ? 'ok' : 'warn', res.reset_sent ? `Reset sent to terminal ${id}.` : `Daemon is in read-only mode; reset suppressed.`);
+      if (res.staged) {
+        notify('warn', `Reset for terminal ${id} staged in Pending Changes for confirmation.`);
+      } else {
+        notify(res.reset_sent ? 'ok' : 'warn', res.reset_sent ? `Reset sent to terminal ${id}.` : `Daemon is in read-only mode; reset suppressed.`);
+      }
       await refreshCore();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Terminal reset failed');
     }
+  }
+
+  async function applyModeChange(target: TerminalMode) {
+    busyMode = true;
+    try {
+      const res = await api.setTerminalMode(target);
+      if (ping) {
+        ping = { ...ping, terminal_mode: res.terminal_mode, read_only: res.read_only, pending_changes: res.pending_changes };
+      }
+      notify('ok', `Terminal operating mode switched to ${res.terminal_mode}.`);
+      pendingModeTarget = null;
+      await refreshCore();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to switch terminal mode');
+    } finally {
+      busyMode = false;
+    }
+  }
+
+  function handleModeSelect(nextMode: TerminalMode) {
+    if (nextMode === terminalMode) return;
+    if (nextMode === 'active') {
+      pendingModeTarget = 'active';
+      return;
+    }
+    void applyModeChange(nextMode);
   }
 
   async function handleTriggerSync() {
@@ -323,18 +362,36 @@
         groups: groups.length,
         companies: companies.length,
         badges: badges.length,
+        pending: pendingChangesCount,
         orders: orders.length
       }}
     />
 
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-      {#if ping?.read_only}
+      {#if terminalMode === 'read-only'}
         <div
           role="status"
           class="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300"
         >
           <AlertTriangle class="h-3.5 w-3.5" />
           Daemon is running in READ-ONLY mode — outbound terminal mutations are suppressed.
+        </div>
+      {:else if terminalMode === 'manual-confirm'}
+        <div
+          role="status"
+          class="flex items-center justify-center gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300"
+        >
+          <AlertTriangle class="h-3.5 w-3.5" />
+          MANUAL-CONFIRM mode — outbound terminal changes are staged for admin inspection &amp; approval ({pendingChangesCount} pending).
+          {#if pendingChangesCount > 0}
+            <button
+              type="button"
+              onclick={() => navigate('pending')}
+              class="rounded border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/30"
+            >
+              Review queue
+            </button>
+          {/if}
         </div>
       {/if}
 
@@ -368,6 +425,25 @@
             label={streamState === 'connected' ? 'running' : streamState}
             dot
           />
+          {#if isAdmin}
+            <select
+              value={terminalMode}
+              disabled={busyMode}
+              onchange={(e) => handleModeSelect((e.currentTarget as HTMLSelectElement).value as TerminalMode)}
+              aria-label="Terminal operating mode"
+              title="Switch outbound terminal operating mode at runtime"
+              class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-200"
+            >
+              <option value="read-only">mode: read-only</option>
+              <option value="manual-confirm">mode: manual-confirm</option>
+              <option value="active">mode: active</option>
+            </select>
+          {:else}
+            <StatusBadge
+              tone={terminalMode === 'active' ? 'ok' : terminalMode === 'manual-confirm' ? 'info' : 'warn'}
+              label={`mode: ${terminalMode}`}
+            />
+          {/if}
         </div>
         <div class="flex items-center gap-3">
           <div class="flex items-center gap-2">
@@ -479,6 +555,16 @@
             onOpenGroup={(groupId) => navigate('groups', groupId)}
             onRefresh={() => void api.badges().then((b) => (badges = b))}
           />
+        {:else if activeSection === 'pending'}
+          <PendingView
+            {isAdmin}
+            {terminalMode}
+            {selectedId}
+            onSelect={updateSelectedId}
+            onOpenTerminal={(termId) => navigate('terminals', termId)}
+            onChanged={() => void refreshCore()}
+            onNotify={notify}
+          />
         {:else if activeSection === 'orders'}
           <OrdersView
             {orders}
@@ -529,6 +615,19 @@
       {groups}
       {companies}
       {badges}
+    />
+
+    <ConfirmModal
+      open={pendingModeTarget !== null}
+      title="Switch daemon to ACTIVE mode?"
+      message="In ACTIVE mode, sekid transmits badge updates, access rules, clock syncs, and resets directly to physical controllers without manual confirmation."
+      confirmLabel="Enable Active Mode"
+      requireText="ACTIVE"
+      busy={busyMode}
+      onConfirm={() => {
+        if (pendingModeTarget) return applyModeChange(pendingModeTarget);
+      }}
+      onCancel={() => (pendingModeTarget = null)}
     />
 
     {#if toasts.length > 0}

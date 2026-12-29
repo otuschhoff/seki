@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/web/auth"
@@ -274,6 +275,108 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 		},
 		func(e []audit.TerminalEntry) any { return control.AuditTerminalEntriesResponse{Entries: e} },
 	)
+}
+
+func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid limit parameter")
+		return
+	}
+	opFilter := strings.TrimSpace(q.Get("op"))
+	errorsOnly := strings.EqualFold(strings.TrimSpace(q.Get("errors_only")), "true") || strings.TrimSpace(q.Get("errors_only")) == "1"
+	entries, err := s.control.AuditSQLEntries(r.Context(), strings.TrimSpace(q.Get("file")), limit, opFilter, errorsOnly)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, control.AuditSQLEntriesResponse{Entries: entries})
+}
+
+func (s *Server) handleGetMode(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.control.TerminalMode(r.Context())
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
+	var req control.TerminalModeRequest
+	if status, err := decodeStrictJSON(w, r, &req); err != nil {
+		writeErrorJSON(w, status, err.Error())
+		return
+	}
+	actor := actorFromRequest(r)
+	resp, err := s.control.SetTerminalMode(control.WithActor(r.Context(), actor), req.TerminalMode)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	s.logger.InfoContext(r.Context(), "admin updated terminal mode", "actor", actor, "terminal_mode", resp.TerminalMode)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListPending(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	changes, err := s.control.ListPendingChanges(r.Context(), status)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, control.PendingChangesResponse{Changes: changes})
+}
+
+func (s *Server) handleGetPending(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "pending change id is required")
+		return
+	}
+	ch, err := s.control.GetPendingChange(r.Context(), id)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handlePendingDecision(
+	w http.ResponseWriter,
+	r *http.Request,
+	logMsg string,
+	decide func(context.Context, string, string) (seki.PendingChange, error),
+) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "pending change id is required")
+		return
+	}
+	var req control.PendingDecisionRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, err := decodeStrictJSON(w, r, &req); err != nil {
+			writeErrorJSON(w, status, err.Error())
+			return
+		}
+	}
+	actor := actorFromRequest(r)
+	ch, err := decide(control.WithActor(r.Context(), actor), id, req.Note)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	s.logger.InfoContext(r.Context(), logMsg, "actor", actor, "change_id", id, "records", ch.RecordCount)
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleApprovePending(w http.ResponseWriter, r *http.Request) {
+	s.handlePendingDecision(w, r, "admin approved pending terminal change", s.control.ApprovePendingChange)
+}
+
+func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
+	s.handlePendingDecision(w, r, "admin rejected pending terminal change", s.control.RejectPendingChange)
 }
 
 func actorFromRequest(r *http.Request) string {

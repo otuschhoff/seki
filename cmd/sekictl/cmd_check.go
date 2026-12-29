@@ -57,13 +57,15 @@ func newCheckDaemonCmd(opts *rootOpts) *cobra.Command {
 				Title:   "sekid Status",
 				Columns: []tblx.Column{tblx.LeftColumn("Field"), tblx.LeftColumn("Value")},
 				Rows: []tblx.Row{
-					{"Status", resp.Status},
+					{labelStatus, resp.Status},
 					{"Endpoint", cl.Endpoint()},
 					{"Version", resp.Version},
 					{"PID", resp.PID},
 					{"Platform", resp.OS + "/" + resp.Arch},
 					{"Client/Stream", resp.ClientName + "/" + resp.StreamName},
+					{"Terminal Mode", resp.TerminalMode},
 					{"Read-Only", resp.ReadOnly},
+					{"Pending Changes", resp.PendingChanges},
 					{"Started At", formatTime(resp.StartedAt)},
 					{"Uptime", (time.Duration(resp.UptimeSeconds) * time.Second).String()},
 					{"Dropped UDP Packets", resp.DroppedPackets},
@@ -255,7 +257,7 @@ func newCheckInfluxCmd(opts *rootOpts) *cobra.Command {
 					{"/health OK", res.Healthy},
 					{"Auth/Bucket OK", res.AuthOK},
 					{"Latency", fmt.Sprintf("%.2f ms", res.LatencyMS)},
-					{"Error", res.Error},
+					{labelError, res.Error},
 				},
 			}
 			if err := renderAndExport(cmd, model, tf); err != nil {

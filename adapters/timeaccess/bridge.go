@@ -122,8 +122,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 	b.started = true
 
 	if b.isReadOnly() {
-		b.logger.WarnContext(ctx, "read-only mode active: skipping SQL FLAGS/badge-queue polling and scheduled sync loops")
-		return nil
+		b.logger.WarnContext(ctx, "read-only mode active: SQL FLAGS/badge-queue polling and scheduled syncs paused until mode changes")
 	}
 	b.wg.Go(func() {
 		b.pollLoops(runCtx)
@@ -131,8 +130,20 @@ func (b *Bridge) Start(ctx context.Context) error {
 	return nil
 }
 
+func (b *Bridge) terminalMode() string {
+	if im, ok := b.transport.(*InMemoryTransport); ok {
+		if d := im.Daemon(); d != nil {
+			return d.TerminalMode()
+		}
+	}
+	if b.cfg.Seki != nil {
+		return b.cfg.Seki.EffectiveTerminalMode()
+	}
+	return config.TerminalModeActive
+}
+
 func (b *Bridge) isReadOnly() bool {
-	return b.cfg.Seki != nil && b.cfg.Seki.ReadOnly
+	return b.terminalMode() == config.TerminalModeReadOnly
 }
 
 // Stop stops background loops and the underlying Transport cleanly.
@@ -393,6 +404,11 @@ func (b *Bridge) syncNetworkFullTail(ctx context.Context, employees []Employee, 
 
 func (b *Bridge) syncDirect(ctx context.Context, dp DirectProvisioner, employees []Employee, terminals []Terminal, badgeFilter []BadgeQueueItem) error {
 	fullSync := len(badgeFilter) == 0
+	if b.terminalMode() == config.TerminalModeManualConfirm {
+		if im, ok := b.transport.(*InMemoryTransport); ok {
+			return b.stageDirectSync(ctx, im, employees, terminals, fullSync)
+		}
+	}
 	if err := dp.SyncMasterRecords(ctx, employees, terminals, fullSync); err != nil {
 		b.syncsFailed.Add(1)
 		return fmt.Errorf("direct SyncMasterRecords: %w", err)
@@ -441,6 +457,35 @@ func (b *Bridge) syncDirect(ctx context.Context, dp DirectProvisioner, employees
 	return nil
 }
 
+func (b *Bridge) stageDirectSync(ctx context.Context, im *InMemoryTransport, employees []Employee, terminals []Terminal, fullSync bool) error {
+	var rules []AccessRule
+	if fullSync {
+		var err error
+		rules, err = b.store.LoadAccessRules(ctx)
+		if err != nil {
+			b.syncsFailed.Add(1)
+			return fmt.Errorf("load access rules for staging: %w", err)
+		}
+	}
+	ch, err := im.StageSync(employees, terminals, rules, fullSync, b.cfg.SendDateTime, b.cfg.SendDST, func(applyCtx context.Context, ruleTermCount int) {
+		b.syncsCompleted.Add(1)
+		msg := fmt.Sprintf("sekid: partial badge push complete (%d employees, manual-confirm)", len(employees))
+		if fullSync {
+			msg = fmt.Sprintf("sekid: full terminal sync complete (%d employees, %d access-rule terminals, manual-confirm)", len(employees), ruleTermCount)
+		}
+		if wErr := b.store.WriteEvent(applyCtx, eventLevelInfo, msg); wErr != nil {
+			b.logger.WarnContext(applyCtx, "failed writing SQL EREIGNIS event", "err", wErr)
+		}
+	})
+	if err != nil {
+		b.syncsFailed.Add(1)
+		return fmt.Errorf("stage manual-confirm sync: %w", err)
+	}
+	b.logger.InfoContext(ctx, "manual-confirm: staged provisioning sync for operator approval",
+		"change_id", ch.ID, "full_sync", fullSync, "records", ch.RecordCount, "terminals", len(ch.Batches))
+	return nil
+}
+
 func (b *Bridge) pollLoops(ctx context.Context) {
 	flagTick := time.NewTicker(b.cfg.PollFlagsInterval.Std())
 	defer flagTick.Stop()
@@ -455,28 +500,38 @@ func (b *Bridge) pollLoops(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-flagTick.C:
-			b.safeRun("checkFlags", func() { b.checkFlags(ctx) })
+			if !b.isReadOnly() {
+				b.safeRun("checkFlags", func() { b.checkFlags(ctx) })
+			}
 		case <-badgeTick.C:
-			b.safeRun("checkBadgeQueue", func() { b.checkBadgeQueue(ctx) })
+			if !b.isReadOnly() {
+				b.safeRun("checkBadgeQueue", func() { b.checkBadgeQueue(ctx) })
+			}
 		case now := <-schedTick.C:
-			localNow := now.In(b.loc)
-			hhmm := localNow.Format(config.BackupTimeLayout)
-			key := localNow.Format("2006-01-02 ") + hhmm
-			if key == lastSchedKey {
-				continue
+			if !b.isReadOnly() {
+				b.maybeRunScheduledSync(ctx, now, &lastSchedKey)
 			}
-			for _, want := range b.cfg.SyncTimes {
-				if strings.TrimSpace(want) == hhmm {
-					lastSchedKey = key
-					b.logger.InfoContext(ctx, "starting scheduled provisioning sync", "time", hhmm, "timezone", b.loc.String())
-					b.safeRun("scheduledSync", func() {
-						if err := b.SyncNow(ctx, nil); err != nil {
-							b.logger.ErrorContext(ctx, "scheduled provisioning sync failed", "err", err)
-						}
-					})
-					break
+		}
+	}
+}
+
+func (b *Bridge) maybeRunScheduledSync(ctx context.Context, now time.Time, lastSchedKey *string) {
+	localNow := now.In(b.loc)
+	hhmm := localNow.Format(config.BackupTimeLayout)
+	key := localNow.Format("2006-01-02 ") + hhmm
+	if key == *lastSchedKey {
+		return
+	}
+	for _, want := range b.cfg.SyncTimes {
+		if strings.TrimSpace(want) == hhmm {
+			*lastSchedKey = key
+			b.logger.InfoContext(ctx, "starting scheduled provisioning sync", "time", hhmm, "timezone", b.loc.String())
+			b.safeRun("scheduledSync", func() {
+				if err := b.SyncNow(ctx, nil); err != nil {
+					b.logger.ErrorContext(ctx, "scheduled provisioning sync failed", "err", err)
 				}
-			}
+			})
+			return
 		}
 	}
 }

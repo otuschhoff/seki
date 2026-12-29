@@ -141,13 +141,15 @@ func (s *Server) handleResetTerminal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.auditAdminAction(r, "terminal_reset", ti.TerminalID, ti.Address, nil)
+		staged := s.currentTerminalMode() == config.TerminalModeManualConfirm
 		writeJSON(w, http.StatusOK, TerminalResetResponse{
 			TerminalID: ti.TerminalID,
 			Address:    ti.Address,
 			Name:       ti.Name,
 			IP:         ti.IP,
 			ReadOnly:   cfg.ReadOnly,
-			ResetSent:  !cfg.ReadOnly,
+			ResetSent:  !cfg.ReadOnly && !staged,
+			Staged:     staged,
 		})
 		return
 	}

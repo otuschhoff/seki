@@ -1,6 +1,6 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
-  import type { AuditConfigEntry, AuditFileInfo, AuditStatus, AuditTerminalEntry, TableColumn } from '../../types';
+  import type { AuditConfigEntry, AuditFileInfo, AuditSQLEntry, AuditStatus, AuditTerminalEntry, TableColumn } from '../../types';
   import { api } from '../api';
   import { formatBytes, formatTimestamp } from '../format';
   import DataTable from './DataTable.svelte';
@@ -17,10 +17,12 @@
 
   let status = $state<AuditStatus | null>(null);
   let files = $state<AuditFileInfo[]>([]);
-  let stream = $state<'config' | 'terminal'>('config');
+  let stream = $state<'config' | 'terminal' | 'sql'>('config');
   let selectedFile = $state('');
+  let sqlErrorsOnly = $state(false);
   let configEntries = $state<AuditConfigEntry[]>([]);
   let terminalEntries = $state<AuditTerminalEntry[]>([]);
+  let sqlEntries = $state<AuditSQLEntry[]>([]);
   let loading = $state(false);
   let saving = $state(false);
 
@@ -70,6 +72,27 @@
     { key: 'seq', label: 'Seq', mono: true, align: 'right', count: true, value: (e) => e.seq, sortValue: (e) => e.seq }
   ];
 
+  const sqlCols: TableColumn<AuditSQLEntry>[] = [
+    { key: 'ts', label: 'Timestamp', mono: true, value: (e) => formatTimestamp(e.ts_utc) },
+    { key: 'op', label: 'Operation', mono: true, value: (e) => e.op },
+    {
+      key: 'dur',
+      label: 'Duration (ms)',
+      mono: true,
+      align: 'right',
+      value: (e) => e.duration_ms.toFixed(2),
+      sortValue: (e) => e.duration_ms
+    },
+    { key: 'rows', label: 'Rows', mono: true, align: 'right', count: true, value: (e) => e.rows, sortValue: (e) => e.rows },
+    {
+      key: 'err',
+      label: 'Status',
+      value: (e) => (e.error ? e.error : 'OK'),
+      badge: (e) => (e.error ? { tone: 'error', label: 'ERR' } : { tone: 'ok', label: 'OK' })
+    },
+    { key: 'query', label: 'SQL Statement', mono: true, value: (e) => e.query }
+  ];
+
   const streamFiles = $derived(files.filter((f) => f.stream === stream));
 
   async function loadAll() {
@@ -90,20 +113,28 @@
     try {
       if (stream === 'config') {
         configEntries = await api.auditConfigEntries({ file: selectedFile || undefined, limit: 250 });
-      } else {
+      } else if (stream === 'terminal') {
         terminalEntries = await api.auditTerminalEntries({ file: selectedFile || undefined, limit: 250 });
+      } else {
+        sqlEntries = await api.auditSQLEntries({
+          file: selectedFile || undefined,
+          limit: 250,
+          errors_only: sqlErrorsOnly
+        });
       }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to load audit entries');
     }
   }
 
-  async function toggleFlag(field: 'config_enabled' | 'terminal_enabled') {
+  async function toggleFlag(field: 'config_enabled' | 'terminal_enabled' | 'sql_enabled') {
     if (!status || !isAdmin) return;
     saving = true;
     try {
-      status = await api.setAuditConfig({ [field]: !status[field] });
-      onNotify('ok', `Audit ${field === 'config_enabled' ? 'config' : 'terminal'} stream updated.`);
+      const current = field === 'sql_enabled' ? Boolean(status.sql_enabled) : status[field];
+      status = await api.setAuditConfig({ [field]: !current });
+      const label = field === 'config_enabled' ? 'config' : field === 'terminal_enabled' ? 'terminal' : 'SQL';
+      onNotify('ok', `Audit ${label} stream updated.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to update audit config');
     } finally {
@@ -120,12 +151,13 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
       <h1 class="text-base font-semibold text-slate-100">Audit Trail</h1>
-      <p class="text-xs text-slate-400">Append-only configuration changes and terminal access events</p>
+      <p class="text-xs text-slate-400">Append-only configuration changes, terminal events, and SQL query telemetry</p>
     </div>
-    <div class="flex items-center gap-2 text-xs">
+    <div class="flex flex-wrap items-center gap-2 text-xs">
       {#if status}
         <StatusBadge tone={status.config_enabled ? 'ok' : 'muted'} label={`Config: ${status.config_enabled ? 'ON' : 'OFF'}`} />
         <StatusBadge tone={status.terminal_enabled ? 'ok' : 'muted'} label={`Terminal: ${status.terminal_enabled ? 'ON' : 'OFF'}`} />
+        <StatusBadge tone={status.sql_enabled ? 'ok' : 'muted'} label={`SQL: ${status.sql_enabled ? 'ON' : 'OFF'}`} />
         <span class="font-mono text-[11px] text-slate-400">{formatBytes(status.current_bytes)} / {formatBytes(status.max_bytes)}</span>
       {/if}
       {#if isAdmin && status}
@@ -144,6 +176,14 @@
           class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
         >
           Toggle Terminal Audit
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onclick={() => toggleFlag('sql_enabled')}
+          class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+        >
+          Toggle SQL Audit
         </button>
       {/if}
       <button
@@ -182,7 +222,30 @@
       >
         Terminal Stream
       </button>
+      <button
+        type="button"
+        onclick={() => {
+          stream = 'sql';
+          selectedFile = '';
+          void loadEntries();
+        }}
+        class={`rounded px-2.5 py-1 ${stream === 'sql' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
+      >
+        SQL Stream
+      </button>
     </div>
+
+    {#if stream === 'sql'}
+      <label class="inline-flex items-center gap-1.5 text-slate-300">
+        <input
+          type="checkbox"
+          bind:checked={sqlErrorsOnly}
+          onchange={() => void loadEntries()}
+          class="rounded border-slate-700 bg-slate-900"
+        />
+        Errors only
+      </label>
+    {/if}
 
     <select
       bind:value={selectedFile}
@@ -206,7 +269,7 @@
       exportName="seki-audit-config"
       emptyText="No config audit entries in this segment."
     />
-  {:else}
+  {:else if stream === 'terminal'}
     <DataTable
       rows={terminalEntries}
       columns={termCols}
@@ -214,6 +277,15 @@
       searchPlaceholder="Filter terminal audit by terminal, event, badge, code..."
       exportName="seki-audit-terminal"
       emptyText="No terminal audit entries in this segment."
+    />
+  {:else}
+    <DataTable
+      rows={sqlEntries}
+      columns={sqlCols}
+      rowKey={(e) => `${e.ts_utc}-${e.op}-${e.duration_ms}-${e.rows}`}
+      searchPlaceholder="Filter SQL audit by operation, query, or error..."
+      exportName="seki-audit-sql"
+      emptyText="No SQL audit entries in this segment (enable SQL Audit to record queries)."
     />
   {/if}
 </div>

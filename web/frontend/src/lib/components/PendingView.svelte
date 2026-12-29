@@ -1,0 +1,336 @@
+<script lang="ts">
+  import { CheckCircle2, Copy, RefreshCw, ShieldAlert, XCircle } from '@lucide/svelte';
+  import type { PendingChange, PendingStatus, TableColumn, TerminalMode } from '../../types';
+  import { api } from '../api';
+  import { formatTimestamp } from '../format';
+  import ConfirmModal from './ConfirmModal.svelte';
+  import DataTable from './DataTable.svelte';
+  import DetailPane from './DetailPane.svelte';
+  import StatusBadge from './StatusBadge.svelte';
+
+  interface Props {
+    isAdmin: boolean;
+    terminalMode: TerminalMode;
+    selectedId?: string | null;
+    onSelect?: (id: string) => void;
+    onOpenTerminal?: (terminalId: string) => void;
+    onChanged: () => void;
+    onNotify: (tone: 'ok' | 'warn' | 'error', text: string) => void;
+  }
+
+  let {
+    isAdmin,
+    terminalMode,
+    selectedId = null,
+    onSelect,
+    onOpenTerminal,
+    onChanged,
+    onNotify
+  }: Props = $props();
+
+  let changes = $state<PendingChange[]>([]);
+  let statusFilter = $state<string>('');
+  let loading = $state(false);
+  let activeId = $state<string | null>(null);
+  let note = $state('');
+  let modalAction = $state<'approve' | 'reject' | null>(null);
+  let busyAction = $state(false);
+
+  $effect(() => {
+    if (selectedId) activeId = selectedId;
+  });
+
+  const selected = $derived(changes.find((c) => c.id === activeId) ?? changes[0] ?? null);
+  const pendingCount = $derived(changes.filter((c) => c.status === 'pending').length);
+
+  function statusTone(st: PendingStatus): 'ok' | 'warn' | 'error' | 'info' | 'muted' {
+    switch (st) {
+      case 'pending':
+        return 'warn';
+      case 'applying':
+        return 'info';
+      case 'applied':
+        return 'ok';
+      case 'failed':
+        return 'error';
+      case 'rejected':
+        return 'muted';
+    }
+  }
+
+  const columns: TableColumn<PendingChange>[] = [
+    { key: 'id', label: 'ID', mono: true, value: (c) => c.id },
+    {
+      key: 'status',
+      label: 'Status',
+      value: (c) => c.status,
+      badge: (c) => ({ tone: statusTone(c.status), label: c.status })
+    },
+    { key: 'created', label: 'Created', mono: true, value: (c) => formatTimestamp(c.created_at) },
+    { key: 'source', label: 'Source', mono: true, value: (c) => c.source },
+    { key: 'kind', label: 'Kind', mono: true, value: (c) => c.kind },
+    {
+      key: 'targets',
+      label: 'Targets',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (c) => c.batches?.length ?? 0,
+      sortValue: (c) => c.batches?.length ?? 0
+    },
+    {
+      key: 'records',
+      label: 'Records',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (c) => c.record_count,
+      sortValue: (c) => c.record_count
+    },
+    { key: 'summary', label: 'Summary', value: (c) => c.summary },
+    { key: 'decided_by', label: 'Decided By', mono: true, hiddenByDefault: true, value: (c) => c.decided_by || '-' }
+  ];
+
+  async function loadChanges() {
+    loading = true;
+    try {
+      changes = await api.pendingChanges(statusFilter || undefined);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to load pending changes');
+    } finally {
+      loading = false;
+    }
+  }
+
+  function handleSelect(c: PendingChange) {
+    activeId = c.id;
+    note = '';
+    onSelect?.(c.id);
+  }
+
+  function formatRawText(ch: PendingChange): string {
+    const lines: string[] = [];
+    for (const b of ch.batches ?? []) {
+      const label = b.terminal_name ? `${b.address} (${b.terminal_id ?? ''} / ${b.terminal_name})` : b.address;
+      lines.push(`# Target ${label} (${b.records.length} records)`);
+      lines.push(...b.records);
+      lines.push('');
+    }
+    return lines.join('\n').trim();
+  }
+
+  async function copyRaw(ch: PendingChange) {
+    try {
+      await navigator.clipboard.writeText(formatRawText(ch));
+      onNotify('ok', `Copied ${ch.record_count} raw record(s) from ${ch.id}.`);
+    } catch {
+      onNotify('error', 'Clipboard copy failed.');
+    }
+  }
+
+  async function executeDecision() {
+    if (!selected || !modalAction) return;
+    busyAction = true;
+    const id = selected.id;
+    const action = modalAction;
+    try {
+      if (action === 'approve') {
+        const res = await api.approvePendingChange(id, note);
+        onNotify('ok', `Approved & transmitted ${res.id} (${res.record_count} records).`);
+      } else {
+        const res = await api.rejectPendingChange(id, note);
+        onNotify('warn', `Rejected & discarded ${res.id}.`);
+      }
+      modalAction = null;
+      note = '';
+      await loadChanges();
+      onChanged();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Failed to ${action} ${id}`);
+    } finally {
+      busyAction = false;
+    }
+  }
+
+  $effect(() => {
+    void loadChanges();
+  });
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h1 class="text-base font-semibold text-slate-100">Pending Terminal Changes</h1>
+      <p class="text-xs text-slate-400">
+        Inspect exact raw TermProto wire records queued in <code class="font-mono text-amber-300">manual-confirm</code> mode before transmitting to hardware
+      </p>
+    </div>
+    <div class="flex items-center gap-2 text-xs">
+      <StatusBadge
+        tone={terminalMode === 'active' ? 'ok' : terminalMode === 'manual-confirm' ? 'info' : 'warn'}
+        label={`Mode: ${terminalMode}`}
+      />
+      <StatusBadge tone={pendingCount > 0 ? 'warn' : 'muted'} label={`${pendingCount} pending`} />
+      <select
+        bind:value={statusFilter}
+        onchange={() => void loadChanges()}
+        aria-label="Filter by status"
+        class="px-2.5 py-1 text-xs"
+      >
+        <option value="">All statuses</option>
+        <option value="pending">Pending only</option>
+        <option value="applied">Applied</option>
+        <option value="rejected">Rejected</option>
+        <option value="failed">Failed</option>
+      </select>
+      <button
+        type="button"
+        onclick={loadChanges}
+        disabled={loading}
+        class="rounded border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800"
+        aria-label="Refresh pending changes"
+      >
+        <RefreshCw class="h-3.5 w-3.5" />
+      </button>
+    </div>
+  </div>
+
+  <div class="flex min-h-0 flex-1 gap-0 overflow-hidden">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <DataTable
+        rows={changes}
+        {columns}
+        rowKey={(c) => c.id}
+        selectedKey={selected?.id ?? null}
+        onSelect={handleSelect}
+        searchPlaceholder="Filter pending changes by ID, source, kind, summary..."
+        exportName="seki-pending-changes"
+        emptyText="No staged terminal changes recorded."
+      />
+    </div>
+
+    {#if selected}
+      <DetailPane defaultWidth={580} storageKey="sekiweb.pendingDetailWidth">
+        <div class="flex h-full flex-col gap-3 overflow-y-auto p-4 text-xs">
+          <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-sm font-semibold text-slate-100">{selected.id}</span>
+                <StatusBadge tone={statusTone(selected.status)} label={selected.status} />
+              </div>
+              <p class="mt-1 text-slate-300">{selected.summary}</p>
+            </div>
+            <button
+              type="button"
+              onclick={() => void copyRaw(selected)}
+              class="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+            >
+              <Copy class="h-3 w-3" /> Copy raw
+            </button>
+          </div>
+
+          <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+            <dt class="text-slate-500">Created</dt>
+            <dd class="font-mono text-slate-200">{formatTimestamp(selected.created_at)}</dd>
+            <dt class="text-slate-500">Source / Kind</dt>
+            <dd class="font-mono text-slate-200">{selected.source} / {selected.kind}</dd>
+            <dt class="text-slate-500">Records / Targets</dt>
+            <dd class="font-mono text-slate-200">{selected.record_count} across {selected.batches?.length ?? 0} target(s)</dd>
+            {#if selected.decided_at}
+              <dt class="text-slate-500">Decided</dt>
+              <dd class="font-mono text-slate-200">{formatTimestamp(selected.decided_at)} by {selected.decided_by || '-'}</dd>
+            {/if}
+            {#if selected.decision_note}
+              <dt class="text-slate-500">Operator Note</dt>
+              <dd class="text-slate-200">{selected.decision_note}</dd>
+            {/if}
+            {#if selected.error}
+              <dt class="text-rose-400">Error</dt>
+              <dd class="font-mono text-rose-300">{selected.error}</dd>
+            {/if}
+          </dl>
+
+          {#if selected.status === 'pending' && isAdmin}
+            <div class="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+              {#if terminalMode === 'read-only'}
+                <div class="flex items-center gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-300">
+                  <ShieldAlert class="h-4 w-4 shrink-0" />
+                  Switch mode from read-only to manual-confirm or active before approving changes.
+                </div>
+              {/if}
+              <label class="block space-y-1">
+                <span class="text-[11px] text-slate-400">Verification / audit note (optional)</span>
+                <input
+                  type="text"
+                  bind:value={note}
+                  placeholder="e.g. Verified badge 12345 change before cutover"
+                  class="w-full px-2.5 py-1.5 text-xs"
+                />
+              </label>
+              <div class="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={terminalMode === 'read-only'}
+                  onclick={() => (modalAction = 'approve')}
+                  class="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  <CheckCircle2 class="h-3.5 w-3.5" /> Approve &amp; Send
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (modalAction = 'reject')}
+                  class="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-rose-500/40 bg-rose-950/60 px-3 py-1.5 font-medium text-rose-200 hover:bg-rose-900/70"
+                >
+                  <XCircle class="h-3.5 w-3.5" /> Reject
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <div class="space-y-2">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Exact Raw Wire Records ({selected.record_count})
+            </div>
+            {#each selected.batches ?? [] as batch (batch.address)}
+              <div class="rounded-lg border border-slate-800 bg-slate-950/80">
+                <div class="flex items-center justify-between border-b border-slate-800/80 px-3 py-1.5">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono font-semibold text-sky-300">{batch.address}</span>
+                    {#if batch.terminal_name || batch.terminal_id}
+                      {#if onOpenTerminal && batch.terminal_id}
+                        <button
+                          type="button"
+                          onclick={() => onOpenTerminal(batch.terminal_id!)}
+                          class="text-slate-300 underline decoration-slate-600 hover:text-sky-300"
+                        >
+                          {batch.terminal_name || batch.terminal_id}
+                        </button>
+                      {:else}
+                        <span class="text-slate-400">{batch.terminal_name || batch.terminal_id}</span>
+                      {/if}
+                    {/if}
+                  </div>
+                  <span class="font-mono text-[11px] text-slate-500">{batch.records.length} line(s)</span>
+                </div>
+                <pre class="max-h-72 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-slate-200">{batch.records.join('\n')}</pre>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </DetailPane>
+    {/if}
+  </div>
+</div>
+
+<ConfirmModal
+  open={modalAction !== null && selected !== null}
+  title={modalAction === 'approve' ? `Transmit ${selected?.id ?? ''} to hardware?` : `Reject ${selected?.id ?? ''}?`}
+  message={modalAction === 'approve'
+    ? `This will immediately transmit ${selected?.record_count ?? 0} raw TermProto record(s) across ${selected?.batches?.length ?? 0} target address(es): ${selected?.summary ?? ''}`
+    : `This will discard ${selected?.id ?? ''} without sending anything to physical terminals.`}
+  confirmLabel={modalAction === 'approve' ? 'Approve & Send' : 'Reject Change'}
+  danger={modalAction === 'reject'}
+  busy={busyAction}
+  onConfirm={executeDecision}
+  onCancel={() => (modalAction = null)}
+/>

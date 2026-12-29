@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
@@ -38,6 +39,12 @@ const (
 //nolint:interfacebloat // cohesive abstraction of control.Client IPC methods consumed by sekiweb BFF handlers
 type ControlClient interface {
 	Ping(ctx context.Context) (control.PingResponse, error)
+	TerminalMode(ctx context.Context) (control.TerminalModeResponse, error)
+	SetTerminalMode(ctx context.Context, mode string) (control.TerminalModeResponse, error)
+	ListPendingChanges(ctx context.Context, status string) ([]seki.PendingChange, error)
+	GetPendingChange(ctx context.Context, id string) (seki.PendingChange, error)
+	ApprovePendingChange(ctx context.Context, id, note string) (seki.PendingChange, error)
+	RejectPendingChange(ctx context.Context, id, note string) (seki.PendingChange, error)
 	ListTerminals(ctx context.Context) ([]control.TerminalInfo, error)
 	GetTerminal(ctx context.Context, id string) (control.TerminalInfo, error)
 	ProbeTerminals(ctx context.Context, id string) ([]control.TerminalProbeResult, error)
@@ -59,6 +66,7 @@ type ControlClient interface {
 	AuditFiles(ctx context.Context, stream string) ([]audit.FileInfo, error)
 	AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error)
 	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
+	AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error)
 	CreateTerminal(ctx context.Context, tc config.TerminalConfig) (control.ReloadResponse, error)
 	UpdateTerminal(ctx context.Context, id string, tc config.TerminalConfig) (control.ReloadResponse, error)
 	DeleteTerminal(ctx context.Context, id string) (control.ReloadResponse, error)
@@ -245,6 +253,12 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 
 	mux.Handle("GET /api/v1/me", viewer(s.handleMe))
 	mux.Handle("GET /api/v1/ping", viewer(s.handlePing))
+	mux.Handle("GET /api/v1/mode", viewer(s.handleGetMode))
+	mux.Handle("POST /api/v1/mode", adminMutation(s.handleSetMode))
+	mux.Handle("GET /api/v1/pending", viewer(s.handleListPending))
+	mux.Handle("GET /api/v1/pending/{id}", viewer(s.handleGetPending))
+	mux.Handle("POST /api/v1/pending/{id}/approve", adminMutation(s.handleApprovePending))
+	mux.Handle("POST /api/v1/pending/{id}/reject", adminMutation(s.handleRejectPending))
 	mux.Handle("GET /api/v1/terminals", viewer(s.handleListTerminals))
 	mux.Handle("GET /api/v1/terminals/{id}", viewer(s.handleGetTerminal))
 	mux.Handle("POST /api/v1/terminals/probe", viewerMutation(s.handleProbeTerminals))
@@ -266,6 +280,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/audit/files", viewer(s.handleAuditFiles))
 	mux.Handle("GET /api/v1/audit/config-entries", viewer(s.handleAuditConfigEntries))
 	mux.Handle("GET /api/v1/audit/terminal-entries", viewer(s.handleAuditTerminalEntries))
+	mux.Handle("GET /api/v1/audit/sql-entries", viewer(s.handleAuditSQLEntries))
 	s.registerConfigCRUDRoutes(mux)
 	s.registerBundleRoute(mux)
 	s.registerExportRoute(mux)

@@ -23,17 +23,22 @@ import (
 	"github.com/otuschhoff/seki/internal/fsutil"
 )
 
+const microsPerMilli = 1000.0
+
 const (
 	// StreamConfig identifies the authorization/config change audit trail.
 	StreamConfig = "config"
 	// StreamTerminal identifies the terminal-originated swipe/event audit trail.
 	StreamTerminal = "terminal"
+	// StreamSQL identifies the SQL query trace audit trail (sql-YYYY-MM-DD.ndjson).
+	StreamSQL = "sql"
 
 	// DefaultMaxBytes is the default combined audit storage cap (512 MiB; 0 = unlimited).
 	DefaultMaxBytes int64 = 512 << 20
 
 	configPrefix    = "config-"
 	terminalPrefix  = "terminal-"
+	sqlPrefix       = "sql-"
 	fileSuffix      = ".ndjson"
 	dayLayout       = "2006-01-02"
 	scanMaxLineSize = 256 * 1024
@@ -67,6 +72,16 @@ type TerminalEntry struct {
 	Raw        string    `json:"raw,omitempty"`
 }
 
+// SQLEntry records one parameterized SQL statement executed against the TimeAccess database.
+type SQLEntry struct {
+	Timestamp  time.Time `json:"ts_utc"`
+	Op         string    `json:"op"`
+	Query      string    `json:"query"`
+	DurationMs float64   `json:"duration_ms"`
+	Rows       int64     `json:"rows"`
+	Error      string    `json:"error,omitempty"`
+}
+
 // FileInfo describes one daily audit NDJSON file on disk.
 type FileInfo struct {
 	Stream     string    `json:"stream"`
@@ -75,17 +90,20 @@ type FileInfo struct {
 	ModifiedAt time.Time `json:"modified_at"`
 }
 
-// Status reports live runtime state and storage statistics for both audit streams.
+// Status reports live runtime state and storage statistics for all audit streams.
 type Status struct {
 	ConfigEnabled   bool   `json:"config_enabled"`
 	TerminalEnabled bool   `json:"terminal_enabled"`
+	SQLEnabled      bool   `json:"sql_enabled"`
 	Dir             string `json:"dir"`
 	MaxBytes        int64  `json:"max_bytes"`
 	CurrentBytes    int64  `json:"current_bytes"`
 	ConfigFiles     int    `json:"config_files"`
 	TerminalFiles   int    `json:"terminal_files"`
+	SQLFiles        int    `json:"sql_files"`
 	ConfigEntries   uint64 `json:"config_entries"`
 	TerminalEntries uint64 `json:"terminal_entries"`
+	SQLEntries      uint64 `json:"sql_entries"`
 	RetiredFiles    uint64 `json:"retired_files"`
 }
 
@@ -149,19 +167,22 @@ func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, boo
 	return dw.prefix + day + fileSuffix, rotated, nil
 }
 
-// Trail manages the persistent config-change and terminal-event audit streams.
+// Trail manages the persistent config-change, terminal-event, and SQL query audit streams.
 type Trail struct {
 	dir    string
 	logger *slog.Logger
 
 	configEnabled   atomic.Bool
 	terminalEnabled atomic.Bool
+	sqlEnabled      atomic.Bool
 	configCount     atomic.Uint64
 	terminalCount   atomic.Uint64
+	sqlCount        atomic.Uint64
 	retiredFiles    atomic.Uint64
 
 	cfgWriter  dailyWriter
 	termWriter dailyWriter
+	sqlWriter  dailyWriter
 	bufPool    sync.Pool
 
 	retMu         sync.Mutex
@@ -169,6 +190,7 @@ type Trail struct {
 	currentBytes  int64
 	cfgFileCount  int
 	termFileCount int
+	sqlFileCount  int
 }
 
 // New creates an audit Trail storing daily NDJSON files in dir.
@@ -187,6 +209,7 @@ func New(dir string, configEnabled, terminalEnabled bool, maxBytes int64, logger
 		logger:     logger.With("component", "audit-trail"),
 		cfgWriter:  dailyWriter{prefix: configPrefix},
 		termWriter: dailyWriter{prefix: terminalPrefix},
+		sqlWriter:  dailyWriter{prefix: sqlPrefix},
 		bufPool: sync.Pool{
 			New: func() any {
 				return bytes.NewBuffer(make([]byte, 0, initAuditBufCap))
@@ -215,6 +238,16 @@ func (t *Trail) SetTerminalEnabled(on bool) error {
 	return t.setStreamEnabled(StreamTerminal, &t.terminalEnabled, &t.termWriter, "terminal-event", on)
 }
 
+// SetSQLEnabled toggles SQL query tracing to sql-YYYY-MM-DD.ndjson at runtime.
+func (t *Trail) SetSQLEnabled(on bool) error {
+	return t.setStreamEnabled(StreamSQL, &t.sqlEnabled, &t.sqlWriter, "sql-query", on)
+}
+
+// SQLEnabled reports whether persistent SQL query tracing is currently active.
+func (t *Trail) SQLEnabled() bool {
+	return t != nil && t.sqlEnabled.Load()
+}
+
 func (t *Trail) setStreamEnabled(stream string, flag *atomic.Bool, writer *dailyWriter, label string, on bool) error {
 	if on {
 		if err := os.MkdirAll(t.dir, fsutil.DirPerm); err != nil {
@@ -240,7 +273,7 @@ func (t *Trail) SetMaxBytes(maxBytes int64) error {
 	}
 	t.retMu.Lock()
 	t.maxBytes = maxBytes
-	t.enforceRetentionLocked(t.cfgWriter.activeFileName(), t.termWriter.activeFileName())
+	t.enforceRetentionLocked(t.cfgWriter.activeFileName(), t.termWriter.activeFileName(), t.sqlWriter.activeFileName())
 	t.retMu.Unlock()
 	t.logger.Info("audit trail max storage updated", "max_bytes", maxBytes)
 	return nil
@@ -248,7 +281,7 @@ func (t *Trail) SetMaxBytes(maxBytes int64) error {
 
 // Close closes open audit file handles.
 func (t *Trail) Close() error {
-	return errors.Join(t.cfgWriter.close(), t.termWriter.close())
+	return errors.Join(t.cfgWriter.close(), t.termWriter.close(), t.sqlWriter.close())
 }
 
 const (
@@ -337,10 +370,48 @@ func (t *Trail) writeConfigEntry(ev ConfigEntry) {
 	}
 	t.configCount.Add(1)
 	if rotated {
-		t.onRotate(activeFile, t.termWriter.activeFileName())
+		t.onRotate(activeFile, t.termWriter.activeFileName(), t.sqlWriter.activeFileName())
 	} else {
 		t.addBytes(int64(len(raw)))
 	}
+}
+
+// RecordSQLQuery persists a parameterized SQL query trace entry to sql-YYYY-MM-DD.ndjson
+// when SQL auditing is enabled. Fast-path returns immediately when disabled.
+func (t *Trail) RecordSQLQuery(op, query string, dur time.Duration, rows int64, queryErr error) {
+	if t == nil || !t.sqlEnabled.Load() {
+		return
+	}
+	ev := SQLEntry{
+		Timestamp:  time.Now().UTC(),
+		Op:         strings.TrimSpace(op),
+		Query:      collapseWhitespace(query),
+		DurationMs: float64(dur.Microseconds()) / microsPerMilli,
+		Rows:       rows,
+	}
+	if queryErr != nil {
+		ev.Error = strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(queryErr.Error()))
+	}
+	raw, release, err := t.encodeAuditLine(ev)
+	if err != nil {
+		return
+	}
+	defer release()
+	activeFile, rotated, err := t.sqlWriter.write(t.dir, ev.Timestamp, raw)
+	if err != nil {
+		t.logger.Warn("failed writing SQL audit entry", "err", err)
+		return
+	}
+	t.sqlCount.Add(1)
+	if rotated {
+		t.onRotate(t.cfgWriter.activeFileName(), t.termWriter.activeFileName(), activeFile)
+	} else {
+		t.addBytes(int64(len(raw)))
+	}
+}
+
+func collapseWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // RecordTerminalEvent parses and persists an inbound terminal-originated swipe/event
@@ -378,7 +449,7 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 	}
 	t.terminalCount.Add(1)
 	if rotated {
-		t.onRotate(t.cfgWriter.activeFileName(), activeFile)
+		t.onRotate(t.cfgWriter.activeFileName(), activeFile, t.sqlWriter.activeFileName())
 	} else {
 		t.addBytes(int64(len(raw)))
 	}
@@ -391,17 +462,21 @@ func (t *Trail) Status() Status {
 	totalBytes := t.currentBytes
 	cfgFiles := t.cfgFileCount
 	termFiles := t.termFileCount
+	sqlFiles := t.sqlFileCount
 	t.retMu.Unlock()
 	return Status{
 		ConfigEnabled:   t.configEnabled.Load(),
 		TerminalEnabled: t.terminalEnabled.Load(),
+		SQLEnabled:      t.sqlEnabled.Load(),
 		Dir:             t.dir,
 		MaxBytes:        maxB,
 		CurrentBytes:    totalBytes,
 		ConfigFiles:     cfgFiles,
 		TerminalFiles:   termFiles,
+		SQLFiles:        sqlFiles,
 		ConfigEntries:   t.configCount.Load(),
 		TerminalEntries: t.terminalCount.Load(),
+		SQLEntries:      t.sqlCount.Load(),
 		RetiredFiles:    t.retiredFiles.Load(),
 	}
 }
@@ -412,11 +487,11 @@ func (t *Trail) addBytes(n int64) {
 	t.retMu.Unlock()
 }
 
-func (t *Trail) onRotate(activeCfg, activeTerm string) {
+func (t *Trail) onRotate(activeCfg, activeTerm, activeSQL string) {
 	t.retMu.Lock()
 	defer t.retMu.Unlock()
 	if t.maxBytes > 0 {
-		t.enforceRetentionLocked(activeCfg, activeTerm)
+		t.enforceRetentionLocked(activeCfg, activeTerm, activeSQL)
 		return
 	}
 	t.syncUsageLocked()
@@ -427,8 +502,12 @@ func (t *Trail) syncUsageLocked() {
 	if err != nil {
 		return
 	}
+	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = tallyAuditFiles(files)
+}
+
+func tallyAuditFiles(files []FileInfo) (int64, int, int, int) {
 	var total int64
-	var cfgFiles, termFiles int
+	var cfgFiles, termFiles, sqlFiles int
 	for _, f := range files {
 		total += f.SizeBytes
 		switch f.Stream {
@@ -436,50 +515,35 @@ func (t *Trail) syncUsageLocked() {
 			cfgFiles++
 		case StreamTerminal:
 			termFiles++
+		case StreamSQL:
+			sqlFiles++
 		}
 	}
-	t.currentBytes = total
-	t.cfgFileCount = cfgFiles
-	t.termFileCount = termFiles
+	return total, cfgFiles, termFiles, sqlFiles
 }
 
-func tallyAuditFiles(files []FileInfo) (int64, int, int) {
-	var total int64
-	var cfgFiles, termFiles int
-	for _, f := range files {
-		total += f.SizeBytes
-		switch f.Stream {
-		case StreamConfig:
-			cfgFiles++
-		case StreamTerminal:
-			termFiles++
-		}
-	}
-	return total, cfgFiles, termFiles
-}
-
-func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
+func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm, activeSQL string) {
 	files, err := ListFilesInDir(t.dir, "")
 	if err != nil {
 		return
 	}
-	// Sort oldest by ModifiedAt so oldest day across either stream retires first.
+	// Sort oldest by ModifiedAt so oldest day across any stream retires first.
 	sort.Slice(files, func(i, j int) bool {
 		if !files[i].ModifiedAt.Equal(files[j].ModifiedAt) {
 			return files[i].ModifiedAt.Before(files[j].ModifiedAt)
 		}
 		return files[i].Name < files[j].Name
 	})
-	total, cfgFiles, termFiles := tallyAuditFiles(files)
+	total, cfgFiles, termFiles, sqlFiles := tallyAuditFiles(files)
 	if t.maxBytes <= 0 || len(files) <= 1 {
-		t.currentBytes, t.cfgFileCount, t.termFileCount = total, cfgFiles, termFiles
+		t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = total, cfgFiles, termFiles, sqlFiles
 		return
 	}
 	for _, f := range files {
 		if total <= t.maxBytes {
 			break
 		}
-		if f.Name == activeCfg || f.Name == activeTerm {
+		if f.Name == activeCfg || f.Name == activeTerm || f.Name == activeSQL {
 			continue
 		}
 		if err := os.Remove(filepath.Join(t.dir, f.Name)); err != nil {
@@ -491,8 +555,10 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm string) {
 			cfgFiles--
 		case StreamTerminal:
 			termFiles--
+		case StreamSQL:
+			sqlFiles--
 		}
 		t.retiredFiles.Add(1)
 	}
-	t.currentBytes, t.cfgFileCount, t.termFileCount = total, cfgFiles, termFiles
+	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = total, cfgFiles, termFiles, sqlFiles
 }

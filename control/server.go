@@ -171,6 +171,12 @@ func (s *Server) Endpoint() string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
+	mux.HandleFunc("GET /v1/mode", s.handleGetMode)
+	mux.HandleFunc("POST /v1/mode", s.handleSetMode)
+	mux.HandleFunc("GET /v1/pending", s.handleListPending)
+	mux.HandleFunc("GET /v1/pending/{id}", s.handleGetPending)
+	mux.HandleFunc("POST /v1/pending/{id}/approve", s.handleApprovePending)
+	mux.HandleFunc("POST /v1/pending/{id}/reject", s.handleRejectPending)
 	mux.HandleFunc("GET /v1/terminals", s.handleListTerminals)
 	mux.HandleFunc("POST /v1/terminals/probe", s.handleProbeTerminals)
 	mux.HandleFunc("POST /v1/terminals/{id}/reset", s.handleResetTerminal)
@@ -207,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/audit/files", s.handleAuditFiles)
 	mux.HandleFunc("GET /v1/audit/config-entries", s.handleAuditConfigEntries)
 	mux.HandleFunc("GET /v1/audit/terminal-entries", s.handleAuditTerminalEntries)
+	mux.HandleFunc("GET /v1/audit/sql-entries", s.handleAuditSQLEntries)
 	return s.recoverMiddleware(mux)
 }
 
@@ -300,6 +307,7 @@ func (s *Server) Stop(ctx context.Context) error {
 
 func (s *Server) handlePing(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.daemon.Config()
+	mode := s.currentTerminalMode()
 	resp := PingResponse{
 		Status:         "ok",
 		Version:        s.version,
@@ -310,7 +318,9 @@ func (s *Server) handlePing(w http.ResponseWriter, _ *http.Request) {
 		UptimeSeconds:  int64(time.Since(s.startedAt).Seconds()),
 		ClientName:     cfg.ClientName,
 		StreamName:     cfg.StreamName,
-		ReadOnly:       cfg.ReadOnly,
+		TerminalMode:   mode,
+		ReadOnly:       mode == "read-only",
+		PendingChanges: s.pendingChangesCount(),
 		DroppedPackets: s.daemon.DroppedPackets(),
 	}
 	writeJSON(w, http.StatusOK, resp)

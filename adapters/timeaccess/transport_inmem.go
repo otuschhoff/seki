@@ -197,6 +197,129 @@ func (t *InMemoryTransport) SyncAccessRules(ctx context.Context, rules []AccessR
 	return len(byAddr), nil
 }
 
+// StageSync builds the exact TermProto wire records for a full or partial
+// TimeAccess sync and enqueues them as a single inspectable PendingChange on
+// the embedded seki.Daemon for manual-confirm approval.
+func (t *InMemoryTransport) StageSync(
+	employees []Employee,
+	terminals []Terminal,
+	rules []AccessRule,
+	fullSync, sendDateTime, sendDST bool,
+	onApplied func(ctx context.Context, ruleTermCount int),
+) (seki.PendingChange, error) {
+	d := t.Daemon()
+	if d == nil {
+		return seki.PendingChange{}, errors.New("inmem transport not started")
+	}
+	masterByAddr, err := BuildMasterRecordBatches(employees, terminals)
+	if err != nil {
+		return seki.PendingChange{}, err
+	}
+	if fullSync {
+		appendSubTerminalMasterCommits(masterByAddr, d.Addresses())
+	}
+
+	preview, rulesByAddr := buildSyncPreview(d, masterByAddr, rules, terminals, fullSync, sendDateTime, sendDST)
+
+	source := "timeaccess-badge-sync"
+	kind := "badge_sync"
+	summary := fmt.Sprintf("Partial badge sync: %d employee(s) across %d address(es)", len(employees), len(preview))
+	if fullSync {
+		source = "timeaccess-full-sync"
+		kind = "full_sync"
+		summary = fmt.Sprintf("Full TimeAccess sync: %d employee(s), %d access rule(s) across %d address(es)", len(employees), len(rules), len(preview))
+	}
+
+	applyFn := func(applyCtx context.Context) error {
+		return applyStagedSync(applyCtx, d, masterByAddr, rulesByAddr, fullSync, sendDateTime, sendDST, onApplied)
+	}
+	ch, err := d.StagePendingBatches(source, kind, summary, preview, applyFn)
+	if err != nil {
+		return seki.PendingChange{}, fmt.Errorf("stage pending sync: %w", err)
+	}
+	return ch, nil
+}
+
+func buildSyncPreview(
+	d *seki.Daemon,
+	masterByAddr map[string][]string,
+	rules []AccessRule,
+	terminals []Terminal,
+	fullSync, sendDateTime, sendDST bool,
+) (map[string][]string, map[string][]string) {
+	preview := make(map[string][]string, len(masterByAddr))
+	for addr, recs := range masterByAddr {
+		preview[addr] = append(preview[addr], recs...)
+	}
+	if !fullSync {
+		return preview, nil
+	}
+	now := time.Now().In(d.Config().Location())
+	for _, addr := range d.Addresses() {
+		preview[addr] = append(preview[addr], addr+termproto.ParameterCommitCmd)
+		if sendDateTime {
+			preview[addr] = append(preview[addr], addr+termproto.DateTimeWritePrefix+now.Format(termproto.DateTimeWriteLayout))
+		}
+		if sendDST {
+			preview[addr] = append(preview[addr], addr+" >3E01 (DST schedule "+now.Format("2006")+") + >9")
+		}
+	}
+	rulesByAddr := BuildAccessRuleBatches(rules, terminals)
+	for addr, recs := range rulesByAddr {
+		preview[addr] = append(preview[addr], recs...)
+	}
+	return preview, rulesByAddr
+}
+
+func applyStagedSync(
+	ctx context.Context,
+	d *seki.Daemon,
+	masterByAddr, rulesByAddr map[string][]string,
+	fullSync, sendDateTime, sendDST bool,
+	onApplied func(ctx context.Context, ruleTermCount int),
+) error {
+	if err := d.SendBatchesDirect(ctx, masterByAddr); err != nil {
+		return fmt.Errorf("send staged master records: %w", err)
+	}
+	if fullSync {
+		if err := applyStagedFullTail(ctx, d, rulesByAddr, sendDateTime, sendDST); err != nil {
+			return err
+		}
+	}
+	if onApplied != nil {
+		onApplied(ctx, len(rulesByAddr))
+	}
+	return nil
+}
+
+func applyStagedFullTail(
+	ctx context.Context,
+	d *seki.Daemon,
+	rulesByAddr map[string][]string,
+	sendDateTime, sendDST bool,
+) error {
+	if err := d.BroadcastCommitDirect(ctx); err != nil {
+		return fmt.Errorf("broadcast staged commit: %w", err)
+	}
+	now := time.Now().In(d.Config().Location())
+	if sendDateTime {
+		if err := d.SyncDateTimeDirect(ctx, now); err != nil {
+			return fmt.Errorf("send staged clock sync: %w", err)
+		}
+	}
+	if sendDST {
+		if err := d.SyncDSTDirect(ctx, now); err != nil {
+			return fmt.Errorf("send staged DST sync: %w", err)
+		}
+	}
+	if len(rulesByAddr) > 0 {
+		if err := d.SendBatchesDirect(ctx, rulesByAddr); err != nil {
+			return fmt.Errorf("send staged access rules: %w", err)
+		}
+	}
+	return nil
+}
+
 // ExecuteOrder submits p directly to the embedded seki.Daemon and polls until
 // the order reaches FinishedOK or FinishedError.
 func (t *InMemoryTransport) ExecuteOrder(ctx context.Context, p OrderPayload) (string, error) {

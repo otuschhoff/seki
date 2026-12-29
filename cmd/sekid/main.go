@@ -34,6 +34,7 @@ type daemonFlags struct {
 	controlAllowAccount string
 	foreground          bool
 	readOnly            bool
+	terminalMode        string
 	allowOnlineConflict bool
 	logLevel            string
 	logFormat           string
@@ -55,7 +56,8 @@ func main() {
 	fs.StringVar(&f.controlAllowAccount, "control-allow-account", "", "Comma-separated Windows account/group names or SIDs granted access to the control named pipe (e.g. CORP\\svc_sekiweb)")
 	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
 	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
-	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals")
+	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals (shorthand for --terminal-mode read-only)")
+	fs.StringVar(&f.terminalMode, "terminal-mode", "", "Terminal outbound operating mode: active, manual-confirm, or read-only")
 	fs.BoolVar(&f.allowOnlineConflict, "allow-legacy-conflict", false, "Override startup safety check when a conflicting local service or TCP :3005 listener is detected")
 	fs.StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
 	fs.StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
@@ -117,6 +119,30 @@ type timeaccessRuntime struct {
 	dbProvider control.DBProvider
 	bridge     *timeaccess.Bridge
 	store      *timeaccess.BufferedStore
+	rawStore   *timeaccess.MSSQLStore
+}
+
+func resolveBridgeTerminalMode(cfg config.Config, accCfg *timeaccess.Config, f daemonFlags) (string, error) {
+	effectiveMode := cfg.EffectiveTerminalMode()
+	if accCfg.Seki == nil {
+		return effectiveMode, nil
+	}
+	if strings.TrimSpace(accCfg.Seki.TerminalMode) == "" && !accCfg.Seki.ReadOnly {
+		accCfg.Seki.TerminalMode = effectiveMode
+	}
+	switch {
+	case f.readOnly:
+		accCfg.Seki.TerminalMode = config.TerminalModeReadOnly
+		accCfg.Seki.ReadOnly = true
+	case strings.TrimSpace(f.terminalMode) != "":
+		norm, err := config.NormalizeTerminalMode(f.terminalMode)
+		if err != nil {
+			return "", fmt.Errorf("invalid --terminal-mode %q: %w", f.terminalMode, err)
+		}
+		accCfg.Seki.TerminalMode = norm
+		accCfg.Seki.ReadOnly = norm == config.TerminalModeReadOnly
+	}
+	return accCfg.Seki.EffectiveTerminalMode(), nil
 }
 
 func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags, logger *slog.Logger) (timeaccessRuntime, error) {
@@ -137,22 +163,21 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		cfgCopy := cfg
 		accCfg.Seki = &cfgCopy
 	}
-	readOnly := f.readOnly || cfg.ReadOnly || (accCfg.Seki != nil && accCfg.Seki.ReadOnly)
-	if accCfg.Seki != nil && readOnly {
-		accCfg.Seki.ReadOnly = true
+	effectiveMode, err := resolveBridgeTerminalMode(cfg, &accCfg, f)
+	if err != nil {
+		return timeaccessRuntime{}, err
 	}
+	readOnly := effectiveMode == config.TerminalModeReadOnly
 	var transport timeaccess.Transport
 	if accCfg.Mode == timeaccess.ModeInMemory {
 		// Use direct native in-memory Go structs without LegacyBridge TCP :3001/:3005 protocols.
 		tOpts := []seki.Option{
 			seki.WithAppPush(false),
 			seki.WithHelperServer(false),
-		}
-		if readOnly {
-			tOpts = append(tOpts, seki.WithReadOnly(true))
+			seki.WithTerminalMode(effectiveMode),
 		}
 		logger.InfoContext(ctx, "TimeAccess bridge running in direct native in-memory mode (LegacyBridge TCP :3001/:3005 disabled)",
-			"read_only", readOnly)
+			"terminal_mode", effectiveMode, "read_only", readOnly)
 		transport = timeaccess.NewInMemoryTransport(accCfg, logger, tOpts...)
 	}
 	rawStore, err := timeaccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
@@ -186,6 +211,7 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		dbProvider: &timeaccessDBProvider{cfg: accCfg, store: accStore, bridge: accBridge},
 		bridge:     accBridge,
 		store:      accStore,
+		rawStore:   rawStore,
 	}, nil
 }
 
@@ -329,8 +355,17 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	if err != nil {
 		return fmt.Errorf("load config %q: %w", f.cfgPath, err)
 	}
+	if strings.TrimSpace(f.terminalMode) != "" {
+		norm, normErr := config.NormalizeTerminalMode(f.terminalMode)
+		if normErr != nil {
+			return fmt.Errorf("invalid --terminal-mode %q: %w", f.terminalMode, normErr)
+		}
+		cfg.TerminalMode = norm
+		cfg.ReadOnly = norm == config.TerminalModeReadOnly
+	}
 	if f.readOnly {
 		cfg.ReadOnly = true
+		cfg.TerminalMode = config.TerminalModeReadOnly
 	}
 
 	eventHub := control.NewEventHub(0)
@@ -355,6 +390,9 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	if accRT.store != nil {
 		daemon.SetBufferMetrics(accRT.store)
 	}
+	if accRT.rawStore != nil && daemon.AuditTrail() != nil {
+		accRT.rawStore.SetSQLTracer(daemon.AuditTrail().RecordSQLQuery)
+	}
 	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
 	if allowed := control.ParseAllowedAccounts(f.controlAllowAccount); len(allowed) > 0 {
@@ -376,7 +414,8 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 		"stream", cfg.StreamName,
 		"control_socket", endpoint,
 		"timeaccess_db", accRT.dbProvider != nil,
-		"read_only", cfg.ReadOnly,
+		"terminal_mode", daemon.TerminalMode(),
+		"read_only", daemon.TerminalMode() == config.TerminalModeReadOnly,
 	)
 	if notifyReady != nil {
 		livenessCheck := func(_ context.Context) error {

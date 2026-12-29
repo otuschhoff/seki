@@ -124,6 +124,7 @@ type stateReader interface {
 	AuditFiles(ctx context.Context, stream string) ([]audit.FileInfo, error)
 	AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error)
 	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
+	AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error)
 }
 
 var (
@@ -420,7 +421,7 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 		return audit.Status{}, fmt.Errorf("list audit files: %w", err)
 	}
 	var totalBytes int64
-	var cfgFiles, termFiles int
+	var cfgFiles, termFiles, sqlFiles int
 	for _, f := range files {
 		totalBytes += f.SizeBytes
 		switch f.Stream {
@@ -428,20 +429,24 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 			cfgFiles++
 		case audit.StreamTerminal:
 			termFiles++
+		case audit.StreamSQL:
+			sqlFiles++
 		}
 	}
 	maxB := cfg.Audit.MaxBytes
-	if maxB == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled {
+	if maxB == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled {
 		maxB = audit.DefaultMaxBytes
 	}
 	return audit.Status{
 		ConfigEnabled:   cfg.Audit.ConfigEnabled,
 		TerminalEnabled: cfg.Audit.TerminalEnabled,
+		SQLEnabled:      cfg.Audit.SQLEnabled,
 		Dir:             dir,
 		MaxBytes:        maxB,
 		CurrentBytes:    totalBytes,
 		ConfigFiles:     cfgFiles,
 		TerminalFiles:   termFiles,
+		SQLFiles:        sqlFiles,
 	}, nil
 }
 
@@ -477,6 +482,18 @@ func (r *offlineReader) AuditTerminalEntries(_ context.Context, fileName string,
 	entries, err := audit.ReadTerminalEntriesFromDir(cfg.AuditDir(), fileName, limit, terminal, badge, eventType)
 	if err != nil {
 		return nil, fmt.Errorf("read terminal audit entries: %w", err)
+	}
+	return entries, nil
+}
+
+func (r *offlineReader) AuditSQLEntries(_ context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error) {
+	cfg, err := r.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := audit.ReadSQLEntriesFromDir(cfg.AuditDir(), fileName, limit, opFilter, errorsOnly)
+	if err != nil {
+		return nil, fmt.Errorf("read sql audit entries: %w", err)
 	}
 	return entries, nil
 }
