@@ -30,7 +30,7 @@
     onOpenTerminal
   }: Props = $props();
 
-  const MAX_COLLAPSED_RULES = 15;
+  const MAX_COLLAPSED_RULES = 20;
 
   let search = $state('');
   let selectedKey = $state<string | null>(null);

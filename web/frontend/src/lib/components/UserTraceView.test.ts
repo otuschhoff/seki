@@ -106,10 +106,10 @@ describe('UserTraceView', () => {
     unmount(comp);
   });
 
-  it('expands >15 group rules, prints 24/7, links via group, filters doors by terminals, and shows controller name after door name', () => {
+  it('expands >20 group rules, prints 24/7, links via group, filters doors by terminals, and shows controller name after door name', () => {
     const onOpenGroup = vi.fn();
     const onOpenTerminal = vi.fn();
-    const manyRules = Array.from({ length: 18 }, (_, idx) => ({
+    const manyRules = Array.from({ length: 23 }, (_, idx) => ({
       rule_id: `r-${idx}`,
       door_id: idx === 0 ? '0102' : idx === 1 ? '0201' : `010${idx + 3}`,
       door_name: idx === 0 ? 'Server Room' : idx === 1 ? 'Warehouse' : `Door ${idx + 1}`,
@@ -143,14 +143,14 @@ describe('UserTraceView', () => {
     flushSync();
 
     expect(target.textContent).toContain('24/7');
-    expect(target.textContent).toContain('Door 15');
-    expect(target.textContent).not.toContain('Door 18');
+    expect(target.textContent).toContain('Door 20');
+    expect(target.textContent).not.toContain('Door 23');
 
     const expandBtn = target.querySelector('[data-testid="expand-group-rules-9"]') as HTMLButtonElement;
-    expect(expandBtn.textContent).toContain('Show all 18 rules');
+    expect(expandBtn.textContent).toContain('Show all 23 rules');
     expandBtn.click();
     flushSync();
-    expect(target.textContent).toContain('Door 18');
+    expect(target.textContent).toContain('Door 23');
 
     // Filter Reachable Doors by Terminal via multi-select Terminals picker.
     (target.querySelector('[data-testid="trace-doors-terminal-filter-btn"]') as HTMLButtonElement).click();
