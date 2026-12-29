@@ -67,16 +67,19 @@ describe('TerminalsView door counts', () => {
     });
     flushSync();
 
+    const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
+    expect(headers.slice(0, 7)).toEqual(['Name', 'IP:Port', 'Model', 'Doors (Act/Tot)', 'Status', 'ID', 'Addr']);
+
     const rows = target.querySelectorAll('tbody tr');
     expect(rows).toHaveLength(2);
     // Row 0 (0100) has 2 active of 3 total doors -> clickable link invoking onOpenDoorsForTerminal.
-    const doorLink = rows[0].querySelectorAll('td')[5].querySelector('button') as HTMLButtonElement | null;
+    const doorLink = rows[0].querySelectorAll('td')[3].querySelector('button') as HTMLButtonElement | null;
     expect(doorLink?.textContent?.trim()).toBe('2/3');
     doorLink!.click();
     expect(onOpenDoorsForTerminal).toHaveBeenCalledWith('SiteA-Main');
 
-    // Row 1 (0200) has 0/0 doors -> rendered as non-clickable grey "-" in HTML.
-    const emptyDoorCell = rows[1].querySelectorAll('td')[5];
+    // Row 1 (0200) has 0 doors -> rendered as non-clickable grey "-" in HTML (and 0 in tblx exports).
+    const emptyDoorCell = rows[1].querySelectorAll('td')[3];
     expect(emptyDoorCell.textContent?.trim()).toBe('-');
     expect(emptyDoorCell.querySelector('span.text-slate-500')).not.toBeNull();
     expect(emptyDoorCell.querySelector('button')).toBeNull();

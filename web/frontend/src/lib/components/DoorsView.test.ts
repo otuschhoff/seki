@@ -75,7 +75,7 @@ describe('DoorsView', () => {
     flushSync();
 
     const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
-    expect(headers).toContain('Terminal');
+    expect(headers).toEqual(['Name', 'Terminal', 'State', 'Access', 'Door ID', 'Addr', 'Source']);
     expect(headers).not.toContain('Controller');
     expect(headers).not.toContain('Controller IP');
 

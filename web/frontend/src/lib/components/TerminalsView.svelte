@@ -68,8 +68,6 @@
   }
 
   const columns: TableColumn<TerminalInfo>[] = [
-    { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
-    { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
     { key: 'name', label: 'Name', value: (t) => t.name || '-' },
     { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
     { key: 'model', label: 'Model', value: (t) => t.model || '-' },
@@ -81,7 +79,7 @@
       count: true,
       value: (t) => {
         const c = doorCountsFor(t);
-        return `${c.active}/${c.total}`;
+        return c.total === 0 ? 0 : `${c.active}/${c.total}`;
       },
       sortValue: (t) => {
         const c = doorCountsFor(t);
@@ -109,6 +107,8 @@
             ? { tone: 'ok', label: 'Online' }
             : { tone: 'error', label: 'Offline' }
     },
+    { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
+    { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
     { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (t) => (t.last_ack_rtt_ms ? `${t.last_ack_rtt_ms} ms` : '-'), sortValue: (t) => t.last_ack_rtt_ms ?? -1 },
     { key: 'rxtx', label: 'RX / TX', mono: true, align: 'right', count: true, value: (t) => `${t.packets_in} / ${t.packets_out}`, sortValue: (t) => t.packets_in + t.packets_out },
     { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }

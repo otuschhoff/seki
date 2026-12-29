@@ -94,8 +94,6 @@
   }
 
   const columns: TableColumn<DoorInfo>[] = [
-    { key: 'door_id', label: 'Door ID', mono: true, value: (d) => d.door_id },
-    { key: 'address', label: 'Addr', mono: true, value: (d) => d.address },
     { key: 'name', label: 'Name', value: (d) => d.name || '-' },
     {
       key: 'terminal',
@@ -123,6 +121,8 @@
       value: (d) => (d.access_enabled ? 'enabled' : 'disabled'),
       badge: (d) => (d.access_enabled ? { tone: 'info', label: 'Enabled' } : { tone: 'warn', label: 'Off' })
     },
+    { key: 'door_id', label: 'Door ID', mono: true, value: (d) => d.door_id },
+    { key: 'address', label: 'Addr', mono: true, value: (d) => d.address },
     { key: 'source', label: 'Source', value: (d) => d.source }
   ];
 </script>
