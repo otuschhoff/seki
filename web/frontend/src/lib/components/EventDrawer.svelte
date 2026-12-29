@@ -150,7 +150,7 @@
       {#if visible.length === 0}
         <div class="py-6 text-center text-slate-500">Waiting for daemon events...</div>
       {:else}
-        {#each visible as ev (ev.seq)}
+        {#each visible as ev, idx (`${ev.seq}-${ev.timestamp}-${idx}`)}
           <div class="flex gap-2 border-b border-slate-900 py-0.5 leading-snug">
             <span class="shrink-0 tabular-nums text-slate-500">{formatTimestamp(ev.timestamp)}</span>
             <span class={`w-12 shrink-0 uppercase ${levelColor(ev.level)}`}>{ev.level}</span>

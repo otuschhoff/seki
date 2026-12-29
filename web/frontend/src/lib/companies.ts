@@ -1,39 +1,62 @@
 import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary } from '../types';
 
+export interface GroupResolver {
+  resolve: (badge: BadgeDirectoryEntry) => { id: number; name: string } | null;
+}
+
+// createGroupResolver indexes groups by id, code, and lowercase name so
+// badge-to-group resolution stays O(1) across large badge tables.
+export function createGroupResolver(groups: AccessGroupInfo[]): GroupResolver {
+  const byId = new Map<number, AccessGroupInfo>();
+  const byCode = new Map<string, AccessGroupInfo>();
+  const byName = new Map<string, AccessGroupInfo>();
+  for (const g of groups) {
+    byId.set(g.id, g);
+    if (g.code) byCode.set(g.code, g);
+    if (g.name) byName.set(g.name.toLowerCase(), g);
+  }
+  return {
+    resolve(badge: BadgeDirectoryEntry) {
+      if (badge.access_group_id && badge.access_group_id > 0) {
+        const match = byId.get(badge.access_group_id);
+        return {
+          id: badge.access_group_id,
+          name: match?.name || badge.access_group_name || badge.access_group || `Group #${badge.access_group_id}`
+        };
+      }
+      const raw = badge.access_group?.trim();
+      if (raw) {
+        const parsed = Number(raw);
+        const match = byCode.get(raw) ?? (Number.isInteger(parsed) && parsed > 0 ? byId.get(parsed) : undefined);
+        if (match) {
+          return { id: match.id, name: match.name || badge.access_group_name || raw };
+        }
+        if (Number.isInteger(parsed) && parsed > 0) {
+          return { id: parsed, name: badge.access_group_name || `Group #${parsed}` };
+        }
+      }
+      const rawName = badge.access_group_name?.trim();
+      if (rawName) {
+        const match = byName.get(rawName.toLowerCase());
+        if (match) return { id: match.id, name: match.name };
+      }
+      return null;
+    }
+  };
+}
+
 export function resolveBadgeGroup(
   badge: BadgeDirectoryEntry,
   groups: AccessGroupInfo[]
 ): { id: number; name: string } | null {
-  if (badge.access_group_id && badge.access_group_id > 0) {
-    const match = groups.find((g) => g.id === badge.access_group_id);
-    return {
-      id: badge.access_group_id,
-      name: match?.name || badge.access_group_name || badge.access_group || `Group #${badge.access_group_id}`
-    };
-  }
-  const raw = badge.access_group?.trim();
-  if (raw) {
-    const byCodeOrId = groups.find((g) => g.code === raw || String(g.id) === raw);
-    if (byCodeOrId) {
-      return { id: byCodeOrId.id, name: byCodeOrId.name || badge.access_group_name || raw };
-    }
-    const parsed = Number(raw);
-    if (Number.isInteger(parsed) && parsed > 0) {
-      return { id: parsed, name: badge.access_group_name || `Group #${parsed}` };
-    }
-  }
-  const rawName = badge.access_group_name?.trim();
-  if (rawName) {
-    const byName = groups.find((g) => g.name.toLowerCase() === rawName.toLowerCase());
-    if (byName) return { id: byName.id, name: byName.name };
-  }
-  return null;
+  return createGroupResolver(groups).resolve(badge);
 }
 
 export function summarizeCompanies(
   badges: BadgeDirectoryEntry[],
   groups: AccessGroupInfo[]
 ): CompanySummary[] {
+  const resolver = createGroupResolver(groups);
   const byCompany = new Map<
     number,
     {
@@ -70,7 +93,7 @@ export function summarizeCompanies(
     if (b.ad_username || b.login_name) rec.ad_matched += 1;
     rec.members.push(b);
 
-    const resolvedGrp = resolveBadgeGroup(b, groups);
+    const resolvedGrp = resolver.resolve(b);
     if (resolvedGrp) {
       const existing = rec.groupCounts.get(resolvedGrp.id);
       if (existing) {

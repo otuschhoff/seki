@@ -179,4 +179,53 @@ func TestServerConfigCRUDAndActorAuditRoundTrip(t *testing.T) {
 	if !sawActorCRUD || !sawActorRec {
 		t.Fatalf("expected actor attribution in audit entries, got %+v", entries)
 	}
+
+	// 6. Update conflict detection: mutating an object's key/IP to collide with another entry must fail with 409.
+	if _, err := cli.CreateTerminal(actorCtx, config.TerminalConfig{Name: "T1", IP: "192.0.2.11", Port: 30464, GID: 1, DID: 0}); err != nil {
+		t.Fatalf("CreateTerminal T1: %v", err)
+	}
+	if _, err := cli.CreateTerminal(actorCtx, config.TerminalConfig{Name: "T2", IP: "192.0.2.12", Port: 30464, GID: 2, DID: 0}); err != nil {
+		t.Fatalf("CreateTerminal T2: %v", err)
+	}
+	if _, err := cli.UpdateTerminal(actorCtx, "0200", config.TerminalConfig{Name: "T2", IP: "192.0.2.11", Port: 30464, GID: 2, DID: 0}); err == nil {
+		t.Fatal("expected 409 Conflict when updating T2 IP to match T1")
+	} else if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("UpdateTerminal conflict err = %v, want 409", err)
+	}
+
+	if _, err := cli.CreateDoor(actorCtx, config.DoorConfig{Name: "D1", GID: 1, DID: 1}); err != nil {
+		t.Fatalf("CreateDoor D1: %v", err)
+	}
+	if _, err := cli.CreateDoor(actorCtx, config.DoorConfig{Name: "D2", GID: 1, DID: 2}); err != nil {
+		t.Fatalf("CreateDoor D2: %v", err)
+	}
+	if _, err := cli.UpdateDoor(actorCtx, "0102", config.DoorConfig{Name: "D2", GID: 1, DID: 1}); err == nil {
+		t.Fatal("expected 409 Conflict when updating D2 GID/DID to match D1")
+	} else if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("UpdateDoor conflict err = %v, want 409", err)
+	}
+
+	if _, err := cli.CreateAccessGroup(actorCtx, config.AccessGroupConfig{ID: 20, Name: "G20"}); err != nil {
+		t.Fatalf("CreateAccessGroup G20: %v", err)
+	}
+	if _, err := cli.CreateAccessGroup(actorCtx, config.AccessGroupConfig{ID: 21, Name: "G21"}); err != nil {
+		t.Fatalf("CreateAccessGroup G21: %v", err)
+	}
+	if _, err := cli.UpdateAccessGroup(actorCtx, 21, config.AccessGroupConfig{ID: 20, Name: "G21"}); err == nil {
+		t.Fatal("expected 409 Conflict when updating group 21 ID to collide with 20")
+	} else if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("UpdateAccessGroup conflict err = %v, want 409", err)
+	}
+
+	if _, err := cli.CreateAccessRule(actorCtx, config.AccessRuleConfig{ID: "r1", GroupID: 20, Door: "*", FromHHMM: "00:00", ToHHMM: "23:59", DayMask: config.DayMaskAll}); err != nil {
+		t.Fatalf("CreateAccessRule r1: %v", err)
+	}
+	if _, err := cli.CreateAccessRule(actorCtx, config.AccessRuleConfig{ID: "r2", GroupID: 20, Door: "0101", FromHHMM: "00:00", ToHHMM: "23:59", DayMask: config.DayMaskAll}); err != nil {
+		t.Fatalf("CreateAccessRule r2: %v", err)
+	}
+	if _, err := cli.UpdateAccessRule(actorCtx, "r2", config.AccessRuleConfig{ID: "r1", GroupID: 20, Door: "0101", FromHHMM: "00:00", ToHHMM: "23:59", DayMask: config.DayMaskAll}); err == nil {
+		t.Fatal("expected 409 Conflict when updating rule r2 ID to collide with r1")
+	} else if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("UpdateAccessRule conflict err = %v, want 409", err)
+	}
 }

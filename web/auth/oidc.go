@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -30,6 +31,9 @@ const (
 	oidcJWTPartCount     = 3
 	oidcLoginCookieName  = "seki_oidc_bind"
 	oidcMaxErrorCodeLen  = 64
+	minRSAPublicExponent = 3
+	minRSAModulusBits    = 2048
+	maxRSAExponentBytes  = 8
 )
 
 // OIDCOptions configures [NewOIDCHandler].
@@ -86,6 +90,7 @@ type oidcIDTokenClaims struct {
 	Subject           string          `json:"sub"`
 	ObjectID          string          `json:"oid"`
 	Audience          json.RawMessage `json:"aud"`
+	AuthorizedParty   string          `json:"azp"`
 	ExpiresAt         int64           `json:"exp"`
 	NotBefore         int64           `json:"nbf"`
 	Nonce             string          `json:"nonce"`
@@ -391,7 +396,12 @@ func (h *OIDCHandler) discovery(ctx context.Context, forceRefresh bool) (oidcDis
 	h.metaFlight = fl
 	h.metaMu.Unlock()
 
-	doc, keys, err := h.fetchDiscoveryAndJWKS(ctx)
+	// Detach the shared singleflight fetch from any single caller's cancellation
+	// so one aborted browser request cannot poison concurrent waiters; each
+	// waiter still enforces its own ctx deadline via select above.
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oidcHTTPTimeout)
+	doc, keys, err := h.fetchDiscoveryAndJWKS(fetchCtx)
+	cancel()
 	h.metaMu.Lock()
 	if err == nil {
 		h.doc = doc
@@ -403,6 +413,9 @@ func (h *OIDCHandler) discovery(ctx context.Context, forceRefresh bool) (oidcDis
 	h.metaFlight = nil
 	close(fl.done)
 	h.metaMu.Unlock()
+	if ctx.Err() != nil {
+		return oidcDiscoveryDoc{}, fmt.Errorf("OIDC discovery caller canceled: %w", ctx.Err())
+	}
 	return doc, err
 }
 
@@ -412,8 +425,8 @@ func (h *OIDCHandler) fetchDiscoveryAndJWKS(ctx context.Context) (oidcDiscoveryD
 	if err := h.fetchJSON(ctx, docURL, &doc); err != nil {
 		return oidcDiscoveryDoc{}, nil, fmt.Errorf("fetch OIDC discovery: %w", err)
 	}
-	if doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKSURI == "" {
-		return oidcDiscoveryDoc{}, nil, errors.New("incomplete OIDC discovery document")
+	if err := h.validateDiscoveryDoc(doc); err != nil {
+		return oidcDiscoveryDoc{}, nil, err
 	}
 	var jwks oidcJWKS
 	if err := h.fetchJSON(ctx, doc.JWKSURI, &jwks); err != nil {
@@ -424,6 +437,49 @@ func (h *OIDCHandler) fetchDiscoveryAndJWKS(ctx context.Context) (oidcDiscoveryD
 		return oidcDiscoveryDoc{}, nil, errors.New("OIDC JWKS contains no usable RS256 public keys")
 	}
 	return doc, keys, nil
+}
+
+// validateDiscoveryDoc enforces RFC 8414 §3.3 issuer identity and strict URL
+// scheme validation on authorization_endpoint, token_endpoint, and jwks_uri
+// (requiring https:// whenever issuer_url uses https://) to prevent SSRF and
+// IdP mix-up attacks.
+func (h *OIDCHandler) validateDiscoveryDoc(doc oidcDiscoveryDoc) error {
+	if strings.TrimRight(strings.TrimSpace(doc.Issuer), "/") != h.opts.IssuerURL {
+		return fmt.Errorf("OIDC discovery issuer %q does not match configured issuer %q", doc.Issuer, h.opts.IssuerURL)
+	}
+	requireHTTPS := strings.HasPrefix(strings.ToLower(h.opts.IssuerURL), "https://")
+	for _, pair := range []struct {
+		name string
+		raw  string
+	}{
+		{"authorization_endpoint", doc.AuthorizationEndpoint},
+		{"token_endpoint", doc.TokenEndpoint},
+		{"jwks_uri", doc.JWKSURI},
+	} {
+		if err := validateOIDCEndpointURL(pair.name, pair.raw, requireHTTPS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOIDCEndpointURL(field, raw string, requireHTTPS bool) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("incomplete OIDC discovery document: missing %s", field)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return fmt.Errorf("invalid OIDC discovery %s %q", field, raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if requireHTTPS && scheme != "https" {
+		return fmt.Errorf("OIDC discovery %s %q must use https", field, raw)
+	}
+	if scheme != "https" && scheme != "http" {
+		return fmt.Errorf("OIDC discovery %s %q has unsupported scheme %q", field, raw, u.Scheme)
+	}
+	return nil
 }
 
 func (h *OIDCHandler) lookupKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
@@ -568,8 +624,15 @@ func (h *OIDCHandler) validateIDTokenClaims(claims oidcIDTokenClaims, expectedNo
 	if strings.TrimRight(claims.Issuer, "/") != expectedIss {
 		return fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
 	}
-	if !audienceContains(claims.Audience, h.opts.ClientID) {
+	audMatched, multiAud := matchAudience(claims.Audience, h.opts.ClientID)
+	if !audMatched {
 		return fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+	}
+	// OIDC Core §3.1.3.7 rules 4 & 5: multi-audience tokens require azp == client_id,
+	// and whenever azp is present it must equal client_id.
+	azp := strings.TrimSpace(claims.AuthorizedParty)
+	if (multiAud && azp != h.opts.ClientID) || (azp != "" && azp != h.opts.ClientID) {
+		return fmt.Errorf("%w: authorized party (azp) mismatch", ErrInvalidToken)
 	}
 	now := h.now().UTC()
 	if claims.ExpiresAt == 0 || now.After(time.Unix(claims.ExpiresAt, 0).Add(oidcClockSkew)) {
@@ -584,19 +647,19 @@ func (h *OIDCHandler) validateIDTokenClaims(claims oidcIDTokenClaims, expectedNo
 	return nil
 }
 
-func audienceContains(raw json.RawMessage, clientID string) bool {
+func matchAudience(raw json.RawMessage, clientID string) (bool, bool) {
 	if len(raw) == 0 {
-		return false
+		return false, false
 	}
 	var single string
 	if err := json.Unmarshal(raw, &single); err == nil {
-		return single == clientID
+		return single == clientID, false
 	}
 	var multi []string
 	if err := json.Unmarshal(raw, &multi); err == nil {
-		return slices.Contains(multi, clientID)
+		return slices.Contains(multi, clientID), len(multi) > 1
 	}
-	return false
+	return false, false
 }
 
 func parseRSAJWKS(jwks oidcJWKS) map[string]*rsa.PublicKey {
@@ -607,15 +670,19 @@ func parseRSAJWKS(jwks oidcJWKS) map[string]*rsa.PublicKey {
 		}
 		nBytes, err1 := base64.RawURLEncoding.DecodeString(k.N)
 		eBytes, err2 := base64.RawURLEncoding.DecodeString(k.E)
-		if err1 != nil || err2 != nil || len(nBytes) == 0 || len(eBytes) == 0 || len(eBytes) > 8 {
+		if err1 != nil || err2 != nil || len(nBytes) == 0 || len(eBytes) == 0 || len(eBytes) > maxRSAExponentBytes {
 			continue
 		}
 		n := new(big.Int).SetBytes(nBytes)
-		e := int(new(big.Int).SetBytes(eBytes).Int64())
-		if e < 3 || n.BitLen() < 2048 {
+		eBig := new(big.Int).SetBytes(eBytes)
+		if !eBig.IsInt64() {
 			continue
 		}
-		out[k.Kid] = &rsa.PublicKey{N: n, E: e}
+		e64 := eBig.Int64()
+		if e64 < minRSAPublicExponent || e64 > math.MaxInt32 || e64%2 == 0 || n.BitLen() < minRSAModulusBits {
+			continue
+		}
+		out[k.Kid] = &rsa.PublicKey{N: n, E: int(e64)}
 	}
 	return out
 }

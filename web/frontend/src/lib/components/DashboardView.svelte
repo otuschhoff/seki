@@ -189,7 +189,7 @@
       {#if recentEvents.length === 0}
         <div class="px-4 py-6 text-center text-slate-500">No events received yet.</div>
       {:else}
-        {#each recentEvents as ev (ev.seq)}
+        {#each recentEvents as ev, idx (`${ev.seq}-${ev.timestamp}-${idx}`)}
           <div class="flex items-center gap-3 px-4 py-1.5">
             <span class="shrink-0 tabular-nums text-slate-500">{formatTimestamp(ev.timestamp)}</span>
             <span class={`w-14 shrink-0 rounded border px-1.5 py-0.5 text-center text-[10px] font-semibold uppercase ${eventLevelClass(ev.level)}`}>{ev.level}</span>

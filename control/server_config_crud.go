@@ -170,6 +170,7 @@ func handleUpdateConfigItem[T any](
 	action, kind string,
 	sliceOf func(*config.Config) *[]T,
 	findIdx func([]T, string) int,
+	checkConflict func([]T, int, T) error,
 ) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var item T
@@ -182,6 +183,11 @@ func handleUpdateConfigItem[T any](
 		idx := findIdx(*items, id)
 		if idx < 0 {
 			return fmt.Errorf("%w: %s %q", ErrConfigNotFound, kind, id)
+		}
+		if checkConflict != nil {
+			if err := checkConflict(*items, idx, item); err != nil {
+				return err
+			}
 		}
 		(*items)[idx] = item
 		return nil
@@ -209,6 +215,17 @@ func (s *Server) handleUpdateTerminalConfig(w http.ResponseWriter, r *http.Reque
 	handleUpdateConfigItem(s, w, r, "config_terminal_update", "terminal",
 		func(cfg *config.Config) *[]config.TerminalConfig { return &cfg.Terminals },
 		findTerminalConfigIndex,
+		func(items []config.TerminalConfig, idx int, tc config.TerminalConfig) error {
+			for i, existing := range items {
+				if i == idx {
+					continue
+				}
+				if existing.TerminalID() == tc.TerminalID() || strings.EqualFold(existing.IP, tc.IP) {
+					return fmt.Errorf("%w: terminal %s (%s) conflicts with existing terminal", ErrConfigConflict, tc.TerminalID(), tc.IP)
+				}
+			}
+			return nil
+		},
 	)
 }
 
@@ -255,6 +272,14 @@ func (s *Server) handleUpdateDoorConfig(w http.ResponseWriter, r *http.Request) 
 	handleUpdateConfigItem(s, w, r, "config_door_update", "door",
 		func(cfg *config.Config) *[]config.DoorConfig { return &cfg.Doors },
 		findDoorConfigIndex,
+		func(items []config.DoorConfig, idx int, dc config.DoorConfig) error {
+			for i, existing := range items {
+				if i != idx && existing.DoorID() == dc.DoorID() {
+					return fmt.Errorf("%w: door %s (%s) conflicts with existing door", ErrConfigConflict, dc.DoorID(), dc.TerminalAddress())
+				}
+			}
+			return nil
+		},
 	)
 }
 
@@ -313,6 +338,12 @@ func (s *Server) handleUpdateGroupConfig(w http.ResponseWriter, r *http.Request)
 		if idx < 0 {
 			return fmt.Errorf("%w: access group %d", ErrConfigNotFound, id)
 		}
+		if gc.ID == 0 {
+			gc.ID = id
+		}
+		if other := findAccessGroupIndex(cfg.AccessGroups, gc.ID); other >= 0 && other != idx {
+			return fmt.Errorf("%w: access group %d already exists", ErrConfigConflict, gc.ID)
+		}
 		cfg.AccessGroups[idx] = gc
 		return nil
 	})
@@ -366,6 +397,14 @@ func (s *Server) handleUpdateRuleConfig(w http.ResponseWriter, r *http.Request) 
 	handleUpdateConfigItem(s, w, r, "config_rule_update", "access rule",
 		func(cfg *config.Config) *[]config.AccessRuleConfig { return &cfg.AccessRules },
 		findAccessRuleIndex,
+		func(items []config.AccessRuleConfig, idx int, rc config.AccessRuleConfig) error {
+			for i, existing := range items {
+				if i != idx && strings.EqualFold(existing.EffectiveID(), rc.EffectiveID()) {
+					return fmt.Errorf("%w: access rule %q conflicts with existing rule", ErrConfigConflict, rc.EffectiveID())
+				}
+			}
+			return nil
+		},
 	)
 }
 

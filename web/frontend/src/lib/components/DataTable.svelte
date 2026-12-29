@@ -167,6 +167,28 @@
     return false;
   }
 
+  type CellRender =
+    | { kind: 'badge'; tone: string; label: string }
+    | { kind: 'link'; label: string; title?: string; onClick: () => void }
+    | { kind: 'zero' }
+    | { kind: 'text'; text: string };
+
+  function renderCell(col: TableColumn<T>, row: T): CellRender {
+    const badge = col.badge?.(row);
+    if (badge) {
+      return { kind: 'badge', tone: badge.tone, label: badge.label };
+    }
+    const link = col.link?.(row);
+    if (link) {
+      return { kind: 'link', label: link.label, title: link.title, onClick: link.onClick };
+    }
+    const raw = col.value(row);
+    if (isZeroCountHTML(col, raw)) {
+      return { kind: 'zero' };
+    }
+    return { kind: 'text', text: raw === null || raw === undefined ? '-' : String(raw) };
+  }
+
   const filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
     const activeEntries = Object.entries(colFilters).filter(([, vals]) => vals.length > 0);
@@ -210,6 +232,20 @@
       return sortDir === 'asc' ? cmp : -cmp;
     });
   });
+
+  const renderedRows = $derived.by(() =>
+    filtered.map((row) => {
+      const key = rowKey(row);
+      const muted = Boolean(rowMuted?.(row));
+      return {
+        row,
+        key,
+        muted,
+        selected: selectedKey === key,
+        cells: visibleColumns.map((col) => ({ col, cell: renderCell(col, row) }))
+      };
+    })
+  );
 
   function distinctValuesFor(key: string): Array<{ value: string; count: number }> {
     const col = columns.find((c) => c.key === key);
@@ -564,49 +600,49 @@
             </td>
           </tr>
         {:else}
-          {#each filtered as row, rowIdx (`${rowKey(row)}-${rowIdx}`)}
+          {#each renderedRows as entry, rowIdx (`${entry.key}-${rowIdx}`)}
             <tr
-              onclick={() => onSelect?.(row)}
+              onclick={() => onSelect?.(entry.row)}
               class={`transition-colors ${onSelect ? 'cursor-pointer' : ''} ${
-                selectedKey === rowKey(row)
+                entry.selected
                   ? 'bg-sky-500/15 text-white'
-                  : rowMuted?.(row)
+                  : entry.muted
                     ? 'text-slate-500 hover:bg-slate-800/60'
                     : 'hover:bg-slate-800/60'
               }`}
             >
-              {#each visibleColumns as col (col.key)}
+              {#each entry.cells as item (item.col.key)}
                 <td
-                  class={`px-3 py-2 whitespace-nowrap ${col.mono ? 'font-mono tabular-nums' : ''} ${
-                    col.align === 'right' ? 'text-right' : 'text-left'
+                  class={`px-3 py-2 whitespace-nowrap ${item.col.mono ? 'font-mono tabular-nums' : ''} ${
+                    item.col.align === 'right' ? 'text-right' : 'text-left'
                   }`}
                 >
-                  {#if col.badge?.(row)}
+                  {#if item.cell.kind === 'badge'}
                     <span
-                      class={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTone[col.badge(row)!.tone]} ${
-                        rowMuted?.(row) ? 'opacity-65' : ''
+                      class={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTone[item.cell.tone]} ${
+                        entry.muted ? 'opacity-65' : ''
                       }`}
                     >
-                      {col.badge(row)!.label}
+                      {item.cell.label}
                     </span>
-                  {:else if col.link?.(row)}
+                  {:else if item.cell.kind === 'link'}
                     <button
                       type="button"
-                      title={col.link(row)!.title}
+                      title={item.cell.title}
                       onclick={(e) => {
                         e.stopPropagation();
-                        col.link!(row)?.onClick();
+                        if (item.cell.kind === 'link') item.cell.onClick();
                       }}
                       class={`underline-offset-2 hover:underline ${
-                        rowMuted?.(row) ? 'text-slate-400 hover:text-sky-300' : 'text-sky-400 hover:text-sky-300'
+                        entry.muted ? 'text-slate-400 hover:text-sky-300' : 'text-sky-400 hover:text-sky-300'
                       }`}
                     >
-                      {col.link(row)!.label}
+                      {item.cell.label}
                     </button>
-                  {:else if isZeroCountHTML(col, col.value(row))}
+                  {:else if item.cell.kind === 'zero'}
                     <span class="text-slate-500">-</span>
                   {:else}
-                    {col.value(row) ?? '-'}
+                    {item.cell.text}
                   {/if}
                 </td>
               {/each}

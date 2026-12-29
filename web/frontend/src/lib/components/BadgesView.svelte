@@ -1,8 +1,8 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TableColumn } from '../../types';
-  import { resolveBadgeGroup } from '../companies';
-  import { doorsForBadge, formatDoorLabel } from '../topology';
+  import { createGroupResolver } from '../companies';
+  import { doorsForGroup, formatDoorLabel } from '../topology';
   import DataTable from './DataTable.svelte';
   import MultiFilterPicker from './MultiFilterPicker.svelte';
 
@@ -21,6 +21,20 @@
 
   let filterMode = $state<'all' | 'active' | 'missing_ad'>('all');
   let colFilters = $state<Record<string, string[]>>({});
+
+  const groupResolver = $derived(createGroupResolver(groups));
+  const doorsByGroupId = $derived.by(() => {
+    const map = new Map<number, DoorInfo[]>();
+    for (const g of groups) {
+      map.set(g.id, doorsForGroup(g, doors));
+    }
+    return map;
+  });
+
+  function badgeDoors(b: BadgeDirectoryEntry): DoorInfo[] {
+    const grp = groupResolver.resolve(b);
+    return grp ? (doorsByGroupId.get(grp.id) ?? []) : [];
+  }
 
   const doorOptions = $derived(
     [...doors]
@@ -73,9 +87,9 @@
     {
       key: 'group',
       label: 'Access Group',
-      value: (b) => resolveBadgeGroup(b, groups)?.name || b.access_group_name || b.access_group || '-',
+      value: (b) => groupResolver.resolve(b)?.name || b.access_group_name || b.access_group || '-',
       link: (b) => {
-        const grp = resolveBadgeGroup(b, groups);
+        const grp = groupResolver.resolve(b);
         if (!onOpenGroup || !grp) return null;
         return {
           label: grp.name,
@@ -90,9 +104,9 @@
       mono: true,
       align: 'right',
       count: true,
-      value: (b) => doorsForBadge(b, groups, doors).length,
-      filterValues: (b) => doorsForBadge(b, groups, doors).map(formatDoorLabel),
-      sortValue: (b) => doorsForBadge(b, groups, doors).length
+      value: (b) => badgeDoors(b).length,
+      filterValues: (b) => badgeDoors(b).map(formatDoorLabel),
+      sortValue: (b) => badgeDoors(b).length
     },
     {
       key: 'active',

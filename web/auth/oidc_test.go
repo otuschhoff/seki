@@ -199,6 +199,7 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 			"iss":                idp.srv.URL,
 			"sub":                "sub-2",
 			"aud":                []string{"other", "seki-client-id"},
+			"azp":                "seki-client-id",
 			"exp":                now.Add(time.Hour).Unix(),
 			"nonce":              nonce,
 			"preferred_username": "bob@corp.example.com",
@@ -364,5 +365,82 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 	wg.Wait()
 	if got := discoveryHits.Load(); got != 1 {
 		t.Fatalf("coalesced discovery HTTP hits = %d, want 1", got)
+	}
+}
+
+func TestOIDCDiscoveryValidationAZPAndRSABoundsConformity(t *testing.T) {
+	t.Parallel()
+
+	sessions := NewSessionStore(SessionStoreOptions{CookieName: "seki_session"})
+	h, err := NewOIDCHandler(OIDCOptions{
+		IssuerURL:   "https://login.example.com/tenant/v2.0",
+		ClientID:    "seki-client",
+		RedirectURL: "https://seki.corp.example.com/auth/oidc/callback",
+		AdminRoles:  []string{"Seki.Admin"},
+		Now:         func() time.Time { return time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC) },
+	}, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// RFC 8414 §3.3: discovery issuer must match configured IssuerURL; endpoints must use https when issuer is https.
+	validDoc := oidcDiscoveryDoc{
+		Issuer:                "https://login.example.com/tenant/v2.0",
+		AuthorizationEndpoint: "https://login.example.com/tenant/authorize",
+		TokenEndpoint:         "https://login.example.com/tenant/token",
+		JWKSURI:               "https://login.example.com/tenant/keys",
+	}
+	if derr := h.validateDiscoveryDoc(validDoc); derr != nil {
+		t.Fatalf("valid discovery doc rejected: %v", derr)
+	}
+	badDocs := []oidcDiscoveryDoc{
+		{Issuer: "https://evil.example.com/tenant/v2.0", AuthorizationEndpoint: validDoc.AuthorizationEndpoint, TokenEndpoint: validDoc.TokenEndpoint, JWKSURI: validDoc.JWKSURI},
+		{Issuer: validDoc.Issuer, AuthorizationEndpoint: validDoc.AuthorizationEndpoint, TokenEndpoint: "http://login.example.com/token", JWKSURI: validDoc.JWKSURI},
+		{Issuer: validDoc.Issuer, AuthorizationEndpoint: validDoc.AuthorizationEndpoint, TokenEndpoint: validDoc.TokenEndpoint, JWKSURI: "http://169.254.169.254/latest/meta-data"},
+		{Issuer: validDoc.Issuer, AuthorizationEndpoint: "https://user:pw@login.example.com/auth", TokenEndpoint: validDoc.TokenEndpoint, JWKSURI: validDoc.JWKSURI},
+	}
+	for i, bad := range badDocs {
+		if derr := h.validateDiscoveryDoc(bad); derr == nil {
+			t.Errorf("bad discovery doc %d unexpectedly accepted: %+v", i, bad)
+		}
+	}
+
+	// OIDC Core §3.1.3.7: multi-audience tokens require azp == client_id; mismatched azp always rejected.
+	exp := time.Date(2026, 12, 29, 13, 0, 0, 0, time.UTC).Unix()
+	baseMulti := oidcIDTokenClaims{
+		Issuer:    "https://login.example.com/tenant/v2.0",
+		Audience:  json.RawMessage(`["seki-client","other-app"]`),
+		ExpiresAt: exp,
+		Nonce:     "n1",
+	}
+	if cerr := h.validateIDTokenClaims(baseMulti, "n1"); cerr == nil {
+		t.Fatal("expected multi-audience token without azp to fail")
+	}
+	baseMulti.AuthorizedParty = "wrong-client"
+	if cerr := h.validateIDTokenClaims(baseMulti, "n1"); cerr == nil {
+		t.Fatal("expected multi-audience token with wrong azp to fail")
+	}
+	baseMulti.AuthorizedParty = "seki-client"
+	if cerr := h.validateIDTokenClaims(baseMulti, "n1"); cerr != nil {
+		t.Fatalf("expected multi-audience token with matching azp to pass, got %v", cerr)
+	}
+
+	// parseRSAJWKS rejects even exponents, small exponents (<3), and oversized exponents (>MaxInt32).
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nB64 := base64.RawURLEncoding.EncodeToString(key.N.Bytes())
+	jwks := oidcJWKS{
+		Keys: []oidcJWK{
+			{Kty: "RSA", Use: "sig", Alg: "RS256", Kid: "even", N: nB64, E: base64.RawURLEncoding.EncodeToString([]byte{0x04})},
+			{Kty: "RSA", Use: "sig", Alg: "RS256", Kid: "tiny", N: nB64, E: base64.RawURLEncoding.EncodeToString([]byte{0x01})},
+			{Kty: "RSA", Use: "sig", Alg: "RS256", Kid: "huge", N: nB64, E: base64.RawURLEncoding.EncodeToString([]byte{0x80, 0, 0, 0, 0, 0, 0, 1})},
+			{Kty: "RSA", Use: "sig", Alg: "RS256", Kid: "good", N: nB64, E: base64.RawURLEncoding.EncodeToString(big.NewInt(65537).Bytes())},
+		},
+	}
+	parsed := parseRSAJWKS(jwks)
+	if len(parsed) != 1 || parsed["good"] == nil {
+		t.Fatalf("parseRSAJWKS kept unexpected keys: %v", parsed)
 	}
 }

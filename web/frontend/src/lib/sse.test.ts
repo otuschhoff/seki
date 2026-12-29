@@ -33,6 +33,22 @@ describe('EventRingBuffer', () => {
     expect(buf.all().map((e) => e.seq)).toEqual([1, 3]);
     expect(buf.clear()).toEqual([]);
   });
+
+  it('deduplicates replayed seq numbers on SSE reconnect and resets cleanly on daemon restart', () => {
+    const buf = new EventRingBuffer(10);
+    buf.push(makeEvent(10));
+    buf.push(makeEvent(11));
+    // Reconnect replays seq 10 and 11 -> deduplicated without creating duplicates.
+    buf.push(makeEvent(10));
+    buf.push(makeEvent(11));
+    buf.push(makeEvent(12));
+    expect(buf.all().map((e) => e.seq)).toEqual([10, 11, 12]);
+
+    // Daemon restarts and sequence resets to 1 -> old events cleared cleanly.
+    buf.push(makeEvent(1));
+    buf.push(makeEvent(2));
+    expect(buf.all().map((e) => e.seq)).toEqual([1, 2]);
+  });
 });
 
 describe('filterDaemonEvents', () => {

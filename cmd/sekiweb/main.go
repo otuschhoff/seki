@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 	_ "time/tzdata" // embed IANA timezone database for consistent formatting on Windows
@@ -241,35 +242,28 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 		cancel()
 	}()
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
+	ln, tlsCfg, err := listenWebListener(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("listen %q: %w", cfg.ListenAddr, err)
+		return err
 	}
 
 	srv := &http.Server{
 		Handler:           webSrv.Handler(),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: httpReadHeaderTO,
 		ReadTimeout:       httpReadTO,
 		WriteTimeout:      httpWriteTO,
 		IdleTimeout:       httpIdleTO,
 	}
-	if !cfg.TLS.AllowInsecureHTTP {
-		cert, certErr := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
-		if certErr != nil {
-			_ = ln.Close()
-			return fmt.Errorf("load TLS keypair: %w", certErr)
-		}
-		srv.TLSConfig = &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-		}
-		ln = tls.NewListener(ln, srv.TLSConfig)
-	}
 
 	serveErrCh := make(chan error, 1)
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				serveErrCh <- fmt.Errorf("panic in sekiweb HTTP serve loop: %v\n%s", rec, string(debug.Stack()))
+			}
+		}()
 		err := srv.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErrCh <- err
@@ -299,6 +293,7 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
 		defer cancel()
 		if serr := srv.Shutdown(shutCtx); serr != nil {
+			_ = srv.Close()
 			return fmt.Errorf("shutdown sekiweb HTTP server: %w", serr)
 		}
 		return <-serveErrCh
@@ -308,4 +303,25 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 		}
 		return nil
 	}
+}
+
+func listenWebListener(ctx context.Context, cfg web.Config) (net.Listener, *tls.Config, error) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen %q: %w", cfg.ListenAddr, err)
+	}
+	if cfg.TLS.AllowInsecureHTTP {
+		return ln, nil, nil
+	}
+	cert, certErr := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+	if certErr != nil {
+		_ = ln.Close()
+		return nil, nil, fmt.Errorf("load TLS keypair: %w", certErr)
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+	return tls.NewListener(ln, tlsCfg), tlsCfg, nil
 }

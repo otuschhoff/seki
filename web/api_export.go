@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otuschhoff/tblx"
 	tblxexport "github.com/otuschhoff/tblx/export"
 
 	"github.com/otuschhoff/seki/web/auth"
@@ -53,7 +52,12 @@ func (s *Server) handleTableExport(w http.ResponseWriter, r *http.Request) {
 
 	payload, contentType, ext, err := encodeTblxExport(r, req.Format, title, req.Headers, req.Rows)
 	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, fmt.Sprintf("export %s failed: %v", req.Format, err))
+		if errors.Is(err, tblxexport.ErrLimit) {
+			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "export exceeds spreadsheet size limits")
+			return
+		}
+		s.logger.ErrorContext(r.Context(), "table export failed", "format", req.Format, "rows", len(req.Rows), "err", err)
+		writeErrorJSON(w, http.StatusInternalServerError, fmt.Sprintf("export %s failed", req.Format))
 		return
 	}
 
@@ -76,7 +80,10 @@ func decodeExportRequest(w http.ResponseWriter, r *http.Request) (tableExportReq
 		}
 		return req, http.StatusBadRequest, fmt.Errorf("invalid export JSON: %w", err)
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return req, http.StatusRequestEntityTooLarge, fmt.Errorf("export payload exceeds %d byte limit", maxExportRequestBytes)
+		}
 		return req, http.StatusBadRequest, errors.New("unexpected trailing data in export JSON")
 	}
 
@@ -133,7 +140,7 @@ func encodeTblxExport(r *http.Request, format, title string, headers []string, r
 		}
 		return out.Bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", exportFmtXLSX, nil
 	case exportFmtJSON:
-		raw, err := encodeTblxJSON(title, headers, rows)
+		raw, err := encodeTblxJSON(headers, rows)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -143,34 +150,19 @@ func encodeTblxExport(r *http.Request, format, title string, headers []string, r
 	}
 }
 
-func encodeTblxJSON(title string, headers []string, rows [][]any) ([]byte, error) {
-	cols := make([]tblx.Column, len(headers))
-	for i, h := range headers {
-		cols[i] = tblx.LeftColumn(h)
-	}
-	tRows := make([]tblx.Row, len(rows))
+// encodeTblxJSON formats rows directly using tblx's normalized column keys
+// (tblxexport.Keys) in a single pass, avoiding intermediate tblx.Table /
+// DataFor heap copies for large exports.
+func encodeTblxJSON(headers []string, rows [][]any) ([]byte, error) {
+	keys := tblxexport.Keys(headers)
+	records := make([]map[string]string, len(rows))
 	for i, row := range rows {
-		r := make(tblx.Row, len(headers))
-		for j := range headers {
+		rec := make(map[string]string, len(keys))
+		for j, key := range keys {
 			if j < len(row) && row[j] != nil {
-				r[j] = row[j]
+				rec[key] = formatExportJSONCell(row[j])
 			} else {
-				r[j] = ""
-			}
-		}
-		tRows[i] = r
-	}
-	data := tblxexport.DataFor(tblx.Table{
-		Title:   title,
-		Columns: cols,
-		Rows:    tRows,
-	})
-	records := make([]map[string]string, len(data.Rows))
-	for i, row := range data.Rows {
-		rec := make(map[string]string, len(data.Keys))
-		for j, key := range data.Keys {
-			if j < len(row) {
-				rec[key] = row[j]
+				rec[key] = ""
 			}
 		}
 		records[i] = rec
@@ -180,6 +172,21 @@ func encodeTblxJSON(title string, headers []string, rows [][]any) ([]byte, error
 		return nil, fmt.Errorf("marshal tblx json: %w", err)
 	}
 	return append(raw, '\n'), nil
+}
+
+func formatExportJSONCell(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case bool:
+		return strconv.FormatBool(val)
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(val)
+	default:
+		return fmt.Sprint(val)
+	}
 }
 
 func toTblxValue(v any) tblxexport.Value {

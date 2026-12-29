@@ -26,6 +26,7 @@ import (
 const (
 	maxNegotiateTokenBytes = 64 * 1024
 	adGroupAuthCacheTTL    = 2 * time.Minute
+	adGroupAuthTimeout     = 10 * time.Second
 	adGroupAuthMaxEntries  = 512
 	// Active Directory root-DN subtree searches always emit search references for
 	// subordinate naming contexts (DomainDnsZones, ForestDnsZones, CN=Configuration,
@@ -469,22 +470,59 @@ func (a *ADGroupAuthorizer) Authorize(ctx context.Context, principal, realm stri
 		a.mu.Lock()
 		delete(a.inFlight, key)
 		if fl.err == nil {
+			nowWrite := time.Now()
 			if len(a.cache) >= adGroupAuthMaxEntries {
-				clear(a.cache)
+				a.evictCacheEntryLocked(nowWrite)
 			}
 			a.cache[key] = cachedADAuth{
 				role:        fl.role,
 				displayName: fl.displayName,
 				email:       fl.email,
-				expiresAt:   time.Now().Add(a.cacheTTL),
+				expiresAt:   nowWrite.Add(a.cacheTTL),
 			}
 		}
 		close(fl.done)
 		a.mu.Unlock()
 	}()
 
-	fl.role, fl.displayName, fl.email, fl.err = a.queryUserRole(ctx, bare)
+	// Detach shared singleflight AD query with a bounded timeout so one canceled
+	// HTTP request cannot abort concurrent authentications for the same user.
+	queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adGroupAuthTimeout)
+	fl.role, fl.displayName, fl.email, fl.err = a.queryUserRole(queryCtx, bare)
+	cancel()
+	if ctx.Err() != nil {
+		return RoleNone, "", "", fmt.Errorf("AD group authorization caller canceled: %w", ctx.Err())
+	}
 	return fl.role, fl.displayName, fl.email, fl.err
+}
+
+// evictCacheEntryLocked prunes expired entries first and, if the cache is still
+// at capacity, removes the single earliest-expiring entry (preventing a full-
+// cache clear avalanche under high user concurrency).
+func (a *ADGroupAuthorizer) evictCacheEntryLocked(now time.Time) {
+	for k, v := range a.cache {
+		if !now.Before(v.expiresAt) {
+			delete(a.cache, k)
+		}
+	}
+	if len(a.cache) < adGroupAuthMaxEntries {
+		return
+	}
+	var (
+		evictKey string
+		evictExp time.Time
+		found    bool
+	)
+	for k, v := range a.cache {
+		if !found || v.expiresAt.Before(evictExp) {
+			evictKey = k
+			evictExp = v.expiresAt
+			found = true
+		}
+	}
+	if found {
+		delete(a.cache, evictKey)
+	}
 }
 
 func (a *ADGroupAuthorizer) queryUserRole(ctx context.Context, sam string) (Role, string, string, error) {

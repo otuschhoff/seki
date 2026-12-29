@@ -64,8 +64,8 @@ func TestTableExportCSVJSONXLSXViaTblx(t *testing.T) {
 		t.Fatalf("unexpected CSV output:\n%s", rrCSV.Body.String())
 	}
 
-	// JSON export uses tblx normalized keys.
-	jsonBody := `{"format":"json","filename":"seki-doors","title":"Doors","headers":["Door ID","Terminal"],"rows":[["0102","SiteA-AC"]]}`
+	// JSON export uses tblx normalized keys and preserves numeric 0 / booleans.
+	jsonBody := `{"format":"json","filename":"seki-doors","title":"Doors","headers":["Door ID","Terminal","Count","Active"],"rows":[["0102","SiteA-AC",0,true]]}`
 	rrJSON := doExport(jsonBody, true, true)
 	if rrJSON.Code != http.StatusOK {
 		t.Fatalf("JSON export status = %d, body=%s", rrJSON.Code, rrJSON.Body.String())
@@ -74,7 +74,7 @@ func TestTableExportCSVJSONXLSXViaTblx(t *testing.T) {
 	if err := json.Unmarshal(rrJSON.Body.Bytes(), &records); err != nil {
 		t.Fatalf("unmarshal exported JSON: %v", err)
 	}
-	if len(records) != 1 || records[0]["door_id"] != "0102" || records[0]["terminal"] != "SiteA-AC" {
+	if len(records) != 1 || records[0]["door_id"] != "0102" || records[0]["terminal"] != "SiteA-AC" || records[0]["count"] != "0" || records[0]["active"] != "true" {
 		t.Fatalf("unexpected exported JSON records: %+v", records)
 	}
 
@@ -95,10 +95,11 @@ func TestTableExportCSVJSONXLSXViaTblx(t *testing.T) {
 		t.Fatalf("unexpected XLSX workbook: %+v", wb.Sheets)
 	}
 
-	// Invalid format and empty headers fail with 400.
+	// Invalid format, empty headers, and trailing JSON data fail with 400.
 	for _, bad := range []string{
 		`{"format":"pdf","headers":["ID"],"rows":[]}`,
 		`{"format":"csv","headers":[],"rows":[]}`,
+		`{"format":"csv","headers":["ID"],"rows":[]}{"extra":1}`,
 	} {
 		if rr := doExport(bad, true, true); rr.Code != http.StatusBadRequest {
 			t.Fatalf("bad request %s status = %d, want 400", bad, rr.Code)

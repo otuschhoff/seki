@@ -543,4 +543,28 @@ func TestKeytabNegotiateVerifierEndToEndSPNEGOAndReplayProtection(t *testing.T) 
 	if _, err := NewADGroupAuthorizer(ADGroupAuthorizerOptions{Domain: "corp.example.com"}); err == nil {
 		t.Fatal("expected NewADGroupAuthorizer with zero groups to fail closed")
 	}
+
+	// 7. ADGroupAuthorizer evictCacheEntryLocked prunes expired entries first and evicts earliest-expiring entry without clearing cache.
+	authz := &ADGroupAuthorizer{cache: make(map[string]cachedADAuth, adGroupAuthMaxEntries)}
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	for i := range adGroupAuthMaxEntries {
+		k := "user-" + string(rune('a'+(i%26))) + "-" + time.Duration(i).String()
+		authz.cache[k] = cachedADAuth{
+			role:      RoleViewer,
+			expiresAt: base.Add(time.Duration(i+1) * time.Second),
+		}
+	}
+	authz.evictCacheEntryLocked(base)
+	if len(authz.cache) != adGroupAuthMaxEntries-1 {
+		t.Fatalf("cache size after earliest-expiry eviction = %d, want %d", len(authz.cache), adGroupAuthMaxEntries-1)
+	}
+	// When an entry is already expired, pruning removes only expired entries and keeps valid ones intact.
+	authz.cache["expired-entry"] = cachedADAuth{role: RoleViewer, expiresAt: base.Add(-time.Second)}
+	authz.evictCacheEntryLocked(base)
+	if _, exists := authz.cache["expired-entry"]; exists {
+		t.Fatal("expected expired-entry to be pruned")
+	}
+	if len(authz.cache) != adGroupAuthMaxEntries-1 {
+		t.Fatalf("cache size after pruning expired entry = %d, want %d", len(authz.cache), adGroupAuthMaxEntries-1)
+	}
 }
