@@ -68,21 +68,25 @@ describe('TerminalsView door counts', () => {
     flushSync();
 
     const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
-    expect(headers.slice(0, 7)).toEqual(['Name', 'IP:Port', 'Model', 'Doors (Act/Tot)', 'Status', 'ID', 'Addr']);
+    expect(headers.slice(0, 8)).toEqual(['Name', 'IP:Port', 'Model', 'Active Doors', 'Total Doors', 'Status', 'ID', 'Addr']);
 
     const rows = target.querySelectorAll('tbody tr');
     expect(rows).toHaveLength(2);
-    // Row 0 (0100) has 2 active of 3 total doors -> clickable link invoking onOpenDoorsForTerminal.
-    const doorLink = rows[0].querySelectorAll('td')[3].querySelector('button') as HTMLButtonElement | null;
-    expect(doorLink?.textContent?.trim()).toBe('2/3');
-    doorLink!.click();
+    // Row 0 (0100) has 2 active of 3 total doors -> separate clickable links invoking onOpenDoorsForTerminal.
+    const activeDoorLink = rows[0].querySelectorAll('td')[3].querySelector('button') as HTMLButtonElement | null;
+    const totalDoorLink = rows[0].querySelectorAll('td')[4].querySelector('button') as HTMLButtonElement | null;
+    expect(activeDoorLink?.textContent?.trim()).toBe('2');
+    expect(totalDoorLink?.textContent?.trim()).toBe('3');
+    activeDoorLink!.click();
     expect(onOpenDoorsForTerminal).toHaveBeenCalledWith('SiteA-Main');
 
-    // Row 1 (0200) has 0 doors -> rendered as non-clickable grey "-" in HTML (and 0 in tblx exports).
-    const emptyDoorCell = rows[1].querySelectorAll('td')[3];
-    expect(emptyDoorCell.textContent?.trim()).toBe('-');
-    expect(emptyDoorCell.querySelector('span.text-slate-500')).not.toBeNull();
-    expect(emptyDoorCell.querySelector('button')).toBeNull();
+    // Row 1 (0200) has 0 active / 0 total doors -> rendered as non-clickable grey "-" in HTML.
+    for (const idx of [3, 4]) {
+      const emptyDoorCell = rows[1].querySelectorAll('td')[idx];
+      expect(emptyDoorCell.textContent?.trim()).toBe('-');
+      expect(emptyDoorCell.querySelector('span.text-slate-500')).not.toBeNull();
+      expect(emptyDoorCell.querySelector('button')).toBeNull();
+    }
 
     unmount(comp);
   });

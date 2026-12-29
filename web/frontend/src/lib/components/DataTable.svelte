@@ -23,6 +23,7 @@
     rowKey: (row: T) => string;
     selectedKey?: string | null;
     onSelect?: (row: T) => void;
+    rowMuted?: (row: T) => boolean;
     initialColumnFilters?: Record<string, string[]>;
     searchPlaceholder?: string;
     exportName?: string;
@@ -35,6 +36,7 @@
     rowKey,
     selectedKey = null,
     onSelect,
+    rowMuted,
     initialColumnFilters,
     searchPlaceholder = 'Filter rows...',
     exportName = 'seki-export',
@@ -57,7 +59,7 @@
   let draggingColKey = $state<string | null>(null);
 
   function storageKey(): string {
-    return `sekiweb.table.v2.${exportName}`;
+    return `sekiweb.table.v3.${exportName}`;
   }
 
   function loadPersistedLayout(keys: string[]) {
@@ -534,7 +536,11 @@
             <tr
               onclick={() => onSelect?.(row)}
               class={`transition-colors ${onSelect ? 'cursor-pointer' : ''} ${
-                selectedKey === rowKey(row) ? 'bg-sky-500/15 text-white' : 'hover:bg-slate-800/60'
+                selectedKey === rowKey(row)
+                  ? 'bg-sky-500/15 text-white'
+                  : rowMuted?.(row)
+                    ? 'text-slate-500 hover:bg-slate-800/60'
+                    : 'hover:bg-slate-800/60'
               }`}
             >
               {#each visibleColumns as col (col.key)}
@@ -544,7 +550,11 @@
                   }`}
                 >
                   {#if col.badge?.(row)}
-                    <span class={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTone[col.badge(row)!.tone]}`}>
+                    <span
+                      class={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTone[col.badge(row)!.tone]} ${
+                        rowMuted?.(row) ? 'opacity-65' : ''
+                      }`}
+                    >
                       {col.badge(row)!.label}
                     </span>
                   {:else if col.link?.(row)}
@@ -555,7 +565,9 @@
                         e.stopPropagation();
                         col.link!(row)?.onClick();
                       }}
-                      class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                      class={`underline-offset-2 hover:underline ${
+                        rowMuted?.(row) ? 'text-slate-400 hover:text-sky-300' : 'text-sky-400 hover:text-sky-300'
+                      }`}
                     >
                       {col.link(row)!.label}
                     </button>

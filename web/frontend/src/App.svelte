@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { AlertTriangle, LogOut, ShieldCheck } from '@lucide/svelte';
+  import { AlertTriangle, ArrowLeft, ArrowRight, LogOut, ShieldCheck } from '@lucide/svelte';
   import { onDestroy, onMount } from 'svelte';
   import { ApiError, api, setUnauthorizedListener } from './lib/api';
   import { summarizeCompanies } from './lib/companies';
+  import { createNavHistory, pushNavHistory, stepNavHistory, type NavEntry } from './lib/history';
   import { EventStreamClient } from './lib/sse';
   import AuditView from './lib/components/AuditView.svelte';
   import BadgesView from './lib/components/BadgesView.svelte';
@@ -40,9 +41,21 @@
   let providers = $state<AuthProviders | null>(null);
   let authError = $state<string | null>(null);
 
-  let activeSection = $state<NavSection>('dashboard');
-  let selectedId = $state<string | null>(null);
-  let doorTerminalFilter = $state<string | null>(null);
+  let navHistory = $state(
+    createNavHistory({
+      section: 'dashboard',
+      selectedId: null,
+      doorTerminalFilter: null,
+      doorGroupFilter: null
+    })
+  );
+  const currentNav = $derived(navHistory.stack[navHistory.index]);
+  const activeSection = $derived(currentNav.section);
+  const selectedId = $derived(currentNav.selectedId);
+  const doorTerminalFilter = $derived(currentNav.doorTerminalFilter);
+  const doorGroupFilter = $derived(currentNav.doorGroupFilter);
+  const canBack = $derived(navHistory.index > 0);
+  const canForward = $derived(navHistory.index < navHistory.stack.length - 1);
   let paletteOpen = $state(false);
   let drawerOpen = $state(false);
 
@@ -215,22 +228,61 @@
     }
   }
 
+  function pushNav(entry: NavEntry) {
+    navHistory = pushNavHistory(navHistory, entry);
+  }
+
+  function updateSelectedId(id: string) {
+    const stack = [...navHistory.stack];
+    stack[navHistory.index] = { ...currentNav, selectedId: id };
+    navHistory = { stack, index: navHistory.index };
+  }
+
   function navigate(section: NavSection, select?: string) {
-    activeSection = section;
-    selectedId = select ?? null;
-    doorTerminalFilter = null;
+    pushNav({
+      section,
+      selectedId: select ?? null,
+      doorTerminalFilter: null,
+      doorGroupFilter: null
+    });
   }
 
   function openDoorsForTerminal(terminalLabel: string) {
-    activeSection = 'doors';
-    selectedId = null;
-    doorTerminalFilter = terminalLabel;
+    pushNav({
+      section: 'doors',
+      selectedId: null,
+      doorTerminalFilter: terminalLabel,
+      doorGroupFilter: null
+    });
+  }
+
+  function openDoorsForGroup(groupId: string) {
+    pushNav({
+      section: 'doors',
+      selectedId: null,
+      doorTerminalFilter: null,
+      doorGroupFilter: groupId
+    });
+  }
+
+  function goBack() {
+    navHistory = stepNavHistory(navHistory, -1);
+  }
+
+  function goForward() {
+    navHistory = stepNavHistory(navHistory, 1);
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       paletteOpen = !paletteOpen;
+    } else if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goBack();
+    } else if (e.altKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      goForward();
     }
   }
 
@@ -287,7 +339,29 @@
       {/if}
 
       <header class="flex h-11 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/70 px-4 text-xs">
-        <div class="flex items-center gap-3 text-slate-400">
+        <div class="flex items-center gap-2.5 text-slate-400">
+          <div class="inline-flex items-center gap-0.5 rounded border border-slate-800 bg-slate-950/60 p-0.5">
+            <button
+              type="button"
+              onclick={goBack}
+              disabled={!canBack}
+              title="Back (Alt+Left)"
+              aria-label="Navigate back"
+              class="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+            >
+              <ArrowLeft class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onclick={goForward}
+              disabled={!canForward}
+              title="Forward (Alt+Right)"
+              aria-label="Navigate forward"
+              class="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+            >
+              <ArrowRight class="h-3.5 w-3.5" />
+            </button>
+          </div>
           <span class="font-mono text-slate-200">{ping?.client_name || 'sekid'}</span>
           <StatusBadge
             tone={streamState === 'connected' ? 'ok' : streamState === 'connecting' ? 'warn' : 'error'}
@@ -334,7 +408,7 @@
             {doors}
             {selectedId}
             {isAdmin}
-            onSelect={(id) => (selectedId = id)}
+            onSelect={updateSelectedId}
             onOpenDoor={(doorId) => navigate('doors', doorId)}
             onOpenDoorsForTerminal={openDoorsForTerminal}
             onProbe={handleProbe}
@@ -349,8 +423,9 @@
             {groups}
             {selectedId}
             initialTerminalFilter={doorTerminalFilter}
+            initialGroupFilter={doorGroupFilter}
             {isAdmin}
-            onSelect={(id) => (selectedId = id)}
+            onSelect={updateSelectedId}
             onOpenTerminal={(termId) => navigate('terminals', termId)}
             onOpenGroup={(groupId) => navigate('groups', groupId)}
             onRefresh={() => void api.doors().then((d) => (doors = d))}
@@ -361,8 +436,9 @@
             {groups}
             {selectedId}
             {isAdmin}
-            onSelect={(id) => (selectedId = id)}
+            onSelect={updateSelectedId}
             onOpenDoor={(doorId) => navigate('doors', doorId)}
+            onOpenDoorsForGroup={openDoorsForGroup}
             onOpenCompany={(companyId) => navigate('companies', companyId)}
             onOpenBadge={(badgeId) => navigate('badges', badgeId)}
             onRefresh={() => void api.groups().then((g) => (groups = g))}
@@ -372,7 +448,7 @@
           <CompaniesView
             {companies}
             {selectedId}
-            onSelect={(id) => (selectedId = id)}
+            onSelect={updateSelectedId}
             onOpenGroup={(groupId) => navigate('groups', groupId)}
             onOpenBadge={(badgeId) => navigate('badges', badgeId)}
             onRefresh={() => void api.badges().then((b) => (badges = b))}
@@ -380,8 +456,9 @@
         {:else if activeSection === 'badges'}
           <BadgesView
             {badges}
+            {groups}
             {selectedId}
-            onSelect={(id) => (selectedId = id)}
+            onSelect={updateSelectedId}
             onOpenCompany={(companyId) => navigate('companies', companyId)}
             onOpenGroup={(groupId) => navigate('groups', groupId)}
             onRefresh={() => void api.badges().then((b) => (badges = b))}

@@ -73,25 +73,38 @@
     { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
     { key: 'model', label: 'Model', value: (t) => t.model || '-' },
     {
-      key: 'doors',
-      label: 'Doors (Act/Tot)',
+      key: 'active_doors',
+      label: 'Active Doors',
       mono: true,
       align: 'right',
       count: true,
-      value: (t) => {
+      value: (t) => doorCountsFor(t).active,
+      sortValue: (t) => doorCountsFor(t).active,
+      link: (t) => {
         const c = doorCountsFor(t);
-        return c.total === 0 ? 0 : `${c.active}/${c.total}`;
-      },
-      sortValue: (t) => {
-        const c = doorCountsFor(t);
-        return c.total * 10000 + c.active;
-      },
+        if (c.active === 0 || !onOpenDoorsForTerminal) return null;
+        const label = t.name || t.terminal_id;
+        return {
+          label: String(c.active),
+          title: `Show doors for ${label}`,
+          onClick: () => onOpenDoorsForTerminal(label)
+        };
+      }
+    },
+    {
+      key: 'total_doors',
+      label: 'Total Doors',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (t) => doorCountsFor(t).total,
+      sortValue: (t) => doorCountsFor(t).total,
       link: (t) => {
         const c = doorCountsFor(t);
         if (c.total === 0 || !onOpenDoorsForTerminal) return null;
         const label = t.name || t.terminal_id;
         return {
-          label: `${c.active}/${c.total}`,
+          label: String(c.total),
           title: `Show doors for ${label}`,
           onClick: () => onOpenDoorsForTerminal(label)
         };
@@ -111,7 +124,8 @@
     { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
     { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
     { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (t) => (t.last_ack_rtt_ms ? `${t.last_ack_rtt_ms} ms` : '-'), sortValue: (t) => t.last_ack_rtt_ms ?? -1 },
-    { key: 'rxtx', label: 'RX / TX', mono: true, align: 'right', count: true, value: (t) => `${t.packets_in} / ${t.packets_out}`, sortValue: (t) => t.packets_in + t.packets_out },
+    { key: 'rx', label: 'RX', mono: true, align: 'right', count: true, value: (t) => t.packets_in, sortValue: (t) => t.packets_in },
+    { key: 'tx', label: 'TX', mono: true, align: 'right', count: true, value: (t) => t.packets_out, sortValue: (t) => t.packets_out },
     { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }
   ];
 
@@ -226,7 +240,7 @@
     />
 
     {#if selected}
-      <DetailPane defaultWidth={340}>
+      <DetailPane defaultWidth={510}>
         <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <div class="font-mono text-sm font-semibold text-slate-100">{selected.terminal_id} · {selected.address}</div>

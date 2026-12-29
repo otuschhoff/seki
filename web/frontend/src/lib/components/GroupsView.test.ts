@@ -60,6 +60,8 @@ describe('GroupsView', () => {
     flushSync();
 
     expect(target.querySelectorAll('tbody tr')).toHaveLength(1);
+    const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
+    expect(headers).toEqual(['Name', 'State', 'Active Badges', 'Total Users', 'Doors', 'Rules', 'ID', 'Code']);
     expect(target.textContent).toContain('All Access');
     expect(target.textContent).toContain('Unassigned A');
     expect(target.textContent).toContain('Unassigned B');

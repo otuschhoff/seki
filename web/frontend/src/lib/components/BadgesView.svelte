@@ -1,10 +1,12 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
-  import type { BadgeDirectoryEntry, TableColumn } from '../../types';
+  import type { AccessGroupInfo, BadgeDirectoryEntry, TableColumn } from '../../types';
+  import { resolveBadgeGroup } from '../companies';
   import DataTable from './DataTable.svelte';
 
   interface Props {
     badges: BadgeDirectoryEntry[];
+    groups?: AccessGroupInfo[];
     selectedId: string | null;
     onSelect: (id: string) => void;
     onOpenCompany?: (companyId: string) => void;
@@ -12,7 +14,7 @@
     onRefresh: () => void;
   }
 
-  let { badges, selectedId, onSelect, onOpenCompany, onOpenGroup, onRefresh }: Props = $props();
+  let { badges, groups = [], selectedId, onSelect, onOpenCompany, onOpenGroup, onRefresh }: Props = $props();
 
   let filterMode = $state<'all' | 'active' | 'missing_ad'>('all');
 
@@ -49,13 +51,14 @@
     {
       key: 'group',
       label: 'Access Group',
-      value: (b) => b.access_group_name || b.access_group || '-',
+      value: (b) => resolveBadgeGroup(b, groups)?.name || b.access_group_name || b.access_group || '-',
       link: (b) => {
-        if (!onOpenGroup || !b.access_group_id || b.access_group_id <= 0) return null;
+        const grp = resolveBadgeGroup(b, groups);
+        if (!onOpenGroup || !grp) return null;
         return {
-          label: b.access_group_name || b.access_group || `Group #${b.access_group_id}`,
-          title: `Open access group #${b.access_group_id}`,
-          onClick: () => onOpenGroup(String(b.access_group_id))
+          label: grp.name,
+          title: `Open access group #${grp.id}`,
+          onClick: () => onOpenGroup(String(grp.id))
         };
       }
     },
@@ -115,6 +118,7 @@
     rowKey={(b) => `${b.company_id}-${b.employee_no}-${b.badge_id}`}
     selectedKey={selectedBadgeRowKey}
     onSelect={(b) => onSelect(b.badge_id)}
+    rowMuted={(b) => !b.active}
     searchPlaceholder="Search badge ID, person name, AD username, email, group..."
     exportName="seki-badges"
     emptyText="No badges match the current filter."

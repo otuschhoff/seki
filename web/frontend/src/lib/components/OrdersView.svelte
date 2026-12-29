@@ -31,7 +31,8 @@
         return { tone: 'warn', label: o.state };
       }
     },
-    { key: 'progress', label: 'Records', mono: true, align: 'right', count: true, value: (o) => `${o.records_sent}/${o.records_total}`, sortValue: (o) => o.records_sent },
+    { key: 'sent', label: 'Sent', mono: true, align: 'right', count: true, value: (o) => o.records_sent, sortValue: (o) => o.records_sent },
+    { key: 'total', label: 'Total', mono: true, align: 'right', count: true, value: (o) => o.records_total, sortValue: (o) => o.records_total },
     { key: 'created', label: 'Created', mono: true, value: (o) => formatTimestamp(o.created_at) },
     { key: 'finished', label: 'Finished', mono: true, value: (o) => formatTimestamp(o.finished_at) }
   ];
@@ -66,7 +67,7 @@
     />
 
     {#if selected}
-      <DetailPane defaultWidth={340}>
+      <DetailPane defaultWidth={510}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">{selected.id}</div>
           <div class="text-slate-400">{selected.order_type} · {selected.state}</div>

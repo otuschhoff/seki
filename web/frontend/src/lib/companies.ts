@@ -1,10 +1,39 @@
 import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary } from '../types';
 
+export function resolveBadgeGroup(
+  badge: BadgeDirectoryEntry,
+  groups: AccessGroupInfo[]
+): { id: number; name: string } | null {
+  if (badge.access_group_id && badge.access_group_id > 0) {
+    const match = groups.find((g) => g.id === badge.access_group_id);
+    return {
+      id: badge.access_group_id,
+      name: match?.name || badge.access_group_name || badge.access_group || `Group #${badge.access_group_id}`
+    };
+  }
+  const raw = badge.access_group?.trim();
+  if (raw) {
+    const byCodeOrId = groups.find((g) => g.code === raw || String(g.id) === raw);
+    if (byCodeOrId) {
+      return { id: byCodeOrId.id, name: byCodeOrId.name || badge.access_group_name || raw };
+    }
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return { id: parsed, name: badge.access_group_name || `Group #${parsed}` };
+    }
+  }
+  const rawName = badge.access_group_name?.trim();
+  if (rawName) {
+    const byName = groups.find((g) => g.name.toLowerCase() === rawName.toLowerCase());
+    if (byName) return { id: byName.id, name: byName.name };
+  }
+  return null;
+}
+
 export function summarizeCompanies(
   badges: BadgeDirectoryEntry[],
   groups: AccessGroupInfo[]
 ): CompanySummary[] {
-  const groupNameById = new Map(groups.map((g) => [g.id, g.name]));
   const byCompany = new Map<
     number,
     {
@@ -41,15 +70,15 @@ export function summarizeCompanies(
     if (b.ad_username || b.login_name) rec.ad_matched += 1;
     rec.members.push(b);
 
-    const gid = b.access_group_id;
-    if (gid && gid > 0) {
-      const existing = rec.groupCounts.get(gid);
+    const resolvedGrp = resolveBadgeGroup(b, groups);
+    if (resolvedGrp) {
+      const existing = rec.groupCounts.get(resolvedGrp.id);
       if (existing) {
         existing.members += 1;
       } else {
-        rec.groupCounts.set(gid, {
-          id: gid,
-          name: groupNameById.get(gid) || b.access_group_name || b.access_group || `Group #${gid}`,
+        rec.groupCounts.set(resolvedGrp.id, {
+          id: resolvedGrp.id,
+          name: resolvedGrp.name,
           members: 1
         });
       }

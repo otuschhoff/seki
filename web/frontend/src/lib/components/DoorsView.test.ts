@@ -129,4 +129,61 @@ describe('DoorsView', () => {
 
     unmount(comp);
   });
+
+  it('filters doors by selected Access Group dropdown', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const comp = mount(DoorsView, {
+      target,
+      props: {
+        doors: [
+          ...sampleDoors,
+          {
+            index: 2,
+            door_id: '0201',
+            address: 'BA',
+            gid: 2,
+            did: 1,
+            name: 'Warehouse',
+            active: true,
+            access_enabled: true,
+            controller_id: '0200',
+            source: 'sql'
+          }
+        ],
+        terminals: sampleTerminals,
+        groups: [
+          {
+            id: 9,
+            name: 'IT Room Only',
+            state: 'active',
+            active: true,
+            deleted: false,
+            users_total: 2,
+            active_badges: 2,
+            door_count: 1,
+            rule_count: 1,
+            doors: [{ door_id: '0102', terminal_idx: 1, from_hhmm: '00:00', to_hhmm: '23:59', day_mask: '1111111', days: 'Mon-Sun' }]
+          }
+        ],
+        selectedId: null,
+        isAdmin: false,
+        onSelect: vi.fn(),
+        onRefresh: vi.fn()
+      }
+    });
+    flushSync();
+
+    expect(target.querySelectorAll('tbody tr')).toHaveLength(2);
+    const select = target.querySelector('[data-testid="doors-group-filter"]') as HTMLSelectElement;
+    select.value = '9';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(target.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(target.querySelector('tbody tr')?.textContent).toContain('Server Room');
+
+    unmount(comp);
+  });
 });

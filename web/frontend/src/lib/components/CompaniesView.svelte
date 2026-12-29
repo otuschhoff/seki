@@ -18,16 +18,24 @@
   const selected = $derived(companies.find((c) => String(c.id) === selectedId) ?? companies[0] ?? null);
 
   const columns: TableColumn<CompanySummary>[] = [
-    { key: 'id', label: 'ID', mono: true, align: 'right', value: (c) => c.id, sortValue: (c) => c.id },
     { key: 'name', label: 'Company', value: (c) => c.name },
     {
-      key: 'badges',
-      label: 'Badges (Act/Tot)',
+      key: 'active_badges',
+      label: 'Active Badges',
       mono: true,
       align: 'right',
       count: true,
-      value: (c) => `${c.active_badges} / ${c.badges_total}`,
+      value: (c) => c.active_badges,
       sortValue: (c) => c.active_badges
+    },
+    {
+      key: 'total_badges',
+      label: 'Total Badges',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (c) => c.badges_total,
+      sortValue: (c) => c.badges_total
     },
     {
       key: 'ad_matched',
@@ -46,7 +54,8 @@
       count: true,
       value: (c) => c.groups.length,
       sortValue: (c) => c.groups.length
-    }
+    },
+    { key: 'id', label: 'ID', mono: true, align: 'right', value: (c) => c.id, sortValue: (c) => c.id }
   ];
 </script>
 
@@ -79,7 +88,7 @@
     />
 
     {#if selected}
-      <DetailPane defaultWidth={384}>
+      <DetailPane defaultWidth={576}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">#{selected.id} · {selected.name}</div>
           <div class="mt-1 font-mono text-[11px] tabular-nums text-slate-400">

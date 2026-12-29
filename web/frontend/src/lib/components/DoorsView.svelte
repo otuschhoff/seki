@@ -13,6 +13,7 @@
     groups?: AccessGroupInfo[];
     selectedId: string | null;
     initialTerminalFilter?: string | null;
+    initialGroupFilter?: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
     onOpenTerminal?: (terminalId: string) => void;
@@ -27,6 +28,7 @@
     groups = [],
     selectedId,
     initialTerminalFilter = null,
+    initialGroupFilter = null,
     isAdmin,
     onSelect,
     onOpenTerminal,
@@ -39,17 +41,33 @@
   let editingDoor = $state<DoorInfo | null>(null);
   let deleteModalOpen = $state(false);
   let busy = $state(false);
+  let groupFilterId = $state('');
 
-  const selected = $derived(doors.find((d) => d.door_id === selectedId) ?? doors[0] ?? null);
+  $effect(() => {
+    groupFilterId = initialGroupFilter ?? '';
+  });
+
+  function doorMatchesGroup(door: DoorInfo, grp: AccessGroupInfo): boolean {
+    return (
+      Boolean(grp.all_doors) ||
+      (grp.doors ?? []).some((r) => r.wildcard || r.door_id === door.door_id || r.address === door.address)
+    );
+  }
+
+  const visibleDoors = $derived.by(() => {
+    if (!groupFilterId) return doors;
+    const grp = groups.find((g) => String(g.id) === groupFilterId);
+    if (!grp) return doors;
+    return doors.filter((d) => doorMatchesGroup(d, grp));
+  });
+
+  const sortedGroups = $derived([...groups].sort((a, b) => a.name.localeCompare(b.name)));
+  const selected = $derived(visibleDoors.find((d) => d.door_id === selectedId) ?? visibleDoors[0] ?? null);
   const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
 
   const authorizedGroupsForSelected = $derived.by(() => {
     if (!selected) return [];
-    return groups.filter(
-      (g) =>
-        g.all_doors ||
-        (g.doors ?? []).some((r) => r.wildcard || r.door_id === selected.door_id || r.address === selected.address)
-    );
+    return groups.filter((g) => doorMatchesGroup(selected, g));
   });
 
   function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
@@ -134,7 +152,20 @@
       <h1 class="text-base font-semibold text-slate-100">Doors</h1>
       <p class="text-xs text-slate-400">Physical doors and sub-readers mapped to controller terminals</p>
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      {#if sortedGroups.length > 0}
+        <select
+          bind:value={groupFilterId}
+          aria-label="Filter doors by access group"
+          data-testid="doors-group-filter"
+          class="max-w-xs px-2.5 py-1.5 text-xs"
+        >
+          <option value="">All Access Groups</option>
+          {#each sortedGroups as grp (grp.id)}
+            <option value={String(grp.id)}>#{grp.id} · {grp.name}</option>
+          {/each}
+        </select>
+      {/if}
       {#if isAdmin}
         <button
           type="button"
@@ -160,7 +191,7 @@
 
   <div class="flex min-h-0 flex-1 gap-1">
     <DataTable
-      rows={doors}
+      rows={visibleDoors}
       {columns}
       rowKey={(d) => d.door_id}
       selectedKey={selected?.door_id ?? null}
@@ -168,11 +199,11 @@
       initialColumnFilters={initialTerminalFilter ? { terminal: [initialTerminalFilter] } : undefined}
       searchPlaceholder="Filter by door ID, address, name, terminal..."
       exportName="seki-doors"
-      emptyText="No doors loaded."
+      emptyText="No doors match the current filter."
     />
 
     {#if selected}
-      <DetailPane defaultWidth={320}>
+      <DetailPane defaultWidth={480}>
         <div class="border-b border-slate-800 pb-3">
           <div class="font-mono text-sm font-semibold text-slate-100">{selected.door_id} · {selected.address}</div>
           <div class="text-slate-400">{selected.name || 'Unnamed door'}</div>

@@ -10,14 +10,14 @@
   }
 
   let {
-    defaultWidth = 360,
+    defaultWidth = 540,
     minWidth = 260,
-    maxWidth = 720,
-    storageKey = 'sekiweb.detailWidth',
+    maxWidth = 900,
+    storageKey = 'sekiweb.detailWidth.v2',
     children
   }: Props = $props();
 
-  let width = $state(360);
+  let width = $state(540);
   let resizing = $state(false);
   let initialized = false;
 

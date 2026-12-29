@@ -21,6 +21,7 @@
     isAdmin: boolean;
     onSelect: (id: string) => void;
     onOpenDoor?: (doorId: string) => void;
+    onOpenDoorsForGroup?: (groupId: string) => void;
     onOpenCompany?: (companyId: string) => void;
     onOpenBadge?: (badgeId: string) => void;
     onRefresh: () => void;
@@ -33,6 +34,7 @@
     isAdmin,
     onSelect,
     onOpenDoor,
+    onOpenDoorsForGroup,
     onOpenCompany,
     onOpenBadge,
     onRefresh,
@@ -138,8 +140,6 @@
   }
 
   const columns: TableColumn<AccessGroupInfo>[] = [
-    { key: 'id', label: 'ID', mono: true, align: 'right', value: (g) => g.id, sortValue: (g) => g.id },
-    { key: 'code', label: 'Code', mono: true, value: (g) => g.code || '-' },
     { key: 'name', label: 'Name', value: (g) => g.name },
     {
       key: 'state',
@@ -152,9 +152,28 @@
             ? { tone: 'ok', label: g.state || 'Active' }
             : { tone: 'muted', label: g.state || 'Inactive' }
     },
-    { key: 'badges', label: 'Active Badges', mono: true, align: 'right', count: true, value: (g) => `${g.active_badges} / ${g.users_total}`, sortValue: (g) => g.active_badges },
-    { key: 'doors', label: 'Doors', mono: true, align: 'right', count: true, value: (g) => (g.all_doors ? 'All (*)' : g.door_count), sortValue: (g) => g.door_count },
-    { key: 'rules', label: 'Rules', mono: true, align: 'right', count: true, value: (g) => g.rule_count, sortValue: (g) => g.rule_count }
+    { key: 'active_badges', label: 'Active Badges', mono: true, align: 'right', count: true, value: (g) => g.active_badges, sortValue: (g) => g.active_badges },
+    { key: 'users_total', label: 'Total Users', mono: true, align: 'right', count: true, value: (g) => g.users_total, sortValue: (g) => g.users_total },
+    {
+      key: 'doors',
+      label: 'Doors',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (g) => (g.all_doors ? 'All (*)' : g.door_count),
+      sortValue: (g) => g.door_count,
+      link: (g) => {
+        if ((!g.all_doors && g.door_count === 0) || !onOpenDoorsForGroup) return null;
+        return {
+          label: g.all_doors ? 'All (*)' : String(g.door_count),
+          title: `Filter Doors by group ${g.name}`,
+          onClick: () => onOpenDoorsForGroup(String(g.id))
+        };
+      }
+    },
+    { key: 'rules', label: 'Rules', mono: true, align: 'right', count: true, value: (g) => g.rule_count, sortValue: (g) => g.rule_count },
+    { key: 'id', label: 'ID', mono: true, align: 'right', value: (g) => g.id, sortValue: (g) => g.id },
+    { key: 'code', label: 'Code', mono: true, value: (g) => g.code || '-' }
   ];
 </script>
 
@@ -201,7 +220,7 @@
     />
 
     {#if selected}
-      <DetailPane defaultWidth={384}>
+      <DetailPane defaultWidth={576}>
         <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <div class="font-mono text-sm font-semibold text-slate-100">#{selected.id} · {selected.name}</div>
