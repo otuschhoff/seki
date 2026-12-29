@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-29
+
+### Added
+- **Standalone `sekiweb` HTTPS Admin Web Console (`cmd/sekiweb`, `web/`, `web/auth/`, `web/frontend/`, `deploy/systemd/sekiweb.service`):**
+  - Built the standalone Go HTTPS BFF + embedded Svelte 5 / Tailwind CSS v4 / TypeScript SPA talking to `sekid` over local IPC (Unix socket / Windows Named Pipe) with zero direct UDP or SQL privileges.
+  - Added enterprise SSO authentication supporting OIDC (`Authorization Code + PKCE`) and RFC 4559 / RFC 4178 Active Directory Kerberos HTTP SPNEGO (`adkit v0.10.0` keytab verification, `NegTokenInit` `MSKRB5`/`KRB5` preference, fail-closed NTLM rejection, cross-session replay cache, and AD group RBAC mapping to `viewer` / `admin` roles), plus CSRF protection, strict CSP/HSTS headers, SSE live event streaming with reconnect deduplication, and redacted diagnostic bundle downloads (`POST /api/v1/debug/bundle`).
+  - Added atomic admin CRUD modals for Terminals, Doors, Access Groups, and Door Rules with `X-Seki-Actor` audit trail attribution (`control/server_config_crud.go`).
+  - Built smart `DataTable` filtering, column show/hide/drag-reorder persisted in `localStorage`, server-side `POST /api/v1/export` (`tblx` CSV/JSON/Excel XLSX), resizable left/middle/right/bottom panes, Back/Forward navigation history (`Alt+Left`/`Alt+Right`), full-field Jump-to command palette (`Ctrl+K`), **Companies** view, cross-object navigation links, and **User Trace** visual 4-stage access-flow diagram with 24/7 rule formatting, expandable rule lists, and multi-select door/terminal/group filters.
+- **Persistent, runtime-toggleable SQL query audit stream (`audit`, `config`, `adapters/timeaccess`, `control`, `cmd/sekid`, `cmd/sekictl`, `web`):**
+  - Added daily `sql-YYYY-MM-DD.ndjson` query logging (`audit.sql_enabled`) with lock-free `atomic.Pointer` `MSSQLStore.SetSQLTracer` covering all SQL operations, parameterized query templates, elapsed milliseconds, row counts, and sanitized errors.
+  - Exposed `GET /v1/audit/sql-entries`, `POST /v1/audit/config` (`sql_enabled`), `sekictl audit sql` (`--op`, `--errors-only`), `sekictl audit config --sql-enable/--sql-disable`, and the **SQL Stream** tab + runtime toggle in `sekiweb`.
+- **Three-state `terminal_mode` & Pending Changes queue (`config`, `termproto`, `seki`, `adapters/timeaccess`, `control`, `cmd/sekid`, `cmd/sekictl`, `web`):**
+  - Added `active`, `manual-confirm`, and `read-only` outbound operating modes (`terminal_mode` / `--terminal-mode`) with atomic runtime switching (`GET/POST /v1/mode`, `sekictl mode`, and `sekiweb` Admin mode switcher with explicit `ACTIVE` confirmation modal) and dynamic `timeaccess.Bridge` poll gating.
+  - Added a bounded, race-safe `PendingChange` staging queue in `manual-confirm` mode capturing exact raw TermProto wire records per target address across full/partial TimeAccess syncs, commits, clock/DST updates, records, and terminal resets, with double-approve `409 Conflict` guards, read-only fail-closed protection, actor-attributed audit logging, `sekictl pending [list|show|approve|reject]`, and the `sekiweb` **Pending Changes** review & approval UI.
+- **Least-privilege Windows Named Pipe ACLs (`control`, `cmd/sekid`):** Added `--control-allow-account` to grant specific unprivileged service accounts access to `\\.\pipe\sekid` without requiring `LocalSystem` or local administrator privileges.
+
+### Changed
+- **Shared bundle packaging, OIDC/SPNEGO hardening & performance (`internal/bundle`, `web`, `web/auth`, `control`, `web/frontend`):**
+  - Extracted shared redacted `.tar.gz` bundle building into `internal/bundle`, enforced clean RFC 6454 `external_url`, RFC 8414 §3.3 discovery issuer/HTTPS validation, OIDC Core §3.1.3.7 `azp` enforcement, safe RSA JWK exponent bounds, detached singleflight discovery contexts, earliest-expiry cache eviction, `409 Conflict` CRUD update checks, single-pass `tblx` JSON export encoding, `O(1)` group resolver, single-pass `DataTable` rendering, and SSE/Windows Service panic recovery.
+
+### Fixed
+- **Windows Named Pipe SDDL & AD/read-only production fixes (`control`, `adapters/timeaccess`, `web/auth`, `web/frontend`):**
+  - Replaced `CREATOR OWNER` (`CO`) with the process's explicit token user SID (`GetTokenUser()`) in Windows Named Pipe SDDL so unprivileged service accounts accept pipe connections without `STATUS_ACCESS_DENIED`.
+  - Raised `ADGroupAuthorizer` `SearchUsers` `MaxEntries` to accommodate multi-partition AD search referrals, suppressed SQL `FLAGS`/badge-queue polling and `SyncNow` in `read-only` mode, and fixed Svelte `each_key_duplicate` errors on duplicate `"0"` badge members.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
@@ -629,7 +654,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Linting configuration:** Customized `golangci-lint` v2 configs (`.golangci.yml`, `.golangci-report.yml`, `.custom-gcl.yml`) scoped to module `seki`.
 - **Tests:** Race-checked unit and full end-to-end integration tests (`TCP :3001 XML -> orders.Manager -> UDP termproto.Engine <-> sim.Terminal -> apppush -> mock TCP :3005 <ACK>`).
 
-[Unreleased]: https://github.com/otuschhoff/seki/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/otuschhoff/seki/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/otuschhoff/seki/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/otuschhoff/seki/compare/v0.5.25...v0.6.0
 [0.5.25]: https://github.com/otuschhoff/seki/compare/v0.5.24...v0.5.25
 [0.5.24]: https://github.com/otuschhoff/seki/compare/v0.5.23...v0.5.24
