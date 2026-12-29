@@ -200,32 +200,6 @@ func applyLogOverrides(base config.LoggingConfig, f webFlags) config.LoggingConf
 	return logCfg
 }
 
-type healthzResponse struct {
-	Status      string `json:"status"`
-	Version     string `json:"version"`
-	AssetsBuilt bool   `json:"assets_built"`
-}
-
-func newPhase0Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		raw, err := json.Marshal(healthzResponse{
-			Status:      "ok",
-			Version:     version,
-			AssetsBuilt: web.AssetsBuilt(),
-		})
-		if err != nil {
-			http.Error(w, "marshal healthz failed", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(append(raw, '\n'))
-	})
-	mux.Handle("/", web.NewSPAHandler(web.Assets()))
-	return mux
-}
-
 func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func(context.Context) error)) error {
 	cfg, err := web.LoadConfig(f.cfgPath)
 	if err != nil {
@@ -248,6 +222,25 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 	}
 
 	endpoint := resolveControlEndpoint(f.socket, cfg.ControlSocket)
+	ctrlClient := control.NewClient(endpoint)
+	defer ctrlClient.Close()
+
+	webSrv, err := web.NewServer(ctx, web.ServerOptions{
+		Config:  cfg,
+		Control: ctrlClient,
+		Assets:  web.Assets(),
+		Version: version,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init sekiweb server: %w", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
+		_ = webSrv.Close(shutCtx)
+		cancel()
+	}()
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
 	if err != nil {
@@ -255,7 +248,7 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 	}
 
 	srv := &http.Server{
-		Handler:           newPhase0Handler(),
+		Handler:           webSrv.Handler(),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: httpReadHeaderTO,
 		ReadTimeout:       httpReadTO,

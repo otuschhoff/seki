@@ -143,7 +143,11 @@ func TestRunWebServer_HealthzAndGracefulShutdown(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz status = %d, want 200 (body=%q)", resp.StatusCode, string(body))
 	}
-	var hz healthzResponse
+	var hz struct {
+		Status      string `json:"status"`
+		Version     string `json:"version"`
+		AssetsBuilt bool   `json:"assets_built"`
+	}
 	if err := json.Unmarshal(body, &hz); err != nil || hz.Status != "ok" {
 		t.Fatalf("unexpected /healthz body: %q err=%v", string(body), err)
 	}

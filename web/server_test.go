@@ -1,0 +1,333 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/web/auth"
+)
+
+type fakeControlClient struct {
+	panicOnPing  bool
+	syncCalls    int
+	resetCalls   int
+	streamEvents []control.Event
+	streamBlock  <-chan struct{}
+}
+
+func (f *fakeControlClient) Ping(context.Context) (control.PingResponse, error) {
+	if f.panicOnPing {
+		panic("simulated control panic")
+	}
+	return control.PingResponse{Status: "ok", Version: "0.6.0", ClientName: "EXAMPLE", StreamName: "STREAM01"}, nil
+}
+
+func (f *fakeControlClient) ListTerminals(context.Context) ([]control.TerminalInfo, error) {
+	return []control.TerminalInfo{{TerminalID: "0000", Address: "@@", Name: "SiteA-AC", Online: true}}, nil
+}
+
+func (f *fakeControlClient) GetTerminal(_ context.Context, id string) (control.TerminalInfo, error) {
+	return control.TerminalInfo{TerminalID: id, Address: "@@", Name: "SiteA-AC"}, nil
+}
+
+func (f *fakeControlClient) ProbeTerminals(_ context.Context, _ string) ([]control.TerminalProbeResult, error) {
+	return []control.TerminalProbeResult{{TerminalID: "0000", Reachable: true}}, nil
+}
+
+func (f *fakeControlClient) ResetTerminal(_ context.Context, id string) (control.TerminalResetResponse, error) {
+	f.resetCalls++
+	return control.TerminalResetResponse{TerminalID: id, Address: "@@", ResetSent: true}, nil
+}
+
+func (f *fakeControlClient) DBConfig(context.Context) (control.DBConfigResponse, error) {
+	return control.DBConfigResponse{Configured: true, Database: "TimeAccess"}, nil
+}
+
+func (f *fakeControlClient) DBHealth(context.Context) (control.DBHealthResponse, error) {
+	return control.DBHealthResponse{Configured: true, Reachable: true}, nil
+}
+
+func (f *fakeControlClient) TriggerDBSync(context.Context) error {
+	f.syncCalls++
+	return nil
+}
+
+func (f *fakeControlClient) ListBadges(context.Context) ([]timeaccess.BadgeDirectoryEntry, error) {
+	return []timeaccess.BadgeDirectoryEntry{{BadgeID: "00113", DisplayName: "Alice"}}, nil
+}
+
+func (f *fakeControlClient) ListDoors(context.Context) ([]control.DoorInfo, error) {
+	return []control.DoorInfo{{DoorID: "0001", Address: "@A", Name: "Main"}}, nil
+}
+
+func (f *fakeControlClient) ListGroups(context.Context) ([]control.AccessGroupInfo, error) {
+	return []control.AccessGroupInfo{{ID: 1, Name: "All Doors", Active: true}}, nil
+}
+
+func (f *fakeControlClient) ListOrders(context.Context) (control.OrdersResponse, error) {
+	return control.OrdersResponse{}, nil
+}
+
+func (f *fakeControlClient) StreamEvents(ctx context.Context, _ control.EventStreamOptions, onEvent func(control.Event) error) error {
+	for _, ev := range f.streamEvents {
+		if err := onEvent(ev); err != nil {
+			return err
+		}
+	}
+	if f.streamBlock != nil {
+		select {
+		case <-f.streamBlock:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (f *fakeControlClient) RecordingStatus(context.Context) (recorder.Status, error) {
+	return recorder.Status{Enabled: false}, nil
+}
+
+func (f *fakeControlClient) SetRecordingConfig(_ context.Context, req control.RecordingConfigRequest) (recorder.Status, error) {
+	en := false
+	if req.Enabled != nil {
+		en = *req.Enabled
+	}
+	return recorder.Status{Enabled: en}, nil
+}
+
+func (f *fakeControlClient) RecordingFiles(context.Context) ([]recorder.FileInfo, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) RecordingEntries(context.Context, string, int, string) ([]recorder.Entry, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) AuditStatus(context.Context) (audit.Status, error) {
+	return audit.Status{ConfigEnabled: true}, nil
+}
+
+func (f *fakeControlClient) SetAuditConfig(_ context.Context, req control.AuditConfigRequest) (audit.Status, error) {
+	en := false
+	if req.ConfigEnabled != nil {
+		en = *req.ConfigEnabled
+	}
+	return audit.Status{ConfigEnabled: en}, nil
+}
+
+func (f *fakeControlClient) AuditFiles(context.Context, string) ([]audit.FileInfo, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) AuditConfigEntries(context.Context, string, int, string, string, string) ([]audit.ConfigEntry, error) {
+	return nil, nil
+}
+
+func (f *fakeControlClient) AuditTerminalEntries(context.Context, string, int, string, string, string) ([]audit.TerminalEntry, error) {
+	return nil, nil
+}
+
+func newTestWebServer(t *testing.T, ctrl *fakeControlClient) (*Server, *auth.SessionStore, http.Handler) {
+	t.Helper()
+	cfg := DefaultConfig()
+	sessions := auth.NewSessionStore(auth.SessionStoreOptions{
+		CookieName:   cfg.Session.CookieName,
+		SecureCookie: true,
+	})
+	srv, err := NewServer(t.Context(), ServerOptions{
+		Config:   cfg,
+		Control:  ctrl,
+		Version:  "0.6.0-test",
+		Sessions: sessions,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return srv, sessions, srv.Handler()
+}
+
+func TestServerSecurityHeadersRBACCSRFAndLogout(t *testing.T) {
+	t.Parallel()
+
+	ctrl := &fakeControlClient{}
+	_, sessions, handler := newTestWebServer(t, ctrl)
+
+	viewerTok, err := sessions.Create(auth.Identity{Subject: "v1", Username: "viewer@corp.example.com", Role: auth.RoleViewer, Provider: "oidc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminTok, err := sessions.Create(auth.Identity{Subject: "a1", Username: "admin@corp.example.com", Role: auth.RoleAdmin, Provider: "oidc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doReq := func(method, path, token, body string, withCSRF bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		if token != "" {
+			req.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: token})
+		}
+		if withCSRF {
+			req.Header.Set(csrfHeaderName, csrfHeaderValue)
+			req.Header.Set("Origin", DefaultExternalURL)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Security headers + unauthenticated healthz & auth providers discovery.
+	hz := doReq(http.MethodGet, "/healthz", "", "", false)
+	if hz.Code != http.StatusOK ||
+		hz.Header().Get("X-Frame-Options") != "DENY" ||
+		hz.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		hz.Header().Get("Strict-Transport-Security") == "" ||
+		!strings.Contains(hz.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing security headers on /healthz: code=%d hdr=%v", hz.Code, hz.Header())
+	}
+	prov := doReq(http.MethodGet, "/auth/providers", "", "", false)
+	if prov.Code != http.StatusOK || !strings.Contains(prov.Body.String(), `"oidc":true`) {
+		t.Fatalf("/auth/providers = (%d, %q)", prov.Code, prov.Body.String())
+	}
+
+	// 2. Unauthenticated API call returns 401.
+	if rr := doReq(http.MethodGet, "/api/v1/ping", "", "", false); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/ping = %d, want 401", rr.Code)
+	}
+
+	// 3. Viewer can read all read-only endpoints + probe, but gets 403 on Admin routes.
+	for _, p := range []string{
+		"/api/v1/me", "/api/v1/ping", "/api/v1/terminals", "/api/v1/terminals/0000",
+		"/api/v1/doors", "/api/v1/groups", "/api/v1/badges", "/api/v1/orders",
+		"/api/v1/db/config", "/api/v1/db/health", "/api/v1/recording/status",
+		"/api/v1/recording/files", "/api/v1/recording/entries",
+		"/api/v1/audit/status", "/api/v1/audit/files", "/api/v1/audit/config-entries", "/api/v1/audit/terminal-entries",
+	} {
+		if rr := doReq(http.MethodGet, p, viewerTok, "", false); rr.Code != http.StatusOK {
+			t.Errorf("viewer GET %s = %d, want 200 (body=%q)", p, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/terminals/probe", viewerTok, "", true); rr.Code != http.StatusOK {
+		t.Fatalf("viewer POST /api/v1/terminals/probe = %d, want 200", rr.Code)
+	}
+	for _, adminPath := range []string{"/api/v1/terminals/0000/reset", "/api/v1/db/sync", "/api/v1/recording/config", "/api/v1/audit/config"} {
+		if rr := doReq(http.MethodPost, adminPath, viewerTok, `{}`, true); rr.Code != http.StatusForbidden {
+			t.Errorf("viewer POST %s = %d, want 403", adminPath, rr.Code)
+		}
+	}
+
+	// 4. CSRF protections reject missing header, cross-site Sec-Fetch-Site, and wrong Origin.
+	if rr := doReq(http.MethodPost, "/api/v1/db/sync", adminTok, "", false); rr.Code != http.StatusForbidden {
+		t.Fatalf("POST without CSRF header = %d, want 403", rr.Code)
+	}
+	crossReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/db/sync", nil)
+	crossReq.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: adminTok})
+	crossReq.Header.Set(csrfHeaderName, csrfHeaderValue)
+	crossReq.Header.Set("Origin", "https://evil.example.com")
+	crossRR := httptest.NewRecorder()
+	handler.ServeHTTP(crossRR, crossReq)
+	if crossRR.Code != http.StatusForbidden {
+		t.Fatalf("POST with evil Origin = %d, want 403", crossRR.Code)
+	}
+
+	// 5. Admin mutations succeed with CSRF + strict JSON decoding rejects garbage/unknown/oversized.
+	if rr := doReq(http.MethodPost, "/api/v1/db/sync", adminTok, "", true); rr.Code != http.StatusOK || ctrl.syncCalls != 1 {
+		t.Fatalf("admin POST /api/v1/db/sync = (%d, syncCalls=%d)", rr.Code, ctrl.syncCalls)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/terminals/0000/reset", adminTok, "", true); rr.Code != http.StatusOK || ctrl.resetCalls != 1 {
+		t.Fatalf("admin POST /api/v1/terminals/0000/reset = (%d, resetCalls=%d)", rr.Code, ctrl.resetCalls)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/recording/config", adminTok, `{"enabled":true}`, true); rr.Code != http.StatusOK {
+		t.Fatalf("admin POST /api/v1/recording/config = %d, want 200", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/recording/config", adminTok, `{"enabled":true} trailing`, true); rr.Code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON = %d, want 400", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/audit/config", adminTok, `{"unknown":1}`, true); rr.Code != http.StatusBadRequest {
+		t.Fatalf("unknown JSON field = %d, want 400", rr.Code)
+	}
+	oversized := `{"config_enabled":true}` + strings.Repeat(" ", maxAPIRequestBytes+64)
+	if rr := doReq(http.MethodPost, "/api/v1/audit/config", adminTok, oversized, true); rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized JSON body = %d, want 413", rr.Code)
+	}
+
+	// 6. Panic recovery returns sanitized 500 JSON without leaking stack trace.
+	ctrl.panicOnPing = true
+	panicRR := doReq(http.MethodGet, "/api/v1/ping", viewerTok, "", false)
+	if panicRR.Code != http.StatusInternalServerError || strings.Contains(panicRR.Body.String(), "goroutine") {
+		t.Fatalf("panic recovery = (%d, %q), want sanitized 500", panicRR.Code, panicRR.Body.String())
+	}
+	ctrl.panicOnPing = false
+
+	// 7. Logout revokes session server-side so subsequent /api/v1/me returns 401.
+	if rr := doReq(http.MethodPost, "/auth/logout", viewerTok, "", true); rr.Code != http.StatusOK {
+		t.Fatalf("POST /auth/logout = %d, want 200", rr.Code)
+	}
+	if rr := doReq(http.MethodGet, "/api/v1/me", viewerTok, "", false); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/me after logout = %d, want 401", rr.Code)
+	}
+}
+
+func TestServerEventsSSEAndCapacityLimit(t *testing.T) {
+	t.Parallel()
+
+	ctrl := &fakeControlClient{
+		streamEvents: []control.Event{
+			{Seq: 42, Timestamp: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC), Level: "INFO", Component: "termproto", Message: "terminal online"},
+		},
+	}
+	srv, sessions, handler := newTestWebServer(t, ctrl)
+	tok, err := sessions.Create(auth.Identity{Subject: "v1", Username: "viewer", Role: auth.RoleViewer, Provider: "oidc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/events?history=10&level=info", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: tok})
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK || !strings.HasPrefix(rr.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE status=%d content-type=%q", rr.Code, rr.Header().Get("Content-Type"))
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "event: log\nid: 42\ndata: ") || !strings.Contains(body, "terminal online") {
+		t.Fatalf("unexpected SSE payload:\n%s", body)
+	}
+	// Verify JSON data payload inside SSE line is valid.
+	for line := range strings.SplitSeq(body, "\n") {
+		if raw, ok := strings.CutPrefix(line, "data: "); ok {
+			var ev control.Event
+			if err := json.Unmarshal([]byte(raw), &ev); err != nil || ev.Seq != 42 {
+				t.Fatalf("invalid SSE JSON event %q: %v", raw, err)
+			}
+		}
+	}
+
+	// Exhaust SSE semaphore and confirm 503 fail-closed.
+	for range maxSSESubscribers {
+		srv.sseSem <- struct{}{}
+	}
+	defer func() {
+		for range maxSSESubscribers {
+			<-srv.sseSem
+		}
+	}()
+	fullReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/events", nil)
+	fullReq.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: tok})
+	fullRR := httptest.NewRecorder()
+	handler.ServeHTTP(fullRR, fullReq)
+	if fullRR.Code != http.StatusServiceUnavailable {
+		t.Fatalf("SSE at max capacity = %d, want 503", fullRR.Code)
+	}
+}

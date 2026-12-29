@@ -1,0 +1,292 @@
+package auth
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type mockEntraIdP struct {
+	mu           sync.Mutex
+	srv          *httptest.Server
+	key          *rsa.PrivateKey
+	kid          string
+	lastVerifier string
+	nextClaims   func(nonce string) map[string]any
+	tamperSig    bool
+}
+
+func newMockEntraIdP(t *testing.T) *mockEntraIdP {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	m := &mockEntraIdP{key: key, kid: "kid-1"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(oidcDiscoveryDoc{
+			Issuer:                m.srv.URL,
+			AuthorizationEndpoint: m.srv.URL + "/authorize",
+			TokenEndpoint:         m.srv.URL + "/token",
+			JWKSURI:               m.srv.URL + "/jwks",
+		})
+	})
+	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		pub := m.key.PublicKey
+		kid := m.kid
+		m.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(oidcJWKS{
+			Keys: []oidcJWK{{
+				Kty: "RSA",
+				Use: "sig",
+				Alg: "RS256",
+				Kid: kid,
+				N:   base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+				E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
+			}},
+		})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		m.mu.Lock()
+		m.lastVerifier = r.FormValue("code_verifier")
+		nonce := r.FormValue("code") // test encodes nonce in code for easy verification
+		claimsFn := m.nextClaims
+		key := m.key
+		kid := m.kid
+		tamper := m.tamperSig
+		m.mu.Unlock()
+
+		claims := claimsFn(nonce)
+		jwtStr := signTestRS256JWT(t, key, kid, claims, tamper)
+		_ = json.NewEncoder(w).Encode(oidcTokenResponse{IDToken: jwtStr})
+	})
+	m.srv = httptest.NewServer(mux)
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func signTestRS256JWT(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any, tamper bool) string {
+	t.Helper()
+	hdrJSON, _ := json.Marshal(oidcJWTHeader{Alg: "RS256", Kid: kid})
+	payJSON, _ := json.Marshal(claims)
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	sum := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatalf("SignPKCS1v15: %v", err)
+	}
+	if tamper {
+		sig[0] ^= 0xFF
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestOIDCLoginAndCallbackConformity(t *testing.T) {
+	t.Parallel()
+
+	idp := newMockEntraIdP(t)
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	sessions := NewSessionStore(SessionStoreOptions{
+		CookieName:   "seki_session",
+		SecureCookie: false,
+		Now:          func() time.Time { return now },
+	})
+	h, err := NewOIDCHandler(OIDCOptions{
+		IssuerURL:    idp.srv.URL,
+		ClientID:     "seki-client-id",
+		ClientSecret: "seki-secret",
+		RedirectURL:  "https://seki.corp.example.com/auth/oidc/callback",
+		AdminRoles:   []string{"Seki.Admin"},
+		ViewerRoles:  []string{"Seki.Viewer"},
+		SecureCookie: false,
+		HTTPClient:   idp.srv.Client(),
+		Now:          func() time.Time { return now },
+	}, sessions)
+	if err != nil {
+		t.Fatalf("NewOIDCHandler: %v", err)
+	}
+
+	runFlow := func(claimsFn func(nonce string) map[string]any, tamper bool) (*httptest.ResponseRecorder, []*http.Cookie) {
+		idp.mu.Lock()
+		idp.nextClaims = claimsFn
+		idp.tamperSig = tamper
+		idp.mu.Unlock()
+
+		loginReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil)
+		loginRR := httptest.NewRecorder()
+		h.HandleLogin(loginRR, loginReq)
+		if loginRR.Code != http.StatusFound {
+			t.Fatalf("HandleLogin status = %d, want 302", loginRR.Code)
+		}
+		redirURL, err := url.Parse(loginRR.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse redirect URL: %v", err)
+		}
+		state := redirURL.Query().Get("state")
+		nonce := redirURL.Query().Get("nonce")
+		challenge := redirURL.Query().Get("code_challenge")
+		if state == "" || nonce == "" || challenge == "" || redirURL.Query().Get("code_challenge_method") != "S256" {
+			t.Fatalf("incomplete PKCE/OIDC authorize query: %v", redirURL.Query())
+		}
+
+		cbReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/auth/oidc/callback?code="+url.QueryEscape(nonce)+"&state="+url.QueryEscape(state), nil)
+		for _, c := range loginRR.Result().Cookies() {
+			cbReq.AddCookie(c)
+		}
+		cbRR := httptest.NewRecorder()
+		h.HandleCallback(cbRR, cbReq)
+		return cbRR, cbRR.Result().Cookies()
+	}
+
+	// 1. Valid Admin login mints session with RoleAdmin and verifies PKCE verifier matches challenge.
+	rr, cookies := runFlow(func(nonce string) map[string]any {
+		return map[string]any{
+			"iss":                idp.srv.URL,
+			"sub":                "sub-1",
+			"oid":                "oid-alice",
+			"aud":                "seki-client-id",
+			"exp":                now.Add(time.Hour).Unix(),
+			"nbf":                now.Add(-time.Minute).Unix(),
+			"nonce":              nonce,
+			"preferred_username": "alice@corp.example.com",
+			"name":               "Alice Admin",
+			"email":              "alice@corp.example.com",
+			"roles":              []string{"Seki.Admin"},
+		}
+	}, false)
+	if rr.Code != http.StatusFound || rr.Header().Get("Location") != "/" {
+		t.Fatalf("valid admin callback = (%d, %q), want 302 -> /", rr.Code, rr.Header().Get("Location"))
+	}
+	var sessTok string
+	for _, c := range cookies {
+		if c.Name == "seki_session" {
+			sessTok = c.Value
+		}
+	}
+	id, ok := sessions.Get(sessTok)
+	if !ok || id.Role != RoleAdmin || id.Username != "alice@corp.example.com" || id.Subject != "oid-alice" {
+		t.Fatalf("unexpected minted admin session: (%+v, %v)", id, ok)
+	}
+
+	// 2. Key rotation (new RSA key + new kid) triggers automatic JWKS refresh and succeeds.
+	newKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rotated key: %v", err)
+	}
+	idp.mu.Lock()
+	idp.key = newKey
+	idp.kid = "kid-2"
+	idp.mu.Unlock()
+	rrRot, _ := runFlow(func(nonce string) map[string]any {
+		return map[string]any{
+			"iss":                idp.srv.URL,
+			"sub":                "sub-2",
+			"aud":                []string{"other", "seki-client-id"},
+			"exp":                now.Add(time.Hour).Unix(),
+			"nonce":              nonce,
+			"preferred_username": "bob@corp.example.com",
+			"roles":              []string{"Seki.Viewer"},
+		}
+	}, false)
+	if rrRot.Code != http.StatusFound {
+		t.Fatalf("rotated key viewer callback = %d, want 302", rrRot.Code)
+	}
+
+	// 3. Missing required role returns 403 Forbidden and mints no session.
+	rrNoRole, _ := runFlow(func(nonce string) map[string]any {
+		return map[string]any{
+			"iss":   idp.srv.URL,
+			"sub":   "sub-3",
+			"aud":   "seki-client-id",
+			"exp":   now.Add(time.Hour).Unix(),
+			"nonce": nonce,
+			"roles": []string{"Unrelated.Role"},
+		}
+	}, false)
+	if rrNoRole.Code != http.StatusForbidden {
+		t.Fatalf("missing role status = %d, want 403", rrNoRole.Code)
+	}
+
+	// 4. Security rejection matrix: tampered signature, expired, future nbf, wrong iss, wrong aud, wrong nonce.
+	rejectCases := []struct {
+		name   string
+		tamper bool
+		claims func(nonce string) map[string]any
+	}{
+		{
+			name:   "tampered RS256 signature",
+			tamper: true,
+			claims: func(nonce string) map[string]any {
+				return map[string]any{"iss": idp.srv.URL, "aud": "seki-client-id", "exp": now.Add(time.Hour).Unix(), "nonce": nonce, "roles": []string{"Seki.Admin"}}
+			},
+		},
+		{
+			name: "expired token",
+			claims: func(nonce string) map[string]any {
+				return map[string]any{"iss": idp.srv.URL, "aud": "seki-client-id", "exp": now.Add(-10 * time.Minute).Unix(), "nonce": nonce, "roles": []string{"Seki.Admin"}}
+			},
+		},
+		{
+			name: "future nbf",
+			claims: func(nonce string) map[string]any {
+				return map[string]any{"iss": idp.srv.URL, "aud": "seki-client-id", "exp": now.Add(time.Hour).Unix(), "nbf": now.Add(10 * time.Minute).Unix(), "nonce": nonce, "roles": []string{"Seki.Admin"}}
+			},
+		},
+		{
+			name: "issuer mismatch",
+			claims: func(nonce string) map[string]any {
+				return map[string]any{"iss": "https://evil.example.com", "aud": "seki-client-id", "exp": now.Add(time.Hour).Unix(), "nonce": nonce, "roles": []string{"Seki.Admin"}}
+			},
+		},
+		{
+			name: "audience mismatch",
+			claims: func(nonce string) map[string]any {
+				return map[string]any{"iss": idp.srv.URL, "aud": "wrong-client", "exp": now.Add(time.Hour).Unix(), "nonce": nonce, "roles": []string{"Seki.Admin"}}
+			},
+		},
+		{
+			name: "nonce mismatch",
+			claims: func(_ string) map[string]any {
+				return map[string]any{"iss": idp.srv.URL, "aud": "seki-client-id", "exp": now.Add(time.Hour).Unix(), "nonce": "wrong-nonce", "roles": []string{"Seki.Admin"}}
+			},
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rrBad, _ := runFlow(tc.claims, tc.tamper)
+			if rrBad.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: status = %d, want 401 (body=%q)", tc.name, rrBad.Code, rrBad.Body.String())
+			}
+		})
+	}
+
+	// 5. Callback without bind cookie or with IdP error fails closed.
+	noBindReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/oidc/callback?code=x&state=y", nil)
+	noBindRR := httptest.NewRecorder()
+	h.HandleCallback(noBindRR, noBindReq)
+	if noBindRR.Code != http.StatusUnauthorized {
+		t.Fatalf("callback without bind cookie = %d, want 401", noBindRR.Code)
+	}
+
+	errReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/oidc/callback?error=access_denied", nil)
+	errRR := httptest.NewRecorder()
+	h.HandleCallback(errRR, errReq)
+	if errRR.Code != http.StatusUnauthorized || !strings.Contains(errRR.Body.String(), "access_denied") {
+		t.Fatalf("callback with error param = (%d, %q)", errRR.Code, errRR.Body.String())
+	}
+}

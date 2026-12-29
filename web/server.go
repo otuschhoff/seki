@@ -1,0 +1,418 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"runtime/debug"
+	"slices"
+	"strings"
+
+	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/recorder"
+	"github.com/otuschhoff/seki/web/auth"
+)
+
+const (
+	maxAPIRequestBytes = 64 * 1024
+	maxSSESubscribers  = 32
+	csrfHeaderName     = "X-Seki-CSRF"
+	csrfHeaderValue    = "1"
+
+	cspHeaderValue = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	hstsHeaderValue = "max-age=31536000; includeSubDomains"
+)
+
+// ControlClient abstracts [*control.Client] for the sekiweb BFF and unit tests.
+//
+//nolint:interfacebloat // cohesive abstraction of control.Client IPC methods consumed by sekiweb BFF handlers
+type ControlClient interface {
+	Ping(ctx context.Context) (control.PingResponse, error)
+	ListTerminals(ctx context.Context) ([]control.TerminalInfo, error)
+	GetTerminal(ctx context.Context, id string) (control.TerminalInfo, error)
+	ProbeTerminals(ctx context.Context, id string) ([]control.TerminalProbeResult, error)
+	ResetTerminal(ctx context.Context, id string) (control.TerminalResetResponse, error)
+	DBConfig(ctx context.Context) (control.DBConfigResponse, error)
+	DBHealth(ctx context.Context) (control.DBHealthResponse, error)
+	TriggerDBSync(ctx context.Context) error
+	ListBadges(ctx context.Context) ([]timeaccess.BadgeDirectoryEntry, error)
+	ListDoors(ctx context.Context) ([]control.DoorInfo, error)
+	ListGroups(ctx context.Context) ([]control.AccessGroupInfo, error)
+	ListOrders(ctx context.Context) (control.OrdersResponse, error)
+	StreamEvents(ctx context.Context, opts control.EventStreamOptions, onEvent func(control.Event) error) error
+	RecordingStatus(ctx context.Context) (recorder.Status, error)
+	SetRecordingConfig(ctx context.Context, req control.RecordingConfigRequest) (recorder.Status, error)
+	RecordingFiles(ctx context.Context) ([]recorder.FileInfo, error)
+	RecordingEntries(ctx context.Context, fileName string, limit int, dirFilter string) ([]recorder.Entry, error)
+	AuditStatus(ctx context.Context) (audit.Status, error)
+	SetAuditConfig(ctx context.Context, req control.AuditConfigRequest) (audit.Status, error)
+	AuditFiles(ctx context.Context, stream string) ([]audit.FileInfo, error)
+	AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error)
+	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
+}
+
+var _ ControlClient = (*control.Client)(nil)
+
+// ServerOptions configures [NewServer].
+type ServerOptions struct {
+	Config   Config
+	Control  ControlClient
+	Assets   fs.FS
+	Version  string
+	Logger   *slog.Logger
+	Sessions *auth.SessionStore
+	OIDC     *auth.OIDCHandler
+	SPNEGO   *auth.SPNEGOHandler
+}
+
+// Server serves the sekiweb HTTPS BFF API, authentication endpoints, SSE event
+// bridge, and embedded Svelte SPA.
+type Server struct {
+	cfg      Config
+	control  ControlClient
+	assets   fs.FS
+	version  string
+	logger   *slog.Logger
+	sessions *auth.SessionStore
+	oidc     *auth.OIDCHandler
+	spnego   *auth.SPNEGOHandler
+	sseSem   chan struct{}
+	closers  []func(context.Context) error
+}
+
+// NewServer validates opts and constructs a ready-to-serve [*Server].
+func NewServer(ctx context.Context, opts ServerOptions) (*Server, error) {
+	cfg := opts.Config
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid sekiweb config: %w", err)
+	}
+	if opts.Control == nil {
+		return nil, errors.New("web: ControlClient is required")
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	assets := opts.Assets
+	if assets == nil {
+		assets = Assets()
+	}
+	sessions := opts.Sessions
+	if sessions == nil {
+		sessions = auth.NewSessionStore(auth.SessionStoreOptions{
+			IdleTimeout:  cfg.Session.IdleTimeout.Std(),
+			MaxLifetime:  cfg.Session.MaxLifetime.Std(),
+			MaxSessions:  cfg.Session.MaxSessions,
+			CookieName:   cfg.Session.CookieName,
+			SecureCookie: !cfg.TLS.AllowInsecureHTTP,
+		})
+	}
+
+	s := &Server{
+		cfg:      cfg,
+		control:  opts.Control,
+		assets:   assets,
+		version:  opts.Version,
+		logger:   logger.With("component", "sekiweb"),
+		sessions: sessions,
+		oidc:     opts.OIDC,
+		spnego:   opts.SPNEGO,
+		sseSem:   make(chan struct{}, maxSSESubscribers),
+	}
+	if err := s.initAuthProviders(); err != nil {
+		_ = s.Close(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Server) initAuthProviders() error {
+	wantOIDC := s.cfg.Auth.Mode == AuthModeOIDC || s.cfg.Auth.Mode == AuthModeOIDCAndSPNEGO
+	wantSPNEGO := s.cfg.Auth.Mode == AuthModeSPNEGO || s.cfg.Auth.Mode == AuthModeOIDCAndSPNEGO
+
+	if wantOIDC && s.oidc == nil {
+		secret := ""
+		if envName := strings.TrimSpace(s.cfg.Auth.OIDC.ClientSecretEnv); envName != "" {
+			secret = strings.TrimSpace(os.Getenv(envName))
+		}
+		h, err := auth.NewOIDCHandler(auth.OIDCOptions{
+			IssuerURL:    s.cfg.Auth.OIDC.IssuerURL,
+			ClientID:     s.cfg.Auth.OIDC.ClientID,
+			ClientSecret: secret,
+			RedirectURL:  s.cfg.ExternalURL + s.cfg.Auth.OIDC.RedirectPath,
+			AdminRoles:   s.cfg.Auth.OIDC.AdminRoles,
+			ViewerRoles:  s.cfg.Auth.OIDC.ViewerRoles,
+			SecureCookie: !s.cfg.TLS.AllowInsecureHTTP,
+		}, s.sessions)
+		if err != nil {
+			return fmt.Errorf("init OIDC handler: %w", err)
+		}
+		s.oidc = h
+	}
+	if wantSPNEGO && s.spnego == nil {
+		verifier, err := auth.NewKeytabNegotiateVerifier(s.cfg.Auth.SPNEGO.KeytabFile, s.cfg.Auth.SPNEGO.ServicePrincipal)
+		if err != nil {
+			return fmt.Errorf("init SPNEGO verifier: %w", err)
+		}
+		s.closers = append(s.closers, func(context.Context) error { return verifier.Close() })
+
+		authorizer, err := auth.NewADGroupAuthorizer(auth.ADGroupAuthorizerOptions{
+			Domain:       s.cfg.Auth.SPNEGO.Domain,
+			KeytabFile:   s.cfg.Auth.SPNEGO.KeytabFile,
+			AdminGroups:  s.cfg.Auth.SPNEGO.AdminGroups,
+			ViewerGroups: s.cfg.Auth.SPNEGO.ViewerGroups,
+		})
+		if err != nil {
+			return fmt.Errorf("init SPNEGO AD authorizer: %w", err)
+		}
+		s.closers = append(s.closers, authorizer.Close)
+
+		h, err := auth.NewSPNEGOHandler(verifier, authorizer, s.sessions)
+		if err != nil {
+			return fmt.Errorf("init SPNEGO handler: %w", err)
+		}
+		s.spnego = h
+	}
+	return nil
+}
+
+// Close releases auth provider resources (such as loaded keytab material and
+// AD LDAP clients).
+func (s *Server) Close(ctx context.Context) error {
+	var errs []error
+	for _, fn := range slices.Backward(s.closers) {
+		if err := fn(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.closers = nil
+	return errors.Join(errs...)
+}
+
+// Handler builds the full HTTP router with security headers, panic recovery,
+// authentication, CSRF protection, RBAC, SSE, and SPA serving.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /auth/providers", s.handleAuthProviders)
+	mux.Handle("POST /auth/logout", s.requireCSRF(http.HandlerFunc(s.handleLogout)))
+	if s.oidc != nil {
+		mux.HandleFunc("GET /auth/login", s.oidc.HandleLogin)
+		mux.HandleFunc("GET "+s.cfg.Auth.OIDC.RedirectPath, s.oidc.HandleCallback)
+	}
+	if s.spnego != nil {
+		mux.HandleFunc("GET /auth/spnego", s.spnego.HandleNegotiate)
+	}
+
+	s.registerAPIRoutes(mux)
+	mux.Handle("/", NewSPAHandler(s.assets))
+	return s.securityHeadersMiddleware(s.recoverMiddleware(mux))
+}
+
+func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
+	viewer := func(h http.HandlerFunc) http.Handler {
+		return s.requireRole(auth.RoleViewer, h)
+	}
+	viewerMutation := func(h http.HandlerFunc) http.Handler {
+		return s.requireCSRF(s.requireRole(auth.RoleViewer, h))
+	}
+	adminMutation := func(h http.HandlerFunc) http.Handler {
+		return s.requireCSRF(s.requireRole(auth.RoleAdmin, h))
+	}
+
+	mux.Handle("GET /api/v1/me", viewer(s.handleMe))
+	mux.Handle("GET /api/v1/ping", viewer(s.handlePing))
+	mux.Handle("GET /api/v1/terminals", viewer(s.handleListTerminals))
+	mux.Handle("GET /api/v1/terminals/{id}", viewer(s.handleGetTerminal))
+	mux.Handle("POST /api/v1/terminals/probe", viewerMutation(s.handleProbeTerminals))
+	mux.Handle("POST /api/v1/terminals/{id}/reset", adminMutation(s.handleResetTerminal))
+	mux.Handle("GET /api/v1/doors", viewer(s.handleListDoors))
+	mux.Handle("GET /api/v1/groups", viewer(s.handleListGroups))
+	mux.Handle("GET /api/v1/badges", viewer(s.handleListBadges))
+	mux.Handle("GET /api/v1/orders", viewer(s.handleListOrders))
+	mux.Handle("GET /api/v1/db/config", viewer(s.handleDBConfig))
+	mux.Handle("GET /api/v1/db/health", viewer(s.handleDBHealth))
+	mux.Handle("POST /api/v1/db/sync", adminMutation(s.handleDBSync))
+	mux.Handle("GET /api/v1/events", viewer(s.handleEventsSSE))
+	mux.Handle("GET /api/v1/recording/status", viewer(s.handleRecordingStatus))
+	mux.Handle("POST /api/v1/recording/config", adminMutation(s.handleRecordingConfig))
+	mux.Handle("GET /api/v1/recording/files", viewer(s.handleRecordingFiles))
+	mux.Handle("GET /api/v1/recording/entries", viewer(s.handleRecordingEntries))
+	mux.Handle("GET /api/v1/audit/status", viewer(s.handleAuditStatus))
+	mux.Handle("POST /api/v1/audit/config", adminMutation(s.handleAuditConfig))
+	mux.Handle("GET /api/v1/audit/files", viewer(s.handleAuditFiles))
+	mux.Handle("GET /api/v1/audit/config-entries", viewer(s.handleAuditConfigEntries))
+	mux.Handle("GET /api/v1/audit/terminal-entries", viewer(s.handleAuditTerminalEntries))
+}
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", cspHeaderValue)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		if !s.cfg.TLS.AllowInsecureHTTP {
+			h.Set("Strict-Transport-Security", hstsHeaderValue)
+		}
+		if isReservedPrefix(r.URL.Path) || r.URL.Path == "/healthz" {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCtx := r.Context()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.ErrorContext(reqCtx, "panic recovered in sekiweb HTTP handler",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				writeErrorJSON(w, http.StatusInternalServerError, "internal server error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireCSRF(next http.Handler) http.Handler {
+	expectedOrigin := strings.ToLower(strings.TrimRight(s.cfg.ExternalURL, "/"))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(csrfHeaderName) != csrfHeaderValue {
+			writeErrorJSON(w, http.StatusForbidden, "missing required CSRF header")
+			return
+		}
+		sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		origin := strings.ToLower(strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/"))
+		if sfs != "" && sfs != "same-origin" {
+			writeErrorJSON(w, http.StatusForbidden, "cross-site request blocked")
+			return
+		}
+		if origin != "" && origin != expectedOrigin {
+			writeErrorJSON(w, http.StatusForbidden, "origin mismatch")
+			return
+		}
+		if sfs == "" && origin == "" {
+			writeErrorJSON(w, http.StatusForbidden, "missing Origin or Sec-Fetch-Site header")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireRole(minRole auth.Role, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := s.sessions.ReadCookie(r)
+		if !ok {
+			writeErrorJSON(w, http.StatusUnauthorized, auth.ErrUnauthenticated.Error())
+			return
+		}
+		id, valid := s.sessions.Get(token)
+		if !valid {
+			s.sessions.ClearCookie(w)
+			writeErrorJSON(w, http.StatusUnauthorized, auth.ErrSessionExpired.Error())
+			return
+		}
+		if !id.Role.Satisfies(minRole) {
+			writeErrorJSON(w, http.StatusForbidden, auth.ErrForbidden.Error())
+			return
+		}
+		next(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+	})
+}
+
+type healthzResponse struct {
+	Status      string `json:"status"`
+	Version     string `json:"version"`
+	AssetsBuilt bool   `json:"assets_built"`
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, healthzResponse{
+		Status:      "ok",
+		Version:     s.version,
+		AssetsBuilt: assetsBuiltIn(s.assets),
+	})
+}
+
+type authProvidersResponse struct {
+	Mode   AuthMode `json:"mode"`
+	OIDC   bool     `json:"oidc"`
+	SPNEGO bool     `json:"spnego"`
+}
+
+func (s *Server) handleAuthProviders(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, authProvidersResponse{
+		Mode:   s.cfg.Auth.Mode,
+		OIDC:   s.oidc != nil,
+		SPNEGO: s.spnego != nil,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if token, ok := s.sessions.ReadCookie(r); ok {
+		s.sessions.Delete(token)
+	}
+	s.sessions.ClearCookie(w)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		writeErrorJSON(w, http.StatusUnauthorized, auth.ErrUnauthenticated.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, id)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, `{"error":"json encode failed"}`, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(raw, '\n'))
+}
+
+func writeErrorJSON(w http.ResponseWriter, status int, msg string) {
+	clean := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(msg))
+	writeJSON(w, status, map[string]string{"error": clean})
+}
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) (int, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(limited)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+		}
+		return http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+		}
+		return http.StatusBadRequest, errors.New("invalid JSON body: trailing data after JSON object")
+	}
+	return http.StatusOK, nil
+}
