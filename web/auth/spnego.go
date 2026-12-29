@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,11 @@ const (
 	adAccountDisableBit    = 0x0002
 	ntlmSignature          = "NTLMSSP\x00"
 	asn1ClassApplication   = 1
+	spnegoTagMechTypes     = 0
+	spnegoTagMechToken     = 2
+	spnegoTagNegState      = 0
+	spnegoTagSupportedMech = 1
+	spnegoTagResponseToken = 2
 )
 
 // NegotiateResult holds the verified client Kerberos identity and optional
@@ -58,67 +64,186 @@ type GroupAuthorizer interface {
 // the inner Kerberos AP-REQ mechToken, or returns a raw RFC 4121 GSS-API KRB5
 // AP-REQ token directly.
 func ExtractSPNEGOMechToken(raw []byte) ([]byte, error) {
+	mechTok, _, _, err := extractSPNEGOToken(raw)
+	return mechTok, err
+}
+
+func spnegoOIDs() (asn1.ObjectIdentifier, asn1.ObjectIdentifier, asn1.ObjectIdentifier) {
+	return asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 2},
+		asn1.ObjectIdentifier{1, 2, 840, 113554, 1, 2, 2},
+		asn1.ObjectIdentifier{1, 2, 840, 48018, 1, 2, 2}
+}
+
+func extractSPNEGOToken(raw []byte) ([]byte, asn1.ObjectIdentifier, bool, error) {
 	if len(raw) == 0 || len(raw) > maxNegotiateTokenBytes {
-		return nil, fmt.Errorf("%w: negotiate token length %d out of bounds", ErrInvalidToken, len(raw))
+		return nil, nil, false, fmt.Errorf("%w: negotiate token length %d out of bounds", ErrInvalidToken, len(raw))
 	}
 	if bytes.HasPrefix(raw, []byte(ntlmSignature)) {
-		return nil, fmt.Errorf("%w: NTLM tokens are not accepted (Kerberos required)", ErrInvalidToken)
+		return nil, nil, false, fmt.Errorf("%w: NTLM tokens are not accepted (Kerberos required)", ErrInvalidToken)
 	}
 	var outer asn1.RawValue
 	rest, err := asn1.Unmarshal(raw, &outer)
 	if err != nil || len(rest) != 0 || outer.Class != asn1ClassApplication || outer.Tag != 0 || !outer.IsCompound {
-		return nil, fmt.Errorf("%w: malformed GSS-API initial context token", ErrInvalidToken)
+		return nil, nil, false, fmt.Errorf("%w: malformed GSS-API initial context token", ErrInvalidToken)
 	}
 	var mechOID asn1.ObjectIdentifier
 	inner, err := asn1.Unmarshal(outer.Bytes, &mechOID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: malformed GSS-API mechanism OID", ErrInvalidToken)
+		return nil, nil, false, fmt.Errorf("%w: malformed GSS-API mechanism OID", ErrInvalidToken)
 	}
 
-	oidSPNEGO := asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 2}
-	oidKRB5 := asn1.ObjectIdentifier{1, 2, 840, 113554, 1, 2, 2}
-	oidMSKRB5 := asn1.ObjectIdentifier{1, 2, 840, 48018, 1, 2, 2}
-
+	oidSPNEGO, oidKRB5, oidMSKRB5 := spnegoOIDs()
 	if mechOID.Equal(oidKRB5) || mechOID.Equal(oidMSKRB5) {
-		return raw, nil
+		return raw, mechOID, false, nil
 	}
 	if !mechOID.Equal(oidSPNEGO) {
-		return nil, fmt.Errorf("%w: unsupported GSS-API mechanism OID %s", ErrInvalidToken, mechOID.String())
+		return nil, nil, false, fmt.Errorf("%w: unsupported GSS-API mechanism OID %s", ErrInvalidToken, mechOID.String())
 	}
-	return unwrapNegTokenInit(inner)
+	mechTok, chosenOID, err := unwrapNegTokenInit(inner)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return mechTok, chosenOID, true, nil
 }
 
-func unwrapNegTokenInit(body []byte) ([]byte, error) {
+func unwrapNegTokenInit(body []byte) ([]byte, asn1.ObjectIdentifier, error) {
 	// NegTokenInit ::= [0] EXPLICIT SEQUENCE { mechTypes [0], reqFlags [1] OPT, mechToken [2] OCTET STRING OPT, ... }
 	var tagged asn1.RawValue
 	rest, err := asn1.Unmarshal(body, &tagged)
 	if err != nil || len(rest) != 0 || tagged.Class != asn1.ClassContextSpecific || tagged.Tag != 0 || !tagged.IsCompound {
-		return nil, fmt.Errorf("%w: expected SPNEGO NegTokenInit", ErrInvalidToken)
+		return nil, nil, fmt.Errorf("%w: expected SPNEGO NegTokenInit", ErrInvalidToken)
 	}
 	var seq asn1.RawValue
 	rest, err = asn1.Unmarshal(tagged.Bytes, &seq)
 	if err != nil || len(rest) != 0 || seq.Tag != asn1.TagSequence || !seq.IsCompound {
-		return nil, fmt.Errorf("%w: malformed SPNEGO NegTokenInit sequence", ErrInvalidToken)
+		return nil, nil, fmt.Errorf("%w: malformed SPNEGO NegTokenInit sequence", ErrInvalidToken)
 	}
+
+	_, oidKRB5, oidMSKRB5 := spnegoOIDs()
+	chosenOID := oidKRB5
+	var mechToken []byte
+
 	cursor := seq.Bytes
 	for len(cursor) > 0 {
 		var field asn1.RawValue
 		cursor, err = asn1.Unmarshal(cursor, &field)
 		if err != nil {
-			return nil, fmt.Errorf("%w: malformed SPNEGO NegTokenInit field", ErrInvalidToken)
+			return nil, nil, fmt.Errorf("%w: malformed SPNEGO NegTokenInit field", ErrInvalidToken)
 		}
-		if field.Class == asn1.ClassContextSpecific && field.Tag == 2 {
-			var mechToken []byte
-			if _, err := asn1.Unmarshal(field.Bytes, &mechToken); err != nil || len(mechToken) == 0 {
-				return nil, fmt.Errorf("%w: malformed SPNEGO mechToken", ErrInvalidToken)
+		if field.Class != asn1.ClassContextSpecific {
+			continue
+		}
+		switch field.Tag {
+		case spnegoTagMechTypes:
+			oid, merr := selectKRB5MechType(field.Bytes, oidKRB5, oidMSKRB5)
+			if merr != nil {
+				return nil, nil, merr
 			}
-			if bytes.HasPrefix(mechToken, []byte(ntlmSignature)) {
-				return nil, fmt.Errorf("%w: SPNEGO-wrapped NTLM tokens are not accepted", ErrInvalidToken)
+			chosenOID = oid
+		case spnegoTagMechToken:
+			if _, merr := asn1.Unmarshal(field.Bytes, &mechToken); merr != nil || len(mechToken) == 0 {
+				return nil, nil, fmt.Errorf("%w: malformed SPNEGO mechToken", ErrInvalidToken)
 			}
-			return mechToken, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: SPNEGO NegTokenInit missing mechToken", ErrInvalidToken)
+	if len(mechToken) == 0 {
+		return nil, nil, fmt.Errorf("%w: SPNEGO NegTokenInit missing mechToken", ErrInvalidToken)
+	}
+	if bytes.HasPrefix(mechToken, []byte(ntlmSignature)) {
+		return nil, nil, fmt.Errorf("%w: SPNEGO-wrapped NTLM tokens are not accepted", ErrInvalidToken)
+	}
+	return mechToken, chosenOID, nil
+}
+
+func selectKRB5MechType(raw []byte, oidKRB5, oidMSKRB5 asn1.ObjectIdentifier) (asn1.ObjectIdentifier, error) {
+	var mechTypes []asn1.ObjectIdentifier
+	rest, err := asn1.Unmarshal(raw, &mechTypes)
+	if err != nil || len(rest) != 0 || len(mechTypes) == 0 {
+		return nil, fmt.Errorf("%w: malformed SPNEGO mechTypes", ErrInvalidToken)
+	}
+	// Preserve client preference order between MS legacy KRB5 and standard KRB5
+	// per RFC 4178 §4.2.2 so Windows SSPI clients verify supportedMech cleanly.
+	for _, offered := range mechTypes {
+		if offered.Equal(oidKRB5) || offered.Equal(oidMSKRB5) {
+			return offered, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: SPNEGO mechTypes does not offer Kerberos", ErrInvalidToken)
+}
+
+// WrapSPNEGONegTokenResp encodes an RFC 4178 §4.2.2 SPNEGO NegTokenResp with
+// negState = accept-completed (0), supportedMech (defaulting to RFC 4121 KRB5
+// OID 1.2.840.113554.1.2.2), and optional responseToken (the Kerberos AP-REP).
+func WrapSPNEGONegTokenResp(apRep []byte, supportedMech asn1.ObjectIdentifier) ([]byte, error) {
+	_, oidKRB5, _ := spnegoOIDs()
+	if len(supportedMech) == 0 {
+		supportedMech = oidKRB5
+	}
+	negStateBytes, err := asn1.Marshal(asn1.Enumerated(0))
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO negState: %w", err)
+	}
+	taggedState, err := asn1.Marshal(asn1.RawValue{
+		Class:      asn1.ClassContextSpecific,
+		Tag:        spnegoTagNegState,
+		IsCompound: true,
+		Bytes:      negStateBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO negState tag: %w", err)
+	}
+
+	mechOIDBytes, err := asn1.Marshal(supportedMech)
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO supportedMech: %w", err)
+	}
+	taggedMech, err := asn1.Marshal(asn1.RawValue{
+		Class:      asn1.ClassContextSpecific,
+		Tag:        spnegoTagSupportedMech,
+		IsCompound: true,
+		Bytes:      mechOIDBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO supportedMech tag: %w", err)
+	}
+
+	seqBody := slices.Concat(taggedState, taggedMech)
+	if len(apRep) > 0 {
+		respOctet, rerr := asn1.Marshal(apRep)
+		if rerr != nil {
+			return nil, fmt.Errorf("marshal SPNEGO responseToken: %w", rerr)
+		}
+		taggedResp, rerr := asn1.Marshal(asn1.RawValue{
+			Class:      asn1.ClassContextSpecific,
+			Tag:        spnegoTagResponseToken,
+			IsCompound: true,
+			Bytes:      respOctet,
+		})
+		if rerr != nil {
+			return nil, fmt.Errorf("marshal SPNEGO responseToken tag: %w", rerr)
+		}
+		seqBody = append(seqBody, taggedResp...)
+	}
+
+	seq, err := asn1.Marshal(asn1.RawValue{
+		Class:      asn1.ClassUniversal,
+		Tag:        asn1.TagSequence,
+		IsCompound: true,
+		Bytes:      seqBody,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO NegTokenResp sequence: %w", err)
+	}
+	out, err := asn1.Marshal(asn1.RawValue{
+		Class:      asn1.ClassContextSpecific,
+		Tag:        1,
+		IsCompound: true,
+		Bytes:      seq,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal SPNEGO NegTokenResp outer tag: %w", err)
+	}
+	return out, nil
 }
 
 // SPNEGOHandler implements HTTP Negotiate (RFC 4559) authentication and
@@ -161,7 +286,7 @@ func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid base64 Negotiate token", http.StatusBadRequest)
 		return
 	}
-	mechTok, err := ExtractSPNEGOMechToken(rawTok)
+	mechTok, chosenOID, wasSPNEGO, err := extractSPNEGOToken(rawTok)
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", "Negotiate")
 		http.Error(w, err.Error(), http.StatusUnauthorized)
@@ -201,7 +326,13 @@ func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(res.ReplyToken) > 0 {
-		w.Header().Set("WWW-Authenticate", "Negotiate "+base64.StdEncoding.EncodeToString(res.ReplyToken))
+		wireReply := res.ReplyToken
+		if wasSPNEGO {
+			if wrapped, werr := WrapSPNEGONegTokenResp(res.ReplyToken, chosenOID); werr == nil {
+				wireReply = wrapped
+			}
+		}
+		w.Header().Set("WWW-Authenticate", "Negotiate "+base64.StdEncoding.EncodeToString(wireReply))
 	}
 	h.sessions.SetCookie(w, sessToken)
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
@@ -407,10 +538,9 @@ func (a *ADGroupAuthorizer) Close(ctx context.Context) error {
 	return nil
 }
 
-// KeytabNegotiateVerifier validates service keytab configuration via adkit's
-// [adkrb.NewAcceptor]. Until adkit exports direct principal extraction from
-// non-SASL HTTP Negotiate AP-REQ tokens, VerifyNegotiate fails closed with an
-// actionable error after validating the keytab at startup.
+// KeytabNegotiateVerifier verifies incoming Kerberos AP-REQ tokens against a
+// hardened service keytab via adkit's [adkrb.NewAcceptor] with automatic
+// cross-request RFC 4120 §3.2.3 AP-REQ replay protection.
 type KeytabNegotiateVerifier struct {
 	acceptor *adkrb.Acceptor
 }
@@ -427,7 +557,10 @@ func NewKeytabNegotiateVerifier(keytabPath, servicePrincipal string) (*KeytabNeg
 	return &KeytabNegotiateVerifier{acceptor: acc}, nil
 }
 
-// VerifyNegotiate validates token via the underlying adkit acceptor session.
+// VerifyNegotiate validates a Kerberos AP-REQ mechToken via adkit's acceptor
+// session, enforcing SPN matching, clock-skew bounds, and cross-session replay
+// detection, and returns the verified client principal, realm, and AP-REP
+// mutual-authentication reply token.
 func (v *KeytabNegotiateVerifier) VerifyNegotiate(ctx context.Context, token []byte) (NegotiateResult, error) {
 	if v == nil || v.acceptor == nil {
 		return NegotiateResult{}, errors.New("spnego: verifier closed")
@@ -438,10 +571,19 @@ func (v *KeytabNegotiateVerifier) VerifyNegotiate(ctx context.Context, token []b
 	}
 	defer func() { _ = sess.Close() }()
 
-	if _, established, err := sess.Accept(token); err != nil || !established {
+	reply, established, err := sess.Accept(token)
+	if err != nil || !established {
 		return NegotiateResult{}, fmt.Errorf("%w: Kerberos AP-REQ verification failed", ErrInvalidToken)
 	}
-	return NegotiateResult{}, errors.New("spnego: HTTP Negotiate principal extraction requires adkit AcceptorSession.Principal support")
+	principal, realm, ok := sess.Principal()
+	if !ok || principal == "" {
+		return NegotiateResult{}, fmt.Errorf("%w: Kerberos principal unavailable after AP-REQ acceptance", ErrInvalidToken)
+	}
+	return NegotiateResult{
+		Principal:  principal,
+		Realm:      realm,
+		ReplyToken: reply,
+	}, nil
 }
 
 // Close erases the loaded service keytab material.
