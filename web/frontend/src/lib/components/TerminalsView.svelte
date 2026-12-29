@@ -1,0 +1,201 @@
+<script lang="ts">
+  import { RefreshCw, RotateCcw, Zap } from '@lucide/svelte';
+  import type { TableColumn, TerminalInfo, TerminalProbeResult } from '../../types';
+  import { formatTimestamp } from '../format';
+  import ConfirmModal from './ConfirmModal.svelte';
+  import DataTable from './DataTable.svelte';
+  import StatusBadge from './StatusBadge.svelte';
+
+  interface Props {
+    terminals: TerminalInfo[];
+    selectedId: string | null;
+    isAdmin: boolean;
+    onSelect: (id: string) => void;
+    onProbe: (id?: string) => Promise<TerminalProbeResult[]>;
+    onReset: (id: string) => Promise<void>;
+    onRefresh: () => void;
+  }
+
+  let { terminals, selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh }: Props = $props();
+
+  let busyProbe = $state(false);
+  let busyReset = $state(false);
+  let resetModalOpen = $state(false);
+  let lastProbes = $state<Record<string, TerminalProbeResult>>({});
+
+  const selected = $derived(terminals.find((t) => t.terminal_id === selectedId) ?? terminals[0] ?? null);
+  const selectedProbe = $derived(selected ? lastProbes[selected.terminal_id] : undefined);
+
+  const columns: TableColumn<TerminalInfo>[] = [
+    { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
+    { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
+    { key: 'name', label: 'Name', value: (t) => t.name || '-' },
+    { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
+    { key: 'model', label: 'Model', value: (t) => t.model || '-' },
+    {
+      key: 'status',
+      label: 'Status',
+      value: (t) => (t.disabled ? 'disabled' : t.online ? 'online' : 'offline'),
+      badge: (t) =>
+        t.disabled
+          ? { tone: 'muted', label: 'Disabled' }
+          : t.online
+            ? { tone: 'ok', label: 'Online' }
+            : { tone: 'error', label: 'Offline' }
+    },
+    { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (t) => (t.last_ack_rtt_ms ? `${t.last_ack_rtt_ms} ms` : '-'), sortValue: (t) => t.last_ack_rtt_ms ?? -1 },
+    { key: 'rxtx', label: 'RX / TX', mono: true, align: 'right', value: (t) => `${t.packets_in} / ${t.packets_out}`, sortValue: (t) => t.packets_in + t.packets_out },
+    { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }
+  ];
+
+  async function runProbe(id?: string) {
+    busyProbe = true;
+    try {
+      const results = await onProbe(id);
+      const next = { ...lastProbes };
+      for (const r of results) next[r.terminal_id] = r;
+      lastProbes = next;
+    } finally {
+      busyProbe = false;
+    }
+  }
+
+  async function confirmReset() {
+    if (!selected) return;
+    busyReset = true;
+    try {
+      await onReset(selected.terminal_id);
+      resetModalOpen = false;
+    } finally {
+      busyReset = false;
+    }
+  }
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h1 class="text-base font-semibold text-slate-100">Terminals</h1>
+      <p class="text-xs text-slate-400">Controller hardware fleet, wire parameters, sequence counters, and live reachability</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        onclick={() => runProbe()}
+        disabled={busyProbe}
+        class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+      >
+        <Zap class="h-3.5 w-3.5 text-sky-400" />
+        {busyProbe ? 'Probing...' : 'Probe All'}
+      </button>
+      <button
+        type="button"
+        onclick={onRefresh}
+        class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+        aria-label="Refresh terminals"
+      >
+        <RefreshCw class="h-3.5 w-3.5" />
+      </button>
+    </div>
+  </div>
+
+  <div class="flex min-h-0 flex-1 gap-3">
+    <DataTable
+      rows={terminals}
+      {columns}
+      rowKey={(t) => t.terminal_id}
+      selectedKey={selected?.terminal_id ?? null}
+      onSelect={(t) => onSelect(t.terminal_id)}
+      searchPlaceholder="Filter by ID, address, name, IP, model..."
+      exportName="seki-terminals"
+      emptyText="No terminals configured."
+    />
+
+    {#if selected}
+      <aside class="flex w-80 shrink-0 flex-col overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/80 p-4 text-xs">
+        <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <div class="font-mono text-sm font-semibold text-slate-100">{selected.terminal_id} · {selected.address}</div>
+            <div class="text-slate-400">{selected.name || 'Unnamed terminal'}</div>
+          </div>
+          <StatusBadge
+            tone={selected.disabled ? 'muted' : selected.online ? 'ok' : 'error'}
+            label={selected.disabled ? 'Disabled' : selected.online ? 'Online' : 'Offline'}
+            dot
+          />
+        </div>
+
+        <div class="mt-3 flex gap-2">
+          <button
+            type="button"
+            onclick={() => runProbe(selected.terminal_id)}
+            disabled={busyProbe}
+            class="flex flex-1 items-center justify-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <Zap class="h-3.5 w-3.5 text-sky-400" /> Probe
+          </button>
+          {#if isAdmin}
+            <button
+              type="button"
+              onclick={() => (resetModalOpen = true)}
+              disabled={selected.disabled}
+              data-testid="reset-terminal-btn"
+              class="flex flex-1 items-center justify-center gap-1.5 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+            >
+              <RotateCcw class="h-3.5 w-3.5" /> Reset
+            </button>
+          {/if}
+        </div>
+
+        {#if selectedProbe}
+          <div class="mt-3 rounded border border-slate-700 bg-slate-950/70 p-2.5 font-mono text-[11px]">
+            <div class="flex justify-between">
+              <span class="text-slate-400">Last Probe</span>
+              <span class={selectedProbe.reachable ? 'text-emerald-400' : 'text-rose-400'}>
+                {selectedProbe.reachable ? `OK (${selectedProbe.latency_ms} ms)` : selectedProbe.error || 'Unreachable'}
+              </span>
+            </div>
+            {#if selectedProbe.program_number}
+              <div class="mt-1 flex justify-between">
+                <span class="text-slate-400">Program</span>
+                <span class="text-slate-200">{selectedProbe.program_number}</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <dl class="mt-4 space-y-2 border-t border-slate-800 pt-3">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Wire Configuration</div>
+          <div class="flex justify-between"><dt class="text-slate-400">Endpoint</dt><dd class="font-mono text-slate-200">{selected.ip}:{selected.port}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">GID / DID</dt><dd class="font-mono tabular-nums text-slate-200">{selected.gid} / {selected.did}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Device Range</dt><dd class="font-mono tabular-nums text-slate-200">{selected.device_range_start}..{selected.device_range_end}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">BPS / Mode / Type</dt><dd class="font-mono tabular-nums text-slate-200">{selected.bps} / {selected.mode} / {selected.type}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Flags / Encoding</dt><dd class="font-mono text-slate-200">{selected.flags} / {selected.encoding}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Program / DST Ext</dt><dd class="font-mono text-slate-200">{selected.program_number || '-'} / {selected.dst_extended ? 'yes' : 'no'}</dd></div>
+        </dl>
+
+        <dl class="mt-4 space-y-2 border-t border-slate-800 pt-3">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Telemetry Counters</div>
+          <div class="flex justify-between"><dt class="text-slate-400">Packets RX / TX</dt><dd class="font-mono tabular-nums text-slate-200">{selected.packets_in} / {selected.packets_out}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Seq RX / TX</dt><dd class="font-mono tabular-nums text-slate-200">{selected.last_recv_seq} / {selected.last_sent_seq}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Retransmits / NACKs</dt><dd class="font-mono tabular-nums text-slate-200">{selected.retransmits} / {selected.nacks ?? 0}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Bookings Total</dt><dd class="font-mono tabular-nums text-slate-200">{selected.bookings_total}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Config Requests</dt><dd class="font-mono tabular-nums text-slate-200">{selected.config_requests ?? 0}</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-400">Last Seen</dt><dd class="font-mono tabular-nums text-slate-200">{formatTimestamp(selected.last_seen)}</dd></div>
+        </dl>
+      </aside>
+    {/if}
+  </div>
+
+  <ConfirmModal
+    open={resetModalOpen}
+    title="Reset Terminal"
+    message={`Send a live controller reset command to terminal ${selected?.terminal_id ?? ''} (${selected?.name || selected?.ip || ''})? This interrupts active badge sessions on that controller.`}
+    confirmLabel="Send Reset"
+    danger
+    requireText={selected?.terminal_id}
+    busy={busyReset}
+    onConfirm={confirmReset}
+    onCancel={() => (resetModalOpen = false)}
+  />
+</div>

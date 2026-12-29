@@ -1,0 +1,175 @@
+<script lang="ts">
+  import { Activity, Cpu, Database, ListChecks, RefreshCw, Zap } from '@lucide/svelte';
+  import type { DaemonEvent, DBHealthResponse, Order, PingResponse, TerminalInfo } from '../../types';
+  import { formatTimestamp, formatUptime } from '../format';
+  import StatusBadge from './StatusBadge.svelte';
+
+  interface Props {
+    ping: PingResponse | null;
+    terminals: TerminalInfo[];
+    dbHealth: DBHealthResponse | null;
+    orders: Order[];
+    events: DaemonEvent[];
+    isAdmin: boolean;
+    busyProbe: boolean;
+    busySync: boolean;
+    onProbeAll: () => void;
+    onTriggerSync: () => void;
+    onRefresh: () => void;
+  }
+
+  let {
+    ping,
+    terminals,
+    dbHealth,
+    orders,
+    events,
+    isAdmin,
+    busyProbe,
+    busySync,
+    onProbeAll,
+    onTriggerSync,
+    onRefresh
+  }: Props = $props();
+
+  const onlineCount = $derived(terminals.filter((t) => t.online && !t.disabled).length);
+  const offlineCount = $derived(terminals.filter((t) => !t.online && !t.disabled).length);
+  const disabledCount = $derived(terminals.filter((t) => t.disabled).length);
+  const recentEvents = $derived(events.slice(-12).reverse());
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h1 class="text-base font-semibold text-slate-100">Dashboard</h1>
+      <p class="text-xs text-slate-400">Live daemon health, terminal fleet reachability, and SQL catch-up metrics</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        onclick={onProbeAll}
+        disabled={busyProbe}
+        class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+      >
+        <Zap class="h-3.5 w-3.5 text-sky-400" />
+        {busyProbe ? 'Probing...' : 'Probe All Terminals'}
+      </button>
+      {#if isAdmin}
+        <button
+          type="button"
+          onclick={onTriggerSync}
+          disabled={busySync}
+          class="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+        >
+          <Database class="h-3.5 w-3.5" />
+          {busySync ? 'Syncing...' : 'Trigger SQL Sync'}
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={onRefresh}
+        class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+        aria-label="Refresh dashboard"
+      >
+        <RefreshCw class="h-3.5 w-3.5" />
+      </button>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+    <div class="rounded-lg border border-slate-800 bg-slate-900/80 p-4">
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span>Daemon</span>
+        <Activity class="h-4 w-4 text-sky-400" />
+      </div>
+      <div class="mt-2 flex items-baseline gap-2">
+        <span class="font-mono text-lg font-semibold tabular-nums text-slate-100">
+          {ping ? formatUptime(ping.uptime_seconds) : '-'}
+        </span>
+        {#if ping}
+          <StatusBadge tone={ping.read_only ? 'warn' : 'ok'} label={ping.read_only ? 'Read-Only' : 'Active'} dot />
+        {/if}
+      </div>
+      <div class="mt-2 font-mono text-[11px] text-slate-400">
+        {ping ? `v${ping.version} · PID ${ping.pid} · ${ping.os}/${ping.arch}` : 'Loading...'}
+      </div>
+    </div>
+
+    <div class="rounded-lg border border-slate-800 bg-slate-900/80 p-4">
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span>Terminals</span>
+        <Cpu class="h-4 w-4 text-emerald-400" />
+      </div>
+      <div class="mt-2 flex items-baseline gap-2">
+        <span class="font-mono text-lg font-semibold tabular-nums text-slate-100">
+          {onlineCount} / {terminals.length}
+        </span>
+        <span class="text-xs text-emerald-400">online</span>
+      </div>
+      <div class="mt-2 flex gap-2 font-mono text-[11px] tabular-nums text-slate-400">
+        <span>offline: {offlineCount}</span>
+        <span>·</span>
+        <span>disabled: {disabledCount}</span>
+      </div>
+    </div>
+
+    <div class="rounded-lg border border-slate-800 bg-slate-900/80 p-4">
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span>SQL Database</span>
+        <Database class="h-4 w-4 text-sky-400" />
+      </div>
+      <div class="mt-2 flex items-baseline gap-2">
+        {#if !dbHealth}
+          <span class="text-sm text-slate-400">Loading...</span>
+        {:else if !dbHealth.configured}
+          <StatusBadge tone="muted" label="Not configured" />
+        {:else}
+          <StatusBadge tone={dbHealth.reachable ? 'ok' : 'error'} label={dbHealth.reachable ? 'Reachable' : 'Unreachable'} dot />
+          <span class="font-mono text-xs tabular-nums text-slate-300">{dbHealth.latency_ms} ms</span>
+        {/if}
+      </div>
+      <div class="mt-2 font-mono text-[11px] tabular-nums text-slate-400">
+        {#if dbHealth}
+          spool pending: {dbHealth.buffered_pending} · replayed: {dbHealth.replayed_total}
+        {:else}
+          -
+        {/if}
+      </div>
+    </div>
+
+    <div class="rounded-lg border border-slate-800 bg-slate-900/80 p-4">
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span>Orders &amp; UDP Drops</span>
+        <ListChecks class="h-4 w-4 text-amber-400" />
+      </div>
+      <div class="mt-2 flex items-baseline gap-2">
+        <span class="font-mono text-lg font-semibold tabular-nums text-slate-100">{orders.length}</span>
+        <span class="text-xs text-slate-400">orders</span>
+      </div>
+      <div class="mt-2 font-mono text-[11px] tabular-nums text-slate-400">
+        dropped UDP packets: {ping?.dropped_packets ?? 0}
+      </div>
+    </div>
+  </div>
+
+  <div class="rounded-lg border border-slate-800 bg-slate-900/70">
+    <div class="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
+      <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Recent Daemon Events</h2>
+      <span class="font-mono text-[11px] text-slate-500">live SSE stream</span>
+    </div>
+    <div class="divide-y divide-slate-800/70 font-mono text-[11px]">
+      {#if recentEvents.length === 0}
+        <div class="px-4 py-6 text-center text-slate-500">No events received yet.</div>
+      {:else}
+        {#each recentEvents as ev (ev.seq)}
+          <div class="flex items-center gap-3 px-4 py-1.5">
+            <span class="shrink-0 tabular-nums text-slate-500">{formatTimestamp(ev.timestamp)}</span>
+            <span class="w-12 shrink-0 uppercase text-sky-400">{ev.level}</span>
+            <span class="w-24 shrink-0 truncate text-slate-400">{ev.component || '-'}</span>
+            <span class="min-w-0 flex-1 truncate text-slate-200">{ev.message}</span>
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </div>
+</div>

@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.6.0)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all test fuzz vet fmt lint lint-diff build build-linux build-windows build-sekiweb build-sekiweb-linux build-sekiweb-windows clean
+.PHONY: all test fuzz vet fmt lint lint-diff build build-linux build-windows build-sekiweb build-sekiweb-linux build-sekiweb-windows web-install web-check web-test web-build clean
 
 all: vet test build
 
@@ -47,6 +47,18 @@ build-sekiweb-linux:
 
 build-sekiweb-windows:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekiweb.exe ./cmd/sekiweb
+
+web-install:
+	npm --prefix web/frontend ci
+
+web-check:
+	npm --prefix web/frontend run check
+
+web-test:
+	npm --prefix web/frontend run test
+
+web-build:
+	npm --prefix web/frontend run build
 
 clean:
 	rm -rf bin/

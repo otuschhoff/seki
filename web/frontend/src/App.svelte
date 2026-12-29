@@ -1,0 +1,391 @@
+<script lang="ts">
+  import { AlertTriangle, LogOut, ShieldCheck } from '@lucide/svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { ApiError, api, setUnauthorizedListener } from './lib/api';
+  import { EventStreamClient } from './lib/sse';
+  import AuditView from './lib/components/AuditView.svelte';
+  import BadgesView from './lib/components/BadgesView.svelte';
+  import CommandPalette from './lib/components/CommandPalette.svelte';
+  import DashboardView from './lib/components/DashboardView.svelte';
+  import DatabaseView from './lib/components/DatabaseView.svelte';
+  import DoorsView from './lib/components/DoorsView.svelte';
+  import EventDrawer from './lib/components/EventDrawer.svelte';
+  import GroupsView from './lib/components/GroupsView.svelte';
+  import LoginView from './lib/components/LoginView.svelte';
+  import OrdersView from './lib/components/OrdersView.svelte';
+  import RecorderView from './lib/components/RecorderView.svelte';
+  import Sidebar from './lib/components/Sidebar.svelte';
+  import StatusBadge from './lib/components/StatusBadge.svelte';
+  import TerminalsView from './lib/components/TerminalsView.svelte';
+  import type {
+    AccessGroupInfo,
+    AuthProviders,
+    BadgeDirectoryEntry,
+    DaemonEvent,
+    DBConfigResponse,
+    DBHealthResponse,
+    DoorInfo,
+    Identity,
+    NavSection,
+    Order,
+    PingResponse,
+    TerminalInfo,
+    ToastMessage
+  } from './types';
+
+  let booting = $state(true);
+  let identity = $state<Identity | null>(null);
+  let providers = $state<AuthProviders | null>(null);
+  let authError = $state<string | null>(null);
+
+  let activeSection = $state<NavSection>('dashboard');
+  let selectedId = $state<string | null>(null);
+  let paletteOpen = $state(false);
+  let drawerOpen = $state(false);
+
+  let ping = $state<PingResponse | null>(null);
+  let terminals = $state<TerminalInfo[]>([]);
+  let doors = $state<DoorInfo[]>([]);
+  let groups = $state<AccessGroupInfo[]>([]);
+  let badges = $state<BadgeDirectoryEntry[]>([]);
+  let orders = $state<Order[]>([]);
+  let dbConfig = $state<DBConfigResponse | null>(null);
+  let dbHealth = $state<DBHealthResponse | null>(null);
+
+  let events = $state<DaemonEvent[]>([]);
+  let streamState = $state<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  let streamPaused = $state(false);
+  let busyProbe = $state(false);
+  let busySync = $state(false);
+  let toasts = $state<ToastMessage[]>([]);
+
+  let nextToastId = 1;
+  let sseClient: EventStreamClient | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const isAdmin = $derived(identity?.role === 'admin');
+  const onlineTerminals = $derived(terminals.filter((t) => t.online && !t.disabled).length);
+
+  function notify(tone: ToastMessage['tone'], text: string) {
+    const id = nextToastId++;
+    toasts = [...toasts.slice(-3), { id, tone, text }];
+    setTimeout(() => {
+      toasts = toasts.filter((t) => t.id !== id);
+    }, 5000);
+  }
+
+  function stopLive() {
+    sseClient?.close();
+    sseClient = null;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function startLive() {
+    stopLive();
+    sseClient = new EventStreamClient({
+      onEvents: (evs) => (events = evs),
+      onState: (st) => (streamState = st)
+    });
+    sseClient.start();
+    pollTimer = setInterval(() => {
+      void refreshCore();
+    }, 15000);
+  }
+
+  async function refreshCore() {
+    const [p, t, h] = await Promise.allSettled([api.ping(), api.terminals(), api.dbHealth()]);
+    if (p.status === 'fulfilled') ping = p.value;
+    if (t.status === 'fulfilled') terminals = t.value;
+    if (h.status === 'fulfilled') dbHealth = h.value;
+  }
+
+  async function refreshAll() {
+    const results = await Promise.allSettled([
+      api.ping(),
+      api.terminals(),
+      api.doors(),
+      api.groups(),
+      api.badges(),
+      api.orders(),
+      api.dbConfig(),
+      api.dbHealth()
+    ]);
+    if (results[0].status === 'fulfilled') ping = results[0].value;
+    if (results[1].status === 'fulfilled') terminals = results[1].value;
+    if (results[2].status === 'fulfilled') doors = results[2].value;
+    if (results[3].status === 'fulfilled') groups = results[3].value;
+    if (results[4].status === 'fulfilled') badges = results[4].value;
+    if (results[5].status === 'fulfilled') orders = results[5].value;
+    if (results[6].status === 'fulfilled') dbConfig = results[6].value;
+    if (results[7].status === 'fulfilled') dbHealth = results[7].value;
+  }
+
+  async function bootstrap() {
+    booting = true;
+    try {
+      providers = await api.authProviders().catch(() => null);
+      identity = await api.me();
+      authError = null;
+      await refreshAll();
+      startLive();
+    } catch (err) {
+      identity = null;
+      stopLive();
+      if (!(err instanceof ApiError && err.status === 401)) {
+        authError = err instanceof Error ? err.message : 'Unable to reach sekiweb backend';
+      }
+    } finally {
+      booting = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } finally {
+      identity = null;
+      stopLive();
+    }
+  }
+
+  async function handleProbe(id?: string) {
+    busyProbe = true;
+    try {
+      const results = await api.probeTerminals(id);
+      const okCount = results.filter((r) => r.reachable).length;
+      notify('ok', `Probe completed: ${okCount}/${results.length} reachable.`);
+      await refreshCore();
+      return results;
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Probe failed');
+      return [];
+    } finally {
+      busyProbe = false;
+    }
+  }
+
+  async function handleResetTerminal(id: string) {
+    try {
+      const res = await api.resetTerminal(id);
+      notify(res.reset_sent ? 'ok' : 'warn', res.reset_sent ? `Reset sent to terminal ${id}.` : `Daemon is in read-only mode; reset suppressed.`);
+      await refreshCore();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Terminal reset failed');
+    }
+  }
+
+  async function handleTriggerSync() {
+    busySync = true;
+    try {
+      await api.triggerDBSync();
+      notify('ok', 'Database sync triggered.');
+      await refreshAll();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Database sync failed');
+    } finally {
+      busySync = false;
+    }
+  }
+
+  function navigate(section: NavSection, select?: string) {
+    activeSection = section;
+    selectedId = select ?? null;
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+    }
+  }
+
+  onMount(() => {
+    setUnauthorizedListener(() => {
+      identity = null;
+      stopLive();
+      authError = 'Session expired. Please sign in again.';
+    });
+    window.addEventListener('keydown', onWindowKeydown);
+    void bootstrap();
+  });
+
+  onDestroy(() => {
+    setUnauthorizedListener(null);
+    window.removeEventListener('keydown', onWindowKeydown);
+    stopLive();
+  });
+</script>
+
+{#if booting}
+  <div class="flex h-screen w-screen items-center justify-center bg-slate-950 text-xs text-slate-400">
+    Connecting to sekiweb...
+  </div>
+{:else if !identity}
+  <LoginView {providers} error={authError} />
+{:else}
+  <div class="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+    <Sidebar
+      active={activeSection}
+      onNavigate={(sec) => navigate(sec)}
+      onOpenPalette={() => (paletteOpen = true)}
+      version={ping?.version}
+      counts={{
+        terminals: terminals.length,
+        terminalsOnline: onlineTerminals,
+        doors: doors.length,
+        groups: groups.length,
+        badges: badges.length,
+        orders: orders.length
+      }}
+    />
+
+    <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+      {#if ping?.read_only}
+        <div
+          role="status"
+          class="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300"
+        >
+          <AlertTriangle class="h-3.5 w-3.5" />
+          Daemon is running in READ-ONLY mode — outbound terminal mutations are suppressed.
+        </div>
+      {/if}
+
+      <header class="flex h-11 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/70 px-4 text-xs">
+        <div class="flex items-center gap-3 text-slate-400">
+          <span class="font-mono text-slate-200">{ping?.client_name || 'sekid'}</span>
+          <StatusBadge
+            tone={streamState === 'connected' ? 'ok' : streamState === 'connecting' ? 'warn' : 'error'}
+            label={`SSE ${streamState}`}
+            dot
+          />
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2">
+            <ShieldCheck class="h-3.5 w-3.5 text-sky-400" />
+            <span class="text-slate-200">{identity.display_name || identity.username}</span>
+            <StatusBadge tone={isAdmin ? 'info' : 'muted'} label={identity.role} />
+          </div>
+          <button
+            type="button"
+            onclick={handleLogout}
+            class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700 hover:text-white"
+          >
+            <LogOut class="h-3 w-3" /> Sign out
+          </button>
+        </div>
+      </header>
+
+      <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {#if activeSection === 'dashboard'}
+          <DashboardView
+            {ping}
+            {terminals}
+            {dbHealth}
+            {orders}
+            {events}
+            {isAdmin}
+            {busyProbe}
+            {busySync}
+            onProbeAll={() => void handleProbe()}
+            onTriggerSync={() => void handleTriggerSync()}
+            onRefresh={() => void refreshAll()}
+          />
+        {:else if activeSection === 'terminals'}
+          <TerminalsView
+            {terminals}
+            {selectedId}
+            {isAdmin}
+            onSelect={(id) => (selectedId = id)}
+            onProbe={handleProbe}
+            onReset={handleResetTerminal}
+            onRefresh={() => void refreshCore()}
+          />
+        {:else if activeSection === 'doors'}
+          <DoorsView
+            {doors}
+            {selectedId}
+            onSelect={(id) => (selectedId = id)}
+            onRefresh={() => void api.doors().then((d) => (doors = d))}
+          />
+        {:else if activeSection === 'groups'}
+          <GroupsView
+            {groups}
+            {selectedId}
+            onSelect={(id) => (selectedId = id)}
+            onRefresh={() => void api.groups().then((g) => (groups = g))}
+          />
+        {:else if activeSection === 'badges'}
+          <BadgesView
+            {badges}
+            {selectedId}
+            onSelect={(id) => (selectedId = id)}
+            onRefresh={() => void api.badges().then((b) => (badges = b))}
+          />
+        {:else if activeSection === 'orders'}
+          <OrdersView
+            {orders}
+            onRefresh={() => void api.orders().then((o) => (orders = o))}
+          />
+        {:else if activeSection === 'database'}
+          <DatabaseView
+            config={dbConfig}
+            health={dbHealth}
+            {isAdmin}
+            onTriggerSync={handleTriggerSync}
+            onRefresh={() => void refreshAll()}
+          />
+        {:else if activeSection === 'audit'}
+          <AuditView {isAdmin} onNotify={notify} />
+        {:else if activeSection === 'recorder'}
+          <RecorderView {isAdmin} onNotify={notify} />
+        {/if}
+      </main>
+
+      <EventDrawer
+        open={drawerOpen}
+        onToggle={() => (drawerOpen = !drawerOpen)}
+        {events}
+        connectionState={streamState}
+        paused={streamPaused}
+        onTogglePause={() => {
+          streamPaused = !streamPaused;
+          sseClient?.setPaused(streamPaused);
+        }}
+        onClear={() => sseClient?.clear()}
+      />
+    </div>
+
+    <CommandPalette
+      open={paletteOpen}
+      onClose={() => (paletteOpen = false)}
+      onNavigate={navigate}
+      onProbeAll={() => void handleProbe()}
+      onToggleDrawer={() => (drawerOpen = !drawerOpen)}
+      {terminals}
+      {doors}
+      {groups}
+      {badges}
+    />
+
+    {#if toasts.length > 0}
+      <div class="fixed bottom-12 right-4 z-50 flex flex-col gap-2" aria-live="polite">
+        {#each toasts as t (t.id)}
+          <div
+            class={`rounded-lg border px-3 py-2 text-xs shadow-lg ${
+              t.tone === 'error'
+                ? 'border-rose-500/40 bg-rose-950/95 text-rose-200'
+                : t.tone === 'warn'
+                  ? 'border-amber-500/40 bg-amber-950/95 text-amber-200'
+                  : 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
+            }`}
+          >
+            {t.text}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+{/if}

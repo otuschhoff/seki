@@ -1,0 +1,327 @@
+export type NavSection =
+  | 'dashboard'
+  | 'terminals'
+  | 'doors'
+  | 'groups'
+  | 'badges'
+  | 'orders'
+  | 'database'
+  | 'audit'
+  | 'recorder';
+
+export type UserRole = 'none' | 'viewer' | 'admin';
+
+export interface Identity {
+  subject: string;
+  username: string;
+  display_name?: string;
+  email?: string;
+  role: UserRole;
+  provider: string;
+  issued_at: string;
+  expires_at: string;
+}
+
+export interface AuthProviders {
+  mode: string;
+  oidc: boolean;
+  spnego: boolean;
+}
+
+export interface PingResponse {
+  status: string;
+  version: string;
+  pid: number;
+  os: string;
+  arch: string;
+  started_at: string;
+  uptime_seconds: number;
+  client_name: string;
+  stream_name: string;
+  read_only: boolean;
+  dropped_packets: number;
+}
+
+export interface TerminalInfo {
+  name: string;
+  terminal_id: string;
+  address: string;
+  ip: string;
+  port: number;
+  gid: number;
+  did: number;
+  device_range_start: number;
+  device_range_end: number;
+  model: string;
+  program_number?: string;
+  dst_extended: boolean;
+  bps: number;
+  mode: number;
+  type: number;
+  flags: number;
+  encoding: string;
+  disabled: boolean;
+  configured: boolean;
+  online: boolean;
+  last_seen?: string;
+  last_recv_seq: number;
+  last_sent_seq: number;
+  packets_in: number;
+  packets_out: number;
+  retransmits: number;
+  bookings_total: number;
+  nacks?: number;
+  config_requests?: number;
+  consecutive_timeouts?: number;
+  last_ack_rtt_ms?: number;
+}
+
+export interface TerminalProbeResult {
+  terminal_id: string;
+  address: string;
+  name: string;
+  ip: string;
+  disabled: boolean;
+  read_only: boolean;
+  reachable: boolean;
+  online: boolean;
+  ack_status?: number;
+  latency_ms: number;
+  program_number?: string;
+  last_seen?: string;
+  error?: string;
+}
+
+export interface TerminalResetResponse {
+  terminal_id: string;
+  address: string;
+  name: string;
+  ip: string;
+  read_only: boolean;
+  reset_sent: boolean;
+}
+
+export interface DoorInfo {
+  index: number;
+  door_id: string;
+  address: string;
+  gid: number;
+  did: number;
+  name?: string;
+  type?: string;
+  active: boolean;
+  access_enabled: boolean;
+  controller_id?: string;
+  controller_addr?: string;
+  controller_name?: string;
+  controller_ip?: string;
+  controller_model?: string;
+  source: string;
+}
+
+export interface AccessGroupDoorRule {
+  rule_id?: string;
+  door_id?: string;
+  address?: string;
+  terminal_idx: number;
+  door_name?: string;
+  controller_id?: string;
+  controller_name?: string;
+  wildcard?: boolean;
+  from_hhmm: string;
+  to_hhmm: string;
+  day_mask: string;
+  days: string;
+  sub_reader?: string;
+  valid_from?: string;
+  source?: string;
+  disabled?: boolean;
+}
+
+export interface BadgeDirectoryEntry {
+  company_id: number;
+  company_name?: string;
+  employee_no: number;
+  badge_id: string;
+  display_name: string;
+  first_name?: string;
+  login_name?: string;
+  ad_username?: string;
+  email?: string;
+  access_group_id?: number;
+  access_group?: string;
+  access_group_name?: string;
+  terminal_group_id?: number;
+  active: boolean;
+  has_tariff?: boolean;
+}
+
+export interface AccessGroupInfo {
+  id: number;
+  code?: string;
+  name: string;
+  state: string;
+  active: boolean;
+  deleted: boolean;
+  users_total: number;
+  active_badges: number;
+  door_count: number;
+  all_doors?: boolean;
+  rule_count: number;
+  schedule?: string;
+  valid_from?: string;
+  doors?: AccessGroupDoorRule[];
+  members?: BadgeDirectoryEntry[];
+}
+
+export interface Order {
+  id: string;
+  client: string;
+  stream: string;
+  order_type: string;
+  subcommand?: string;
+  file: string;
+  gid: number;
+  did: number;
+  state: string;
+  records_sent: number;
+  records_total: number;
+  error_message?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface DBConfigResponse {
+  configured: boolean;
+  mode?: string;
+  driver?: string;
+  server?: string;
+  port?: string;
+  database?: string;
+  username?: string;
+  encrypt?: string;
+  redacted_dsn?: string;
+  timezone?: string;
+  sync_times?: string[];
+  staging_dir?: string;
+  audit_dir?: string;
+  buffer_file?: string;
+  write_audit_log: boolean;
+  send_date_time: boolean;
+  send_dst: boolean;
+}
+
+export interface DBHealthResponse {
+  configured: boolean;
+  reachable: boolean;
+  latency_ms: number;
+  checked_at: string;
+  error?: string;
+  buffered_pending: number;
+  replayed_total: number;
+  buffer_file?: string;
+  buffer_last_error?: string;
+  last_replay_at?: string;
+  bookings_received: number;
+  bookings_stored: number;
+  syncs_completed: number;
+  syncs_failed: number;
+}
+
+export interface DaemonEvent {
+  seq: number;
+  timestamp: string;
+  level: string;
+  component?: string;
+  message: string;
+  attrs?: Record<string, unknown>;
+}
+
+export interface RecorderStatus {
+  enabled: boolean;
+  dir: string;
+  max_bytes: number;
+  segment_bytes: number;
+  current_bytes: number;
+  file_count: number;
+  entries_recorded: number;
+  retired_files: number;
+}
+
+export interface RecorderFileInfo {
+  name: string;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface RecorderEntry {
+  ts_utc: string;
+  dir: string;
+  peer: string;
+  block_type: number;
+  seq: number;
+  len: number;
+  raw_hex: string;
+}
+
+export interface AuditStatus {
+  config_enabled: boolean;
+  terminal_enabled: boolean;
+  dir: string;
+  max_bytes: number;
+  current_bytes: number;
+  config_files: number;
+  terminal_files: number;
+  config_entries: number;
+  terminal_entries: number;
+  retired_files: number;
+}
+
+export interface AuditFileInfo {
+  stream: string;
+  name: string;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface AuditConfigEntry {
+  ts_utc: string;
+  terminal_id: string;
+  terminal_name?: string;
+  address: string;
+  badge?: string;
+  actor?: string;
+  change_type: string;
+  details?: string;
+  ack_status: string;
+  error?: string;
+}
+
+export interface AuditTerminalEntry {
+  ts_utc: string;
+  terminal_id: string;
+  terminal_ip?: string;
+  address: string;
+  badge?: string;
+  event_type: string;
+  code?: string;
+  seq: number;
+  raw?: string;
+}
+
+export interface ToastMessage {
+  id: number;
+  tone: 'ok' | 'warn' | 'error' | 'info';
+  text: string;
+}
+
+export interface TableColumn<Row> {
+  key: string;
+  label: string;
+  mono?: boolean;
+  align?: 'left' | 'right';
+  value: (row: Row) => string | number | boolean | undefined | null;
+  sortValue?: (row: Row) => string | number;
+  badge?: (row: Row) => { tone: 'ok' | 'warn' | 'error' | 'info' | 'muted'; label: string } | null;
+}
