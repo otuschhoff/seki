@@ -3,6 +3,7 @@
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
   import { buildUserCandidates, formatSchedule, traceUserAccess } from '../topology';
+  import MultiFilterPicker from './MultiFilterPicker.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
   interface Props {
@@ -29,11 +30,13 @@
     onOpenTerminal
   }: Props = $props();
 
+  const MAX_COLLAPSED_RULES = 15;
+
   let search = $state('');
   let selectedKey = $state<string | null>(null);
   let doorSearch = $state('');
   let highlightGroupId = $state<number | null>(null);
-  let highlightTerminalId = $state<string | null>(null);
+  let selectedTerminalIds = $state<string[]>([]);
   let expandedGroups = $state<Record<number, boolean>>({});
   let searchInput = $state<HTMLInputElement | null>(null);
 
@@ -65,12 +68,25 @@
     selectedCandidate ? traceUserAccess(selectedCandidate, groups, doors, terminals) : null
   );
 
+  const terminalFilterOptions = $derived(
+    (trace?.terminals ?? []).map((tt) => ({
+      value: tt.terminal.terminal_id,
+      label: tt.terminal.name || tt.terminal.terminal_id,
+      meta: `${tt.doorIds.length}`
+    }))
+  );
+
   const visibleDoors = $derived.by(() => {
     if (!trace) return [];
     const q = doorSearch.trim().toLowerCase();
     return trace.doors.filter((td) => {
       if (highlightGroupId !== null && !td.via.some((v) => v.groupId === highlightGroupId)) return false;
-      if (highlightTerminalId !== null && td.terminal?.terminal_id !== highlightTerminalId) return false;
+      if (
+        selectedTerminalIds.length > 0 &&
+        (!td.terminal || !selectedTerminalIds.includes(td.terminal.terminal_id))
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         (td.door.name ?? '').toLowerCase().includes(q) ||
@@ -85,9 +101,15 @@
   function selectUser(key: string) {
     selectedKey = key;
     highlightGroupId = null;
-    highlightTerminalId = null;
+    selectedTerminalIds = [];
     expandedGroups = {};
     doorSearch = '';
+  }
+
+  function toggleTerminalFilter(id: string) {
+    selectedTerminalIds = selectedTerminalIds.includes(id)
+      ? selectedTerminalIds.filter((v) => v !== id)
+      : [...selectedTerminalIds, id];
   }
 
   function toggleGroupRules(id: number) {
@@ -288,20 +310,22 @@
                 </div>
                 {#if grp.doors && grp.doors.length > 0}
                   <div class="mt-2 space-y-1 border-t border-slate-800/80 pt-1.5 font-mono text-[10px] text-slate-400">
-                    {#each (expandedGroups[grp.id] ? grp.doors : grp.doors.slice(0, 6)) as rule, i (`${rule.rule_id ?? rule.terminal_idx}-${i}`)}
+                    {#each (expandedGroups[grp.id] ? grp.doors : grp.doors.slice(0, MAX_COLLAPSED_RULES)) as rule, i (`${rule.rule_id ?? rule.terminal_idx}-${i}`)}
                       <div class="flex justify-between gap-2">
                         <span class="truncate">{rule.wildcard ? '* All' : (rule.door_name || rule.door_id || rule.address)}</span>
                         <span class="shrink-0 text-sky-400">{formatSchedule(rule.from_hhmm, rule.to_hhmm, rule.days, rule.day_mask)}</span>
                       </div>
                     {/each}
-                    {#if grp.doors.length > 6}
+                    {#if grp.doors.length > MAX_COLLAPSED_RULES}
                       <button
                         type="button"
                         onclick={() => toggleGroupRules(grp.id)}
                         data-testid={`expand-group-rules-${grp.id}`}
                         class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
                       >
-                        {expandedGroups[grp.id] ? 'Show fewer rules' : `Show all ${grp.doors.length} rules (+${grp.doors.length - 6})`}
+                        {expandedGroups[grp.id]
+                          ? 'Show fewer rules'
+                          : `Show all ${grp.doors.length} rules (+${grp.doors.length - MAX_COLLAPSED_RULES})`}
                       </button>
                     {/if}
                   </div>
@@ -318,17 +342,29 @@
 
       <!-- Stage 3: Accessible Physical Doors -->
       <section class="flex min-h-0 flex-col rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-        <div class="mb-2 flex items-center justify-between gap-2">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
           <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
             <DoorOpen class="h-3.5 w-3.5" /> 3. Reachable Doors ({visibleDoors.length})
           </span>
-          <input
-            type="text"
-            bind:value={doorSearch}
-            placeholder="Filter doors..."
-            aria-label="Filter reachable doors"
-            class="w-36 px-2 py-0.5 text-[11px]"
-          />
+          <div class="flex items-center gap-1.5">
+            {#if terminalFilterOptions.length > 0}
+              <MultiFilterPicker
+                label="Terminals"
+                placeholder="Filter doors by terminal..."
+                options={terminalFilterOptions}
+                selected={selectedTerminalIds}
+                onChange={(next) => (selectedTerminalIds = next)}
+                testId="trace-doors-terminal-filter-btn"
+              />
+            {/if}
+            <input
+              type="text"
+              bind:value={doorSearch}
+              placeholder="Filter doors..."
+              aria-label="Filter reachable doors"
+              class="w-32 px-2 py-1 text-[11px]"
+            />
+          </div>
         </div>
 
         {#if visibleDoors.length === 0}
@@ -403,8 +439,8 @@
       <section class="flex min-h-0 flex-col rounded-lg border border-slate-800 bg-slate-900/80 p-3">
         <div class="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-amber-400">
           <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> 4. Terminals ({trace.terminals.length})</span>
-          {#if highlightTerminalId !== null}
-            <button type="button" onclick={() => (highlightTerminalId = null)} class="text-[10px] font-normal normal-case text-slate-400 hover:text-white">
+          {#if selectedTerminalIds.length > 0}
+            <button type="button" onclick={() => (selectedTerminalIds = [])} class="text-[10px] font-normal normal-case text-slate-400 hover:text-white">
               Show all
             </button>
           {/if}
@@ -417,17 +453,17 @@
             {#each trace.terminals as tt (tt.terminal.terminal_id)}
               <div
                 class={`rounded-md border p-2.5 text-xs transition-colors ${
-                  highlightTerminalId === tt.terminal.terminal_id ? 'border-amber-400 bg-amber-500/15' : 'border-slate-800 bg-slate-950/70'
+                  selectedTerminalIds.includes(tt.terminal.terminal_id)
+                    ? 'border-amber-400 bg-amber-500/15'
+                    : 'border-slate-800 bg-slate-950/70'
                 }`}
               >
                 <div class="flex items-start justify-between gap-2">
                   <button
                     type="button"
-                    onclick={() =>
-                      (highlightTerminalId =
-                        highlightTerminalId === tt.terminal.terminal_id ? null : tt.terminal.terminal_id)}
+                    onclick={() => toggleTerminalFilter(tt.terminal.terminal_id)}
                     class="min-w-0 flex-1 text-left font-medium text-slate-100 hover:text-amber-300"
-                    title="Click to filter doors controlled by this terminal"
+                    title="Click to toggle filtering reachable doors by this terminal"
                   >
                     {tt.terminal.name || tt.terminal.terminal_id}
                   </button>
