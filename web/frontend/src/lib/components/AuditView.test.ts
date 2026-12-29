@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
+import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
 import { api } from '../api';
 import AuditView from './AuditView.svelte';
 
@@ -50,6 +50,32 @@ const doors: DoorInfo[] = [
   }
 ];
 
+const groups: AccessGroupInfo[] = [
+  {
+    id: 10,
+    code: '10',
+    name: 'Employees',
+    state: 'active',
+    active: true,
+    deleted: false,
+    users_total: 1,
+    active_badges: 1,
+    door_count: 1,
+    rule_count: 1,
+    doors: [
+      {
+        door_id: '0110',
+        address: 'AJ',
+        terminal_idx: 266,
+        from_hhmm: '06:00',
+        to_hhmm: '20:30',
+        day_mask: '1111111',
+        days: 'Mon-Sun'
+      }
+    ]
+  }
+];
+
 const badges: BadgeDirectoryEntry[] = [
   {
     company_id: 1,
@@ -57,6 +83,8 @@ const badges: BadgeDirectoryEntry[] = [
     badge_id: '4',
     display_name: 'Smith',
     first_name: 'Alice',
+    access_group_id: 10,
+    access_group: '10',
     active: true
   }
 ];
@@ -121,6 +149,16 @@ describe('AuditView terminal stream enrichment', () => {
         code: 'A0',
         seq: 3960,
         raw: 'AJ0A012612292012902001>?600004'
+      },
+      {
+        ts_utc: '2026-12-29T21:15:00Z',
+        terminal_id: '0100',
+        address: 'AJ',
+        badge: '00004',
+        event_type: 'access_booking',
+        code: 'A0',
+        seq: 3961,
+        raw: 'AJ0A012612292215002001>?600004'
       }
     ]);
 
@@ -136,6 +174,7 @@ describe('AuditView terminal stream enrichment', () => {
         isAdmin: false,
         terminals,
         doors,
+        groups,
         badges,
         onOpenDoor: (id) => openedDoors.push(id),
         onOpenTerminal: (id) => openedTerminals.push(id),
@@ -145,10 +184,7 @@ describe('AuditView terminal stream enrichment', () => {
     });
     await flushMicrotasks();
 
-    const termTab = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Terminal Stream'));
-    termTab?.click();
-    await flushMicrotasks();
-
+    // Terminal Stream is the default tab (no click needed).
     const text = host.textContent ?? '';
     expect(text).toContain('Garage Gate (AJ)');
     expect(text).toContain('SiteA-AC-0100 (0100)');
@@ -156,6 +192,9 @@ describe('AuditView terminal stream enrichment', () => {
     expect(text).toContain('A0 — Access granted');
     expect(text).toContain('b0 — Door opened / feedback');
     expect(text).toContain('A0 — Access denied (err 9)');
+    expect(text).toContain('Valid (allowed)');
+    expect(text).toContain('Drift: HW denied (rules allow)');
+    expect(text).toContain('Drift: HW allowed (outside schedule)');
 
     const doorBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Garage Gate (AJ)');
     doorBtn?.click();
@@ -200,7 +239,7 @@ describe('AuditView terminal stream enrichment', () => {
     }
     await flushMicrotasks();
 
-    expect(host.textContent).toContain('1 / 3');
+    expect(host.textContent).toContain('1 / 4');
     expect(host.textContent).toContain('b0 — Door opened / feedback');
     expect(host.textContent).not.toContain('A0 — Access granted');
 

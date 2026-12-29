@@ -583,6 +583,7 @@
             {isAdmin}
             {terminals}
             {doors}
+            {groups}
             {badges}
             onOpenTerminal={(termId) => navigate('terminals', termId)}
             onOpenDoor={(doorId) => navigate('doors', doorId)}

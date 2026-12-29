@@ -1,6 +1,7 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
   import type {
+    AccessGroupInfo,
     AuditConfigEntry,
     AuditFileInfo,
     AuditSQLEntry,
@@ -12,6 +13,8 @@
     TerminalInfo
   } from '../../types';
   import { api } from '../api';
+  import { evaluateTerminalAccessRule } from '../auditValidation';
+  import { createGroupResolver } from '../companies';
   import { formatBytes, formatTimestamp } from '../format';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -20,6 +23,7 @@
     isAdmin: boolean;
     terminals?: TerminalInfo[];
     doors?: DoorInfo[];
+    groups?: AccessGroupInfo[];
     badges?: BadgeDirectoryEntry[];
     onOpenTerminal?: (terminalId: string) => void;
     onOpenDoor?: (doorId: string) => void;
@@ -31,6 +35,7 @@
     isAdmin,
     terminals = [],
     doors = [],
+    groups = [],
     badges = [],
     onOpenTerminal,
     onOpenDoor,
@@ -40,7 +45,7 @@
 
   let status = $state<AuditStatus | null>(null);
   let files = $state<AuditFileInfo[]>([]);
-  let stream = $state<'config' | 'terminal' | 'sql'>('config');
+  let stream = $state<'terminal' | 'config' | 'sql'>('terminal');
   let selectedFile = $state('');
   let sqlErrorsOnly = $state(false);
   let configEntries = $state<AuditConfigEntry[]>([]);
@@ -85,6 +90,24 @@
     }
     return m;
   });
+
+  const groupResolver = $derived(createGroupResolver(groups));
+  const groupById = $derived.by(() => {
+    const m = new Map<number, AccessGroupInfo>();
+    for (const g of groups) m.set(g.id, g);
+    return m;
+  });
+
+  function validateEntry(e: AuditTerminalEntry) {
+    return evaluateTerminalAccessRule(e, {
+      badgesLoaded: badges.length > 0,
+      badge: e.badge ? badgeByNorm.get(normalizeBadgeKey(e.badge)) : undefined,
+      door: doorByAddr.get(e.address),
+      groupResolver,
+      groupById,
+      groupsLoaded: groups.length > 0
+    });
+  }
 
   function formatTerminalLabel(terminalId: string, fallbackName?: string): string {
     const name = fallbackName || terminalById.get(terminalId)?.name;
@@ -248,6 +271,15 @@
         return e.code ? { tone: d.tone, label: d.text } : null;
       }
     },
+    {
+      key: 'valid',
+      label: 'Valid',
+      value: (e) => validateEntry(e).label,
+      badge: (e) => {
+        const v = validateEntry(e);
+        return v.applicable ? { tone: v.tone, label: v.label } : null;
+      }
+    },
     { key: 'event', label: 'Event', mono: true, hiddenByDefault: true, value: (e) => e.event_type },
     { key: 'seq', label: 'Seq', mono: true, align: 'right', count: true, value: (e) => e.seq, sortValue: (e) => e.seq }
   ];
@@ -390,17 +422,6 @@
       <button
         type="button"
         onclick={() => {
-          stream = 'config';
-          selectedFile = '';
-          void loadEntries();
-        }}
-        class={`rounded px-2.5 py-1 ${stream === 'config' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
-      >
-        Config Stream
-      </button>
-      <button
-        type="button"
-        onclick={() => {
           stream = 'terminal';
           selectedFile = '';
           void loadEntries();
@@ -408,6 +429,17 @@
         class={`rounded px-2.5 py-1 ${stream === 'terminal' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
       >
         Terminal Stream
+      </button>
+      <button
+        type="button"
+        onclick={() => {
+          stream = 'config';
+          selectedFile = '';
+          void loadEntries();
+        }}
+        class={`rounded px-2.5 py-1 ${stream === 'config' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
+      >
+        Config Stream
       </button>
       <button
         type="button"
