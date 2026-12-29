@@ -365,7 +365,7 @@
           <span class="font-mono text-slate-200">{ping?.client_name || 'sekid'}</span>
           <StatusBadge
             tone={streamState === 'connected' ? 'ok' : streamState === 'connecting' ? 'warn' : 'error'}
-            label={`SSE ${streamState}`}
+            label={streamState === 'connected' ? 'running' : streamState}
             dot
           />
         </div>
