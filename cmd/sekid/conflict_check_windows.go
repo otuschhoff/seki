@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -63,11 +64,14 @@ func detectWindowsInteractiveProcesses(patterns []string) []string {
 	if err := windows.Process32First(snap, &pe); err != nil {
 		return nil
 	}
+	selfPID := os.Getpid()
 	var found []string
 	for {
-		exe := windows.UTF16ToString(pe.ExeFile[:])
-		if matchesConflictProcess(exe, patterns) {
-			found = append(found, fmt.Sprintf("windows-process:%s (pid %d)", exe, pe.ProcessID))
+		if int(pe.ProcessID) != selfPID {
+			exe := windows.UTF16ToString(pe.ExeFile[:])
+			if matchesConflictProcess(exe, patterns) {
+				found = append(found, fmt.Sprintf("windows-process:%s (pid %d)", exe, pe.ProcessID))
+			}
 		}
 		if err := windows.Process32Next(snap, &pe); err != nil {
 			break

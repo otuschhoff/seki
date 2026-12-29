@@ -151,15 +151,16 @@ func (m *multiHandler) WithGroup(name string) slog.Handler {
 	return &multiHandler{handlers: next}
 }
 
-// writeSanitizedString appends s to b, replacing CR/LF control characters with
-// spaces to prevent RFC 5424 / TCP syslog line-injection attacks.
+// writeSanitizedString appends s to b, replacing CR, LF, and NUL control
+// characters with spaces to prevent RFC 5424 / TCP syslog line-injection or
+// C-string truncation attacks.
 func writeSanitizedString(b *strings.Builder, s string) {
-	if !strings.ContainsAny(s, "\r\n") {
+	if !strings.ContainsAny(s, "\r\n\x00") {
 		b.WriteString(s)
 		return
 	}
 	for i := range len(s) {
-		if s[i] == '\r' || s[i] == '\n' {
+		if s[i] == '\r' || s[i] == '\n' || s[i] == '\x00' {
 			b.WriteByte(' ')
 			continue
 		}
@@ -184,8 +185,25 @@ func joinAttrPrefix(prefix, key string) string {
 	return prefix + "." + key
 }
 
+// appendScopedAttrs copies existing and appends attrs qualified with the group
+// active at WithAttrs call time, matching [log/slog.Handler] scoping semantics
+// so subsequent WithGroup calls never retroactively prefix earlier attributes.
+func appendScopedAttrs(existing []slog.Attr, group string, attrs []slog.Attr) []slog.Attr {
+	out := make([]slog.Attr, len(existing), len(existing)+len(attrs))
+	copy(out, existing)
+	for _, a := range attrs {
+		if group != "" && a.Key != "" {
+			a.Key = joinAttrPrefix(group, a.Key)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // appendFormattedAttrs formats baseAttrs and record attributes into b using
 // type-aware formatting (avoiding [fmt.Sprint] heap allocations for common types).
+// Pre-attached baseAttrs must already carry any group prefix active when
+// WithAttrs was called (via [appendScopedAttrs]).
 func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Attr, r slog.Record, sanitizeNewlines bool) {
 	var numBuf [64]byte
 	writeStr := func(s string) {
@@ -218,7 +236,7 @@ func appendFormattedAttrs(b *strings.Builder, group string, baseAttrs []slog.Att
 		appendAttrValue(b, v, &numBuf, writeStr)
 	}
 	for _, a := range baseAttrs {
-		writeAttr(group, a)
+		writeAttr("", a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
 		writeAttr(group, a)

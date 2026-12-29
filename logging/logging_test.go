@@ -120,4 +120,29 @@ func TestSyslogRFC5424HeaderSanitizationAndCancelCooldown(t *testing.T) {
 	if !h2.state.lastDialFail.IsZero() {
 		t.Fatal("canceled caller context must not trigger shared reconnect cooldown")
 	}
+
+	// 4. log/slog.Handler WithAttrs + WithGroup scoping conformity: attributes
+	//    attached BEFORE WithGroup must NOT be retroactively prefixed, while
+	//    attributes attached AFTER WithGroup and on the record MUST be prefixed,
+	//    and NUL bytes in messages/values are sanitized.
+	scoped := slog.New(h).With("component", "termproto").WithGroup("db").With("engine", "mssql").WithGroup("")
+	scoped.Info("ready\x00now", "host", "sql01")
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1024)
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom scoped syslog: %v", err)
+	}
+	msg := string(buf[:n])
+	if strings.ContainsRune(msg, '\x00') {
+		t.Fatalf("syslog frame must not contain NUL byte: %q", msg)
+	}
+	if strings.Contains(msg, "db.component=") {
+		t.Fatalf("pre-group attr 'component' was retroactively prefixed with 'db.': %q", msg)
+	}
+	for _, want := range []string{"ready now", " component=termproto", " db.engine=mssql", " db.host=sql01"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("scoped syslog frame missing %q: %q", want, msg)
+		}
+	}
 }

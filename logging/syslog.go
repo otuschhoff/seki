@@ -282,17 +282,16 @@ func (h *SyslogHandler) Handle(ctx context.Context, r slog.Record) error {
 // WithAttrs returns a shallow clone of h with attrs appended to every emitted record.
 func (h *SyslogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	cp := *h
-	cp.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	cp.attrs = appendScopedAttrs(h.attrs, h.group, attrs)
 	return &cp
 }
 
 // WithGroup returns a shallow clone of h that qualifies subsequent attributes with name.
 func (h *SyslogHandler) WithGroup(name string) slog.Handler {
-	cp := *h
-	if cp.group == "" {
-		cp.group = name
-	} else {
-		cp.group = cp.group + "." + name
+	if name == "" {
+		return h
 	}
+	cp := *h
+	cp.group = joinAttrPrefix(cp.group, name)
 	return &cp
 }

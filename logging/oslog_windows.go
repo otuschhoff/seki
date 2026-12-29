@@ -57,16 +57,15 @@ func (h *winEventLogHandler) Handle(_ context.Context, r slog.Record) error {
 
 func (h *winEventLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	cp := *h
-	cp.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	cp.attrs = appendScopedAttrs(h.attrs, h.group, attrs)
 	return &cp
 }
 
 func (h *winEventLogHandler) WithGroup(name string) slog.Handler {
-	cp := *h
-	if cp.group == "" {
-		cp.group = name
-	} else {
-		cp.group = cp.group + "." + name
+	if name == "" {
+		return h
 	}
+	cp := *h
+	cp.group = joinAttrPrefix(cp.group, name)
 	return &cp
 }

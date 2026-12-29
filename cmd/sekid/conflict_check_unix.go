@@ -19,12 +19,14 @@ func detectLocalConflictingProcesses(patterns []string) []string {
 	if err != nil {
 		return nil
 	}
+	selfPID := os.Getpid()
 	var found []string
 	for _, ent := range entries {
 		if !ent.IsDir() {
 			continue
 		}
-		if _, err := strconv.Atoi(ent.Name()); err != nil {
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil || pid == selfPID {
 			continue
 		}
 		raw, rerr := os.ReadFile(filepath.Join("/proc", ent.Name(), "comm"))

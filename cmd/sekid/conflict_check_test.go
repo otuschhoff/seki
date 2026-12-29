@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -98,5 +99,16 @@ func TestLegacyBridgeHelpers(t *testing.T) {
 	addrs := conflictProbeAddrs(cfg, accCfg)
 	if len(addrs) != 1 || addrs[0] != "127.0.0.1:3005" {
 		t.Fatalf("expected deduplicated [127.0.0.1:3005], got %v", addrs)
+	}
+
+	// Verify detectLocalConflictingProcesses excludes the current process PID
+	// so sekid can never falsely block its own startup.
+	if matches := detectLocalConflictingProcesses([]string{filepath.Base(os.Args[0])}); len(matches) > 0 {
+		selfMarker := "(pid " + strconv.Itoa(os.Getpid()) + ")"
+		for _, m := range matches {
+			if strings.Contains(m, selfMarker) {
+				t.Fatalf("detectLocalConflictingProcesses matched own PID: %v", matches)
+			}
+		}
 	}
 }
