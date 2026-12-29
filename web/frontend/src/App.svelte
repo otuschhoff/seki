@@ -57,6 +57,7 @@
   let streamPaused = $state(false);
   let busyProbe = $state(false);
   let busySync = $state(false);
+  let busyBundle = $state(false);
   let toasts = $state<ToastMessage[]>([]);
 
   let nextToastId = 1;
@@ -190,6 +191,26 @@
     }
   }
 
+  async function handleDownloadBundle() {
+    busyBundle = true;
+    try {
+      const { filename, blob } = await api.downloadBundle(true);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify('ok', `Downloaded redacted bundle ${filename}.`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to download diagnostic bundle');
+    } finally {
+      busyBundle = false;
+    }
+  }
+
   function navigate(section: NavSection, select?: string) {
     activeSection = section;
     selectedId = select ?? null;
@@ -289,8 +310,10 @@
             {isAdmin}
             {busyProbe}
             {busySync}
+            {busyBundle}
             onProbeAll={() => void handleProbe()}
             onTriggerSync={() => void handleTriggerSync()}
+            onDownloadBundle={() => void handleDownloadBundle()}
             onRefresh={() => void refreshAll()}
           />
         {:else if activeSection === 'terminals'}
@@ -302,20 +325,25 @@
             onProbe={handleProbe}
             onReset={handleResetTerminal}
             onRefresh={() => void refreshCore()}
+            onNotify={notify}
           />
         {:else if activeSection === 'doors'}
           <DoorsView
             {doors}
             {selectedId}
+            {isAdmin}
             onSelect={(id) => (selectedId = id)}
             onRefresh={() => void api.doors().then((d) => (doors = d))}
+            onNotify={notify}
           />
         {:else if activeSection === 'groups'}
           <GroupsView
             {groups}
             {selectedId}
+            {isAdmin}
             onSelect={(id) => (selectedId = id)}
             onRefresh={() => void api.groups().then((g) => (groups = g))}
+            onNotify={notify}
           />
         {:else if activeSection === 'badges'}
           <BadgesView

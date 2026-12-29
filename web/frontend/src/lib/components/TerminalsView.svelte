@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { RefreshCw, RotateCcw, Zap } from '@lucide/svelte';
-  import type { TableColumn, TerminalInfo, TerminalProbeResult } from '../../types';
+  import { Pencil, Plus, RefreshCw, RotateCcw, Trash2, Zap } from '@lucide/svelte';
+  import type { TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
+  import { api } from '../api';
   import { formatTimestamp } from '../format';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
+  import TerminalModal from './modals/TerminalModal.svelte';
 
   interface Props {
     terminals: TerminalInfo[];
@@ -14,13 +16,18 @@
     onProbe: (id?: string) => Promise<TerminalProbeResult[]>;
     onReset: (id: string) => Promise<void>;
     onRefresh: () => void;
+    onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { terminals, selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh }: Props = $props();
+  let { terminals, selectedId, isAdmin, onSelect, onProbe, onReset, onRefresh, onNotify }: Props = $props();
 
   let busyProbe = $state(false);
   let busyReset = $state(false);
+  let busyMutate = $state(false);
   let resetModalOpen = $state(false);
+  let deleteModalOpen = $state(false);
+  let modalOpen = $state(false);
+  let editingTerminal = $state<TerminalInfo | null>(null);
   let lastProbes = $state<Record<string, TerminalProbeResult>>({});
 
   const selected = $derived(terminals.find((t) => t.terminal_id === selectedId) ?? terminals[0] ?? null);
@@ -70,6 +77,40 @@
       busyReset = false;
     }
   }
+
+  async function saveTerminal(input: TerminalConfigInput, editId: string | null) {
+    busyMutate = true;
+    try {
+      if (editId) {
+        await api.updateTerminal(editId, input);
+        onNotify?.('ok', `Terminal ${editId} updated and reloaded.`);
+      } else {
+        await api.createTerminal(input);
+        onNotify?.('ok', `Terminal ${input.name || input.ip} created and reloaded.`);
+      }
+      modalOpen = false;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to save terminal');
+    } finally {
+      busyMutate = false;
+    }
+  }
+
+  async function confirmDelete() {
+    if (!selected) return;
+    busyMutate = true;
+    try {
+      await api.deleteTerminal(selected.terminal_id);
+      onNotify?.('ok', `Terminal ${selected.terminal_id} deleted.`);
+      deleteModalOpen = false;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to delete terminal');
+    } finally {
+      busyMutate = false;
+    }
+  }
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
@@ -79,6 +120,19 @@
       <p class="text-xs text-slate-400">Controller hardware fleet, wire parameters, sequence counters, and live reachability</p>
     </div>
     <div class="flex items-center gap-2">
+      {#if isAdmin}
+        <button
+          type="button"
+          onclick={() => {
+            editingTerminal = null;
+            modalOpen = true;
+          }}
+          data-testid="add-terminal-btn"
+          class="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+        >
+          <Plus class="h-3.5 w-3.5" /> Add Terminal
+        </button>
+      {/if}
       <button
         type="button"
         onclick={() => runProbe()}
@@ -125,7 +179,7 @@
           />
         </div>
 
-        <div class="mt-3 flex gap-2">
+        <div class="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
             onclick={() => runProbe(selected.terminal_id)}
@@ -137,12 +191,31 @@
           {#if isAdmin}
             <button
               type="button"
+              onclick={() => {
+                editingTerminal = selected;
+                modalOpen = true;
+              }}
+              class="inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              aria-label="Edit terminal"
+            >
+              <Pencil class="h-3.5 w-3.5" /> Edit
+            </button>
+            <button
+              type="button"
               onclick={() => (resetModalOpen = true)}
               disabled={selected.disabled}
               data-testid="reset-terminal-btn"
-              class="flex flex-1 items-center justify-center gap-1.5 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+              class="flex flex-1 items-center justify-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
             >
               <RotateCcw class="h-3.5 w-3.5" /> Reset
+            </button>
+            <button
+              type="button"
+              onclick={() => (deleteModalOpen = true)}
+              class="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
+              aria-label="Delete terminal"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
             </button>
           {/if}
         </div>
@@ -197,5 +270,25 @@
     busy={busyReset}
     onConfirm={confirmReset}
     onCancel={() => (resetModalOpen = false)}
+  />
+
+  <ConfirmModal
+    open={deleteModalOpen}
+    title="Delete Terminal Configuration"
+    message={`Permanently remove terminal ${selected?.terminal_id ?? ''} (${selected?.name || selected?.ip || ''}) from the sekid configuration and reload?`}
+    confirmLabel="Delete Terminal"
+    danger
+    requireText={selected?.terminal_id}
+    busy={busyMutate}
+    onConfirm={confirmDelete}
+    onCancel={() => (deleteModalOpen = false)}
+  />
+
+  <TerminalModal
+    open={modalOpen}
+    initial={editingTerminal}
+    busy={busyMutate}
+    onSave={saveTerminal}
+    onCancel={() => (modalOpen = false)}
   />
 </div>

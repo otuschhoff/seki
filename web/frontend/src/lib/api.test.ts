@@ -58,4 +58,29 @@ describe('api client', () => {
     expect(r1).toHaveLength(1);
     expect(r2).toHaveLength(1);
   });
+
+  it('downloads diagnostic bundle with X-Seki-CSRF header and parses Content-Disposition filename', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(new Uint8Array([0x1f, 0x8b]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/gzip',
+          'Content-Disposition': 'attachment; filename="seki-bundle-20261229-120000Z.tar.gz"'
+        }
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await api.downloadBundle(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/debug/bundle?redact_pii=true',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'X-Seki-CSRF': '1' },
+        credentials: 'same-origin'
+      })
+    );
+    expect(res.filename).toBe('seki-bundle-20261229-120000Z.tar.gz');
+    expect(res.blob.size).toBe(2);
+  });
 });

@@ -1,19 +1,109 @@
 <script lang="ts">
-  import { RefreshCw } from '@lucide/svelte';
-  import type { AccessGroupInfo, TableColumn } from '../../types';
+  import { Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
+  import type {
+    AccessGroupConfigInput,
+    AccessGroupDoorRule,
+    AccessGroupInfo,
+    AccessRuleConfigInput,
+    TableColumn
+  } from '../../types';
+  import { api } from '../api';
+  import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
+  import GroupModal from './modals/GroupModal.svelte';
+  import RuleModal from './modals/RuleModal.svelte';
 
   interface Props {
     groups: AccessGroupInfo[];
     selectedId: string | null;
+    isAdmin: boolean;
     onSelect: (id: string) => void;
     onRefresh: () => void;
+    onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { groups, selectedId, onSelect, onRefresh }: Props = $props();
+  let { groups, selectedId, isAdmin, onSelect, onRefresh, onNotify }: Props = $props();
+
+  let groupModalOpen = $state(false);
+  let editingGroup = $state<AccessGroupInfo | null>(null);
+  let deleteGroupOpen = $state(false);
+
+  let ruleModalOpen = $state(false);
+  let editingRule = $state<AccessGroupDoorRule | null>(null);
+  let deletingRule = $state<AccessGroupDoorRule | null>(null);
+
+  let busy = $state(false);
 
   const selected = $derived(groups.find((g) => String(g.id) === selectedId) ?? groups[0] ?? null);
+
+  async function saveGroup(input: AccessGroupConfigInput, editId: number | null) {
+    busy = true;
+    try {
+      if (editId !== null) {
+        await api.updateGroup(editId, input);
+        onNotify?.('ok', `Access group #${editId} updated.`);
+      } else {
+        await api.createGroup(input);
+        onNotify?.('ok', `Access group #${input.id} created.`);
+      }
+      groupModalOpen = false;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to save access group');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmDeleteGroup() {
+    if (!selected) return;
+    busy = true;
+    try {
+      await api.deleteGroup(selected.id);
+      onNotify?.('ok', `Access group #${selected.id} deleted.`);
+      deleteGroupOpen = false;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to delete access group');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveRule(input: AccessRuleConfigInput, editId: string | null) {
+    busy = true;
+    try {
+      if (editId) {
+        await api.updateRule(editId, input);
+        onNotify?.('ok', `Rule ${editId} updated.`);
+      } else {
+        await api.createRule(input);
+        onNotify?.('ok', `Door rule added to group #${input.group_id}.`);
+      }
+      ruleModalOpen = false;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to save door rule');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmDeleteRule() {
+    if (!deletingRule?.rule_id) return;
+    busy = true;
+    try {
+      await api.deleteRule(deletingRule.rule_id);
+      onNotify?.('ok', `Rule ${deletingRule.rule_id} deleted.`);
+      deletingRule = null;
+      onRefresh();
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Failed to delete rule');
+    } finally {
+      busy = false;
+    }
+  }
 
   const columns: TableColumn<AccessGroupInfo>[] = [
     { key: 'id', label: 'ID', mono: true, align: 'right', value: (g) => g.id, sortValue: (g) => g.id },
@@ -42,14 +132,28 @@
       <h1 class="text-base font-semibold text-slate-100">Access Groups</h1>
       <p class="text-xs text-slate-400">Door access profiles, day/time schedules, and badge memberships</p>
     </div>
-    <button
-      type="button"
-      onclick={onRefresh}
-      class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-      aria-label="Refresh access groups"
-    >
-      <RefreshCw class="h-3.5 w-3.5" />
-    </button>
+    <div class="flex items-center gap-2">
+      {#if isAdmin}
+        <button
+          type="button"
+          onclick={() => {
+            editingGroup = null;
+            groupModalOpen = true;
+          }}
+          class="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+        >
+          <Plus class="h-3.5 w-3.5" /> Add Group
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={onRefresh}
+        class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+        aria-label="Refresh access groups"
+      >
+        <RefreshCw class="h-3.5 w-3.5" />
+      </button>
+    </div>
   </div>
 
   <div class="flex min-h-0 flex-1 gap-3">
@@ -74,9 +178,46 @@
           <StatusBadge tone={selected.active ? 'ok' : 'muted'} label={selected.state || (selected.active ? 'Active' : 'Inactive')} />
         </div>
 
+        {#if isAdmin}
+          <div class="mt-2.5 flex gap-2">
+            <button
+              type="button"
+              onclick={() => {
+                editingGroup = selected;
+                groupModalOpen = true;
+              }}
+              class="flex flex-1 items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
+            >
+              <Pencil class="h-3 w-3" /> Edit Group
+            </button>
+            <button
+              type="button"
+              onclick={() => (deleteGroupOpen = true)}
+              class="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/20"
+              aria-label="Delete access group"
+            >
+              <Trash2 class="h-3 w-3" />
+            </button>
+          </div>
+        {/if}
+
         <div class="mt-3">
-          <div class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Door Rules ({selected.doors?.length ?? 0})
+          <div class="mb-2 flex items-center justify-between">
+            <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Door Rules ({selected.doors?.length ?? 0})
+            </span>
+            {#if isAdmin}
+              <button
+                type="button"
+                onclick={() => {
+                  editingRule = null;
+                  ruleModalOpen = true;
+                }}
+                class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-slate-700"
+              >
+                <Plus class="h-3 w-3" /> Add Rule
+              </button>
+            {/if}
           </div>
           {#if !selected.doors || selected.doors.length === 0}
             <div class="text-slate-500">No explicit door rules.</div>
@@ -84,13 +225,36 @@
             <div class="space-y-1.5">
               {#each selected.doors as rule, i (`${rule.door_id ?? rule.terminal_idx}-${i}`)}
                 <div class="rounded border border-slate-800 bg-slate-950/70 p-2 font-mono text-[11px]">
-                  <div class="flex justify-between">
-                    <span class="text-slate-200">{rule.wildcard ? '* (All Doors)' : `${rule.door_id || rule.terminal_idx} ${rule.door_name || ''}`}</span>
-                    <span class="text-sky-400">{rule.from_hhmm}-{rule.to_hhmm}</span>
+                  <div class="flex justify-between gap-2">
+                    <span class="truncate text-slate-200">{rule.wildcard ? '* (All Doors)' : `${rule.door_id || rule.terminal_idx} ${rule.door_name || ''}`}</span>
+                    <span class="shrink-0 text-sky-400">{rule.from_hhmm}-{rule.to_hhmm}</span>
                   </div>
-                  <div class="mt-0.5 flex justify-between text-slate-400">
+                  <div class="mt-0.5 flex items-center justify-between text-slate-400">
                     <span>{rule.days || rule.day_mask}</span>
-                    <span>{rule.source || 'db'}</span>
+                    <span class="inline-flex items-center gap-1.5">
+                      <span>{rule.source || 'db'}</span>
+                      {#if isAdmin && rule.rule_id}
+                        <button
+                          type="button"
+                          onclick={() => {
+                            editingRule = rule;
+                            ruleModalOpen = true;
+                          }}
+                          class="text-slate-400 hover:text-sky-300"
+                          aria-label="Edit rule"
+                        >
+                          <Pencil class="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => (deletingRule = rule)}
+                          class="text-slate-400 hover:text-rose-300"
+                          aria-label="Delete rule"
+                        >
+                          <Trash2 class="h-3 w-3" />
+                        </button>
+                      {/if}
+                    </span>
                   </div>
                 </div>
               {/each}
@@ -118,4 +282,46 @@
       </aside>
     {/if}
   </div>
+
+  <ConfirmModal
+    open={deleteGroupOpen}
+    title="Delete Access Group Override"
+    message={`Remove config override for access group #${selected?.id ?? ''} (${selected?.name ?? ''})?`}
+    confirmLabel="Delete Group"
+    danger
+    requireText={selected ? String(selected.id) : undefined}
+    {busy}
+    onConfirm={confirmDeleteGroup}
+    onCancel={() => (deleteGroupOpen = false)}
+  />
+
+  <ConfirmModal
+    open={Boolean(deletingRule)}
+    title="Delete Door Access Rule"
+    message={`Delete rule ${deletingRule?.rule_id ?? ''} for door ${deletingRule?.door_id || '*'}?`}
+    confirmLabel="Delete Rule"
+    danger
+    {busy}
+    onConfirm={confirmDeleteRule}
+    onCancel={() => (deletingRule = null)}
+  />
+
+  <GroupModal
+    open={groupModalOpen}
+    initial={editingGroup}
+    {busy}
+    onSave={saveGroup}
+    onCancel={() => (groupModalOpen = false)}
+  />
+
+  {#if selected}
+    <RuleModal
+      open={ruleModalOpen}
+      groupId={selected.id}
+      initial={editingRule}
+      {busy}
+      onSave={saveRule}
+      onCancel={() => (ruleModalOpen = false)}
+    />
+  {/if}
 </div>

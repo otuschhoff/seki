@@ -1,5 +1,7 @@
 import type {
+  AccessGroupConfigInput,
   AccessGroupInfo,
+  AccessRuleConfigInput,
   AuditConfigEntry,
   AuditFileInfo,
   AuditStatus,
@@ -8,6 +10,7 @@ import type {
   BadgeDirectoryEntry,
   DBConfigResponse,
   DBHealthResponse,
+  DoorConfigInput,
   DoorInfo,
   Identity,
   Order,
@@ -15,6 +18,8 @@ import type {
   RecorderEntry,
   RecorderFileInfo,
   RecorderStatus,
+  ReloadResponse,
+  TerminalConfigInput,
   TerminalInfo,
   TerminalProbeResult,
   TerminalResetResponse
@@ -140,5 +145,46 @@ export const api = {
     if (params.type) q.set('type', params.type);
     const qs = q.toString();
     return getJSON<{ entries: AuditTerminalEntry[] }>(`/api/v1/audit/terminal-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
+  },
+  createTerminal: (body: TerminalConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/terminals', body),
+  updateTerminal: (id: string, body: TerminalConfigInput) =>
+    requestJSON<ReloadResponse>('PUT', `/api/v1/config/terminals/${encodeURIComponent(id)}`, body),
+  deleteTerminal: (id: string) => requestJSON<ReloadResponse>('DELETE', `/api/v1/config/terminals/${encodeURIComponent(id)}`),
+  createDoor: (body: DoorConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/doors', body),
+  updateDoor: (id: string, body: DoorConfigInput) =>
+    requestJSON<ReloadResponse>('PUT', `/api/v1/config/doors/${encodeURIComponent(id)}`, body),
+  deleteDoor: (id: string) => requestJSON<ReloadResponse>('DELETE', `/api/v1/config/doors/${encodeURIComponent(id)}`),
+  createGroup: (body: AccessGroupConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/groups', body),
+  updateGroup: (id: number, body: AccessGroupConfigInput) =>
+    requestJSON<ReloadResponse>('PUT', `/api/v1/config/groups/${encodeURIComponent(String(id))}`, body),
+  deleteGroup: (id: number) => requestJSON<ReloadResponse>('DELETE', `/api/v1/config/groups/${encodeURIComponent(String(id))}`),
+  createRule: (body: AccessRuleConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/rules', body),
+  updateRule: (id: string, body: AccessRuleConfigInput) =>
+    requestJSON<ReloadResponse>('PUT', `/api/v1/config/rules/${encodeURIComponent(id)}`, body),
+  deleteRule: (id: string) => requestJSON<ReloadResponse>('DELETE', `/api/v1/config/rules/${encodeURIComponent(id)}`),
+  downloadBundle: async (redactPII = true): Promise<{ filename: string; blob: Blob }> => {
+    const res = await fetch(`/api/v1/debug/bundle?redact_pii=${redactPII ? 'true' : 'false'}`, {
+      method: 'POST',
+      headers: { 'X-Seki-CSRF': '1' },
+      credentials: 'same-origin'
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: string };
+          if (parsed.error) msg = parsed.error;
+        } catch {
+          msg = text.trim();
+        }
+      }
+      if (res.status === 401) unauthorizedListener?.();
+      throw new ApiError(res.status, msg);
+    }
+    const cd = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? 'seki-bundle.tar.gz';
+    return { filename, blob: await res.blob() };
   }
 };

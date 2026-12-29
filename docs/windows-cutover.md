@@ -208,3 +208,22 @@ Cutover sequence during a maintenance window:
    and confirm InfluxDB v2 telemetry (`nacks`, `config_requests`,
    `consecutive_timeouts`, `last_ack_rtt_ms`, `udp_dropped_packets`,
    `buffer_pending_bookings`) is flowing into your dashboards/alerts.
+
+---
+
+## Optional: Installing `sekiweb.exe` as a Windows Service
+
+`sekiweb.exe` runs as an independent Windows Service communicating with `sekid.exe` over `\\.\pipe\sekid` so browser HTTPS traffic remains isolated from the UDP `:30464` terminal daemon:
+
+```powershell
+# 1. Generate and validate configuration (configure TLS cert/key and Entra OIDC or AD SPNEGO)
+& "C:\Program Files\seki\sekiweb.exe" init-config --out "C:\ProgramData\seki\sekiweb.yaml"
+& "C:\Program Files\seki\sekiweb.exe" validate-config --config "C:\ProgramData\seki\sekiweb.yaml"
+
+# 2. Register and start the Windows Service under the same service account (or group with pipe ACL)
+sc.exe create sekiweb binPath= "`"C:\Program Files\seki\sekiweb.exe`" --config `"C:\ProgramData\seki\sekiweb.yaml`"" start= auto obj= "CORP\svc_seki"
+sc.exe description sekiweb "Seki Admin Web Console (HTTPS BFF)"
+Start-Service sekiweb
+```
+
+If using Active Directory Kerberos SSO (`auth.mode: spnego` or `oidc+spnego`), register the HTTP SPN on the service account (`setspn -S HTTP/seki.corp.example.com CORP\svc_seki`) and restrict `C:\ProgramData\seki\http_seki.keytab` strictly to `SYSTEM`, `Administrators`, and `CORP\svc_seki`.

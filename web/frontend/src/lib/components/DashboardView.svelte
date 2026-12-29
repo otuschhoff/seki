@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Activity, Cpu, Database, ListChecks, RefreshCw, Zap } from '@lucide/svelte';
+  import { Activity, Cpu, Database, Download, ListChecks, RefreshCw, Zap } from '@lucide/svelte';
   import type { DaemonEvent, DBHealthResponse, Order, PingResponse, TerminalInfo } from '../../types';
   import { formatTimestamp, formatUptime } from '../format';
   import StatusBadge from './StatusBadge.svelte';
@@ -13,8 +13,10 @@
     isAdmin: boolean;
     busyProbe: boolean;
     busySync: boolean;
+    busyBundle: boolean;
     onProbeAll: () => void;
     onTriggerSync: () => void;
+    onDownloadBundle: () => void;
     onRefresh: () => void;
   }
 
@@ -27,8 +29,10 @@
     isAdmin,
     busyProbe,
     busySync,
+    busyBundle,
     onProbeAll,
     onTriggerSync,
+    onDownloadBundle,
     onRefresh
   }: Props = $props();
 
@@ -63,6 +67,16 @@
         >
           <Database class="h-3.5 w-3.5" />
           {busySync ? 'Syncing...' : 'Trigger SQL Sync'}
+        </button>
+        <button
+          type="button"
+          onclick={onDownloadBundle}
+          disabled={busyBundle}
+          data-testid="download-bundle-btn"
+          class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+        >
+          <Download class="h-3.5 w-3.5 text-sky-400" />
+          {busyBundle ? 'Bundling...' : 'Support Bundle'}
         </button>
       {/if}
       <button

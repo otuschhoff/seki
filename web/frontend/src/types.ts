@@ -325,3 +325,57 @@ export interface TableColumn<Row> {
   sortValue?: (row: Row) => string | number;
   badge?: (row: Row) => { tone: 'ok' | 'warn' | 'error' | 'info' | 'muted'; label: string } | null;
 }
+
+export interface ReloadResponse {
+  added: number;
+  removed: number;
+  updated: number;
+  total: number;
+}
+
+export interface TerminalConfigInput {
+  name: string;
+  ip: string;
+  port: number;
+  gid: number;
+  did: number;
+  device_range_start: number;
+  device_range_end: number;
+  model: string;
+  program_number?: string;
+  dst_extended?: boolean;
+  bps: number;
+  mode: number;
+  type: number;
+  flags: number;
+  encoding: string;
+  disabled: boolean;
+}
+
+export interface DoorConfigInput {
+  name?: string;
+  gid: number;
+  did: number;
+  controller?: string;
+  type?: string;
+  access_enabled?: boolean;
+  disabled: boolean;
+}
+
+export interface AccessGroupConfigInput {
+  id: number;
+  code?: string;
+  name?: string;
+  disabled?: boolean;
+}
+
+export interface AccessRuleConfigInput {
+  id?: string;
+  group_id: number;
+  door: string;
+  from: string;
+  to: string;
+  day_mask: string;
+  valid_from?: string;
+  disabled: boolean;
+}

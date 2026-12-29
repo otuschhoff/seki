@@ -84,3 +84,31 @@ jobs:
 
       - name: Run Full-Repository Linter (0 issues required)
         run: ./golangci-lint-report run ./...
+
+  web-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install, Typecheck, Test & Build Svelte SPA
+        run: |
+          make web-install
+          make web-check
+          make web-test
+          make web-build
+
+      - name: Test & Build sekiweb with Embedded Assets
+        run: |
+          go test -race -shuffle=on ./web/... ./cmd/sekiweb/...
+          make build-sekiweb

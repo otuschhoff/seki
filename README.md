@@ -168,3 +168,35 @@ GRANT INSERT ON dbo.EREIGNIS             TO [CORP\svc_seki];
   - Recommended alerts: active terminal `last_seen_age_s > 2 * alive_timeout` (critical); `buffer_pending_bookings > 0` sustained `> 5m` (critical); `udp_dropped_packets` delta `> 0` (critical); `nacks`, `consecutive_timeouts`, or `config_requests` bursts (warning).
 - **Fuzzing & Differential Verification:** Run `make fuzz` (override duration with `make fuzz FUZZ_TIME=30s`) to fuzz all 6 wire and file parsers (`termproto`, `helperxml`, `pcapverify`, `adapters/timeaccess`, `charset`, `config`). See [docs/differential-fuzzing.md](docs/differential-fuzzing.md) for the sidecar oracle protocol and documented intentional safety divergences when fuzzing against an external reference implementation.
 - **Windows Production Cutover:** See [docs/windows-cutover.md](docs/windows-cutover.md) for Windows Service SCM setup, `pktmon` passive shadow validation, single-terminal canary cutover checklist, and <60-second rollback steps.
+
+## Web Admin Console (`sekiweb`)
+
+`cmd/sekiweb` is a standalone HTTPS backend-for-frontend (BFF) binary that embeds the Svelte 5 admin SPA (`web/frontend/`) and proxies authenticated admin/viewer requests to `sekid` over the local control socket (`/run/seki/sekid.sock`) or Windows Named Pipe (`\\.\pipe\sekid`). `sekid` itself never exposes HTTP on the network.
+
+### Build & Local Verification
+
+```bash
+# Install dependencies, run svelte-check + Vitest, build dist/, and embed into bin/sekiweb
+make web-install web-check web-test web-build build-sekiweb
+
+# Generate and validate starter config
+./bin/sekiweb init-config --out /etc/seki/sekiweb.yaml
+./bin/sekiweb validate-config --config /etc/seki/sekiweb.yaml
+```
+
+### Authentication & RBAC
+
+- **Entra ID (OIDC Auth Code + PKCE):** Register a confidential web app in Entra ID with redirect URI `https://seki.corp.example.com/auth/oidc/callback`, define App Roles (`seki.admin`, `seki.viewer`), assign security groups to those roles, and provide the client secret via the environment variable referenced in `auth.oidc.client_secret_env` (default `SEKIWEB_OIDC_CLIENT_SECRET`).
+- **Active Directory SSO (Kerberos / SPNEGO):** Provision a keytab for `HTTP/seki.corp.example.com@CORP.EXAMPLE.COM`, configure `auth.spnego.keytab_file`, `service_principal`, `domain`, and `admin_groups` / `viewer_groups` (resolved via `adkit` recursive LDAP `tokenGroups` / `LDAP_MATCHING_RULE_IN_CHAIN`). Both `oidc` and `spnego` can run simultaneously with `auth.mode: oidc+spnego`.
+- **Least-Privilege Roles:** `viewer` can inspect all objects, view live SSE events, and run non-destructive terminal probes; `admin` can create/edit/delete terminals, doors, access groups, and rules (persisted atomically by `sekid` with full actor attribution in the config audit trail), reset terminals, trigger SQL syncs, toggle audit/recording streams, and download redacted `.tar.gz` diagnostic bundles.
+
+### Running `sekiweb` under Linux `systemd`
+
+```bash
+sudo install -m 0755 bin/sekiweb /usr/local/bin/sekiweb
+sudo /usr/local/bin/sekiweb init-config --out /etc/seki/sekiweb.yaml
+sudo chown seki:seki /etc/seki/sekiweb.yaml && sudo chmod 0640 /etc/seki/sekiweb.yaml
+sudo install -m 0644 deploy/systemd/sekiweb.service /etc/systemd/system/sekiweb.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sekiweb.service
+```

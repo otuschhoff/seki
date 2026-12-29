@@ -18,13 +18,16 @@ import (
 )
 
 type fakeControlClient struct {
-	panicOnPing  bool
-	syncCalls    int
-	resetCalls   int
-	lastActor    string
-	crudErr      error
-	streamEvents []control.Event
-	streamBlock  <-chan struct{}
+	panicOnPing          bool
+	syncCalls            int
+	resetCalls           int
+	lastActor            string
+	crudErr              error
+	dbHealthErr          error
+	auditConfigEntries   []audit.ConfigEntry
+	auditTerminalEntries []audit.TerminalEntry
+	streamEvents         []control.Event
+	streamBlock          <-chan struct{}
 }
 
 func (f *fakeControlClient) Ping(context.Context) (control.PingResponse, error) {
@@ -56,6 +59,9 @@ func (f *fakeControlClient) DBConfig(context.Context) (control.DBConfigResponse,
 }
 
 func (f *fakeControlClient) DBHealth(context.Context) (control.DBHealthResponse, error) {
+	if f.dbHealthErr != nil {
+		return control.DBHealthResponse{}, f.dbHealthErr
+	}
 	return control.DBHealthResponse{Configured: true, Reachable: true}, nil
 }
 
@@ -133,11 +139,11 @@ func (f *fakeControlClient) AuditFiles(context.Context, string) ([]audit.FileInf
 }
 
 func (f *fakeControlClient) AuditConfigEntries(context.Context, string, int, string, string, string) ([]audit.ConfigEntry, error) {
-	return nil, nil
+	return f.auditConfigEntries, nil
 }
 
 func (f *fakeControlClient) AuditTerminalEntries(context.Context, string, int, string, string, string) ([]audit.TerminalEntry, error) {
-	return nil, nil
+	return f.auditTerminalEntries, nil
 }
 
 func (f *fakeControlClient) recordCRUD(ctx context.Context) (control.ReloadResponse, error) {
