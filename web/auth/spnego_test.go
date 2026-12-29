@@ -474,7 +474,7 @@ func TestKeytabNegotiateVerifierEndToEndSPNEGOAndReplayProtection(t *testing.T) 
 	req2.Header.Set("Accept", "application/json")
 	rr2 := httptest.NewRecorder()
 	handler.HandleNegotiate(rr2, req2)
-	if rr2.Code != http.StatusOK || !strings.Contains(rr2.Body.String(), `"username":"bob@CORP.EXAMPLE.COM"`) {
+	if rr2.Code != http.StatusOK || !strings.Contains(rr2.Body.String(), `"username":"bob@CORP.EXAMPLE.COM"`) || !strings.Contains(rr2.Body.String(), `"role":"admin"`) {
 		t.Fatalf("raw KRB5 login = (%d, body=%q)", rr2.Code, rr2.Body.String())
 	}
 	b64RawRep, ok := strings.CutPrefix(rr2.Header().Get("WWW-Authenticate"), "Negotiate ")

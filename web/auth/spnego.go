@@ -26,7 +26,11 @@ const (
 	maxNegotiateTokenBytes = 64 * 1024
 	adGroupAuthCacheTTL    = 2 * time.Minute
 	adGroupAuthMaxEntries  = 512
-	uniqueUserSearchLimit  = 2
+	// Active Directory root-DN subtree searches always emit search references for
+	// subordinate naming contexts (DomainDnsZones, ForestDnsZones, CN=Configuration,
+	// and child domains). adkit bounds ignored search references by MaxEntries, so
+	// keep this >= 32 while still enforcing strict len(entries) == 1 uniqueness.
+	adUserSearchMaxEntries = 32
 	adAccountDisableBit    = 0x0002
 	ntlmSignature          = "NTLMSSP\x00"
 	asn1ClassApplication   = 1
@@ -325,10 +329,25 @@ func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed creating session", http.StatusInternalServerError)
 		return
 	}
-	if len(res.ReplyToken) > 0 {
-		wireReply := res.ReplyToken
+	if stored, ok := h.sessions.Get(sessToken); ok {
+		id = stored
+	}
+	h.writeNegotiateSuccess(w, r, sessToken, id, res.ReplyToken, chosenOID, wasSPNEGO)
+}
+
+func (h *SPNEGOHandler) writeNegotiateSuccess(
+	w http.ResponseWriter,
+	r *http.Request,
+	sessToken string,
+	id Identity,
+	replyToken []byte,
+	chosenOID asn1.ObjectIdentifier,
+	wasSPNEGO bool,
+) {
+	if len(replyToken) > 0 {
+		wireReply := replyToken
 		if wasSPNEGO {
-			if wrapped, werr := WrapSPNEGONegTokenResp(res.ReplyToken, chosenOID); werr == nil {
+			if wrapped, werr := WrapSPNEGONegTokenResp(replyToken, chosenOID); werr == nil {
 				wireReply = wrapped
 			}
 		}
@@ -337,8 +356,7 @@ func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) 
 	h.sessions.SetCookie(w, sessToken)
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		raw, merr := json.Marshal(id)
-		if merr == nil {
+		if raw, merr := json.Marshal(id); merr == nil {
 			_, _ = w.Write(append(raw, '\n'))
 			return
 		}
@@ -469,7 +487,7 @@ func (a *ADGroupAuthorizer) queryUserRole(ctx context.Context, sam string) (Role
 	entries, err := a.client.SearchUsers(ctx, directory.UserSearchOptions{
 		SAMAccountName: sam,
 		Enabled:        &enabledOnly,
-		MaxEntries:     uniqueUserSearchLimit,
+		MaxEntries:     adUserSearchMaxEntries,
 		Attributes: []string{
 			schema.AttrSAMAccountName,
 			schema.AttrDisplayName,
