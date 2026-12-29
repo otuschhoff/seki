@@ -581,7 +581,11 @@
         {:else if activeSection === 'audit'}
           <AuditView
             {isAdmin}
+            {terminals}
+            {doors}
+            {badges}
             onOpenTerminal={(termId) => navigate('terminals', termId)}
+            onOpenDoor={(doorId) => navigate('doors', doorId)}
             onOpenBadge={(badgeId) => navigate('badges', badgeId)}
             onNotify={notify}
           />
