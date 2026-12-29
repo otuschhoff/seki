@@ -161,9 +161,11 @@ func (s *Server) handleDBSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.TriggerSync(r.Context()); err != nil {
+		s.auditAdminAction(r, "db_sync", "timeaccess", "", err)
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditAdminAction(r, "db_sync", "timeaccess", "", nil)
 	s.invalidateDBReadCache()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

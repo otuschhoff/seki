@@ -39,13 +39,15 @@ const (
 	scanMaxLineSize = 256 * 1024
 )
 
-// ConfigEntry records one authorization or configuration change sent to a terminal.
+// ConfigEntry records one authorization or configuration change sent to a terminal
+// or applied by an administrator via control IPC.
 type ConfigEntry struct {
 	Timestamp    time.Time `json:"ts_utc"`
 	TerminalID   string    `json:"terminal_id"`
 	TerminalName string    `json:"terminal_name,omitempty"`
 	Address      string    `json:"address"`
 	Badge        string    `json:"badge,omitempty"`
+	Actor        string    `json:"actor,omitempty"`
 	ChangeType   string    `json:"change_type"`
 	Details      string    `json:"details,omitempty"`
 	AckStatus    string    `json:"ack_status"`
@@ -294,6 +296,35 @@ func (t *Trail) RecordConfigChange(terminalID, terminalName, addr, record, ackSt
 	if sendErr != nil {
 		ev.Error = sendErr.Error()
 	}
+	t.writeConfigEntry(ev)
+}
+
+// RecordAdminAction persists an administrator-initiated control-plane action
+// (such as config CRUD, terminal reset, or SQL sync) in the config audit stream
+// when config auditing is enabled.
+func (t *Trail) RecordAdminAction(actor, changeType, targetID, details string, actionErr error) {
+	if t == nil || !t.configEnabled.Load() {
+		return
+	}
+	ackStatus := "ok"
+	if actionErr != nil {
+		ackStatus = "error"
+	}
+	ev := ConfigEntry{
+		Timestamp:  time.Now().UTC(),
+		TerminalID: strings.TrimSpace(targetID),
+		Actor:      strings.TrimSpace(actor),
+		ChangeType: strings.TrimSpace(changeType),
+		Details:    strings.TrimSpace(details),
+		AckStatus:  ackStatus,
+	}
+	if actionErr != nil {
+		ev.Error = actionErr.Error()
+	}
+	t.writeConfigEntry(ev)
+}
+
+func (t *Trail) writeConfigEntry(ev ConfigEntry) {
 	raw, release, err := t.encodeAuditLine(ev)
 	if err != nil {
 		return

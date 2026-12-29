@@ -56,22 +56,22 @@ func (s *Server) handleRecordingStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 // decodeStrictJSONBody decodes exactly one JSON object from r.Body bounded by
-// maxBytes, rejecting oversized bodies (413), unknown fields (400), and
-// trailing garbage or second JSON values (400).
-func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) (int, error) {
-	limited := http.MaxBytesReader(w, r.Body, maxBytes)
+// maxConfigReqBytes, rejecting oversized bodies (413), unknown fields (400),
+// and trailing garbage or second JSON values (400).
+func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, dst any) (int, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxConfigReqBytes)
 	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxConfigReqBytes)
 		}
 		return http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxConfigReqBytes)
 		}
 		return http.StatusBadRequest, errors.New("invalid JSON body: trailing data after JSON object")
 	}
@@ -85,7 +85,7 @@ func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req RecordingConfigRequest
-	if status, err := decodeStrictJSONBody(w, r, maxConfigReqBytes, &req); err != nil {
+	if status, err := decodeStrictJSONBody(w, r, &req); err != nil {
 		writeErrorJSON(w, status, err.Error())
 		return
 	}
@@ -101,7 +101,9 @@ func (s *Server) handleRecordingConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, rec.Status())
+	st := rec.Status()
+	s.auditAdminAction(r, "recording_config", "recorder", fmt.Sprintf("enabled=%t max_bytes=%d", st.Enabled, st.MaxBytes), nil)
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleRecordingFiles(w http.ResponseWriter, _ *http.Request) {
@@ -154,7 +156,7 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req AuditConfigRequest
-	if status, err := decodeStrictJSONBody(w, r, maxConfigReqBytes, &req); err != nil {
+	if status, err := decodeStrictJSONBody(w, r, &req); err != nil {
 		writeErrorJSON(w, status, err.Error())
 		return
 	}
@@ -176,7 +178,9 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, tr.Status())
+	st := tr.Status()
+	s.auditAdminAction(r, "audit_config", "audit", fmt.Sprintf("config=%t terminal=%t max_bytes=%d", st.ConfigEnabled, st.TerminalEnabled, st.MaxBytes), nil)
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleAuditFiles(w http.ResponseWriter, r *http.Request) {

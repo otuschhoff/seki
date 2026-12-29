@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
+	"github.com/otuschhoff/seki/internal/fsutil"
 	"github.com/otuschhoff/seki/logging"
 )
 
@@ -225,6 +227,89 @@ func registerReloadHandlers(ctrlSrv *control.Server, daemon *seki.Daemon, cfgPat
 		sum, err := reloadAll()
 		return sum.groups, err
 	})
+	ctrlSrv.SetConfigMutator(func(_ context.Context, actor, action, target string, mutate func(*config.Config) error) (control.ReloadResponse, error) {
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+		newCfg, loadErr := config.Load(cfgPath)
+		if loadErr != nil {
+			return control.ReloadResponse{}, fmt.Errorf("load %s: %w", cfgPath, loadErr)
+		}
+		if err := mutate(&newCfg); err != nil {
+			recordConfigAdminAudit(daemon, actor, action, target, err)
+			return control.ReloadResponse{}, err
+		}
+		newCfg.ApplyDefaults()
+		if err := newCfg.Validate(); err != nil {
+			recordConfigAdminAudit(daemon, actor, action, target, err)
+			return control.ReloadResponse{}, fmt.Errorf("validate updated config: %w", err)
+		}
+		if err := persistDaemonConfig(cfgPath, newCfg); err != nil {
+			recordConfigAdminAudit(daemon, actor, action, target, err)
+			return control.ReloadResponse{}, err
+		}
+		//nolint:contextcheck // ReloadTerminals spawns background actors owned by the daemon lifecycle, not the IPC request ctx
+		tAdd, tUpd, tRem, reloadErr := daemon.ReloadTerminals(newCfg.Terminals)
+		if reloadErr != nil {
+			recordConfigAdminAudit(daemon, actor, action, target, reloadErr)
+			return control.ReloadResponse{}, fmt.Errorf("reload terminals: %w", reloadErr)
+		}
+		dAdd, dUpd, dRem := daemon.ReloadDoors(newCfg.Doors)
+		agAdd, agUpd, agRem := daemon.ReloadAccessGroups(newCfg.AccessGroups)
+		arAdd, arUpd, arRem := daemon.ReloadAccessRules(newCfg.AccessRules)
+		recordConfigAdminAudit(daemon, actor, action, target, nil)
+		return reloadResponseForAction(action, newCfg, tAdd, tUpd, tRem, dAdd, dUpd, dRem, agAdd+arAdd, agUpd+arUpd, agRem+arRem), nil
+	})
+}
+
+func recordConfigAdminAudit(daemon *seki.Daemon, actor, action, target string, err error) {
+	if tr := daemon.AuditTrail(); tr != nil {
+		tr.RecordAdminAction(actor, action, target, "", err)
+	}
+}
+
+func persistDaemonConfig(cfgPath string, cfg config.Config) error {
+	var (
+		raw []byte
+		err error
+	)
+	if config.IsYAMLPath(cfgPath) {
+		raw, err = config.MarshalYAML(cfg)
+	} else {
+		raw, err = json.MarshalIndent(cfg, "", "  ")
+		if err == nil {
+			raw = append(raw, '\n')
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("marshal updated config: %w", err)
+	}
+	perm := fsutil.FilePerm
+	if info, statErr := os.Stat(cfgPath); statErr == nil {
+		if existing := info.Mode().Perm() & fsutil.FilePerm; existing != 0 {
+			perm = existing
+		}
+	}
+	if err := fsutil.AtomicWriteFile(cfgPath, raw, perm); err != nil {
+		return fmt.Errorf("persist config %q: %w", cfgPath, err)
+	}
+	return nil
+}
+
+func reloadResponseForAction(
+	action string,
+	cfg config.Config,
+	tAdd, tUpd, tRem int,
+	dAdd, dUpd, dRem int,
+	gAdd, gUpd, gRem int,
+) control.ReloadResponse {
+	switch {
+	case strings.HasPrefix(action, "config_door_"):
+		return control.ReloadResponse{Added: dAdd, Updated: dUpd, Removed: dRem, Total: len(cfg.Doors)}
+	case strings.HasPrefix(action, "config_group_"), strings.HasPrefix(action, "config_rule_"):
+		return control.ReloadResponse{Added: gAdd, Updated: gUpd, Removed: gRem, Total: len(cfg.AccessGroups) + len(cfg.AccessRules)}
+	default:
+		return control.ReloadResponse{Added: tAdd, Updated: tUpd, Removed: tRem, Total: len(cfg.Terminals)}
+	}
 }
 
 func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func(context.Context) error)) error {

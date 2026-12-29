@@ -11,6 +11,7 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/recorder"
 	"github.com/otuschhoff/seki/web/auth"
@@ -20,6 +21,8 @@ type fakeControlClient struct {
 	panicOnPing  bool
 	syncCalls    int
 	resetCalls   int
+	lastActor    string
+	crudErr      error
 	streamEvents []control.Event
 	streamBlock  <-chan struct{}
 }
@@ -135,6 +138,62 @@ func (f *fakeControlClient) AuditConfigEntries(context.Context, string, int, str
 
 func (f *fakeControlClient) AuditTerminalEntries(context.Context, string, int, string, string, string) ([]audit.TerminalEntry, error) {
 	return nil, nil
+}
+
+func (f *fakeControlClient) recordCRUD(ctx context.Context) (control.ReloadResponse, error) {
+	f.lastActor = control.ActorFromContext(ctx)
+	if f.crudErr != nil {
+		return control.ReloadResponse{}, f.crudErr
+	}
+	return control.ReloadResponse{Added: 1, Total: 1}, nil
+}
+
+func (f *fakeControlClient) CreateTerminal(ctx context.Context, _ config.TerminalConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) UpdateTerminal(ctx context.Context, _ string, _ config.TerminalConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) DeleteTerminal(ctx context.Context, _ string) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) CreateDoor(ctx context.Context, _ config.DoorConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) UpdateDoor(ctx context.Context, _ string, _ config.DoorConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) DeleteDoor(ctx context.Context, _ string) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) CreateAccessGroup(ctx context.Context, _ config.AccessGroupConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) UpdateAccessGroup(ctx context.Context, _ int, _ config.AccessGroupConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) DeleteAccessGroup(ctx context.Context, _ int) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) CreateAccessRule(ctx context.Context, _ config.AccessRuleConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) UpdateAccessRule(ctx context.Context, _ string, _ config.AccessRuleConfig) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
+}
+
+func (f *fakeControlClient) DeleteAccessRule(ctx context.Context, _ string) (control.ReloadResponse, error) {
+	return f.recordCRUD(ctx)
 }
 
 func newTestWebServer(t *testing.T, ctrl *fakeControlClient) (*Server, *auth.SessionStore, http.Handler) {
@@ -329,5 +388,72 @@ func TestServerEventsSSEAndCapacityLimit(t *testing.T) {
 	handler.ServeHTTP(fullRR, fullReq)
 	if fullRR.Code != http.StatusServiceUnavailable {
 		t.Fatalf("SSE at max capacity = %d, want 503", fullRR.Code)
+	}
+}
+
+func TestServerConfigCRUDRBACActorAndStatusPropagation(t *testing.T) {
+	t.Parallel()
+
+	ctrl := &fakeControlClient{}
+	_, sessions, handler := newTestWebServer(t, ctrl)
+	viewerTok, _ := sessions.Create(auth.Identity{Subject: "v1", Username: "viewer@corp.example.com", Role: auth.RoleViewer, Provider: "oidc"})
+	adminTok, _ := sessions.Create(auth.Identity{Subject: "a1", Username: "admin@corp.example.com", Role: auth.RoleAdmin, Provider: "oidc"})
+
+	send := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: tok})
+		req.Header.Set(csrfHeaderName, csrfHeaderValue)
+		req.Header.Set("Origin", DefaultExternalURL)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Viewer is forbidden from all config CRUD routes.
+	if rr := send(http.MethodPost, "/api/v1/config/terminals", viewerTok, `{"name":"T1","ip":"192.0.2.101"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST /api/v1/config/terminals = %d, want 403", rr.Code)
+	}
+
+	// 2. Admin succeeds across all 4 resource CRUD families and forwards X-Seki-Actor.
+	crudCalls := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/config/terminals", `{"name":"T2","ip":"192.0.2.102","gid":1,"did":0}`},
+		{http.MethodPut, "/api/v1/config/terminals/0100", `{"name":"T2b","ip":"192.0.2.102","gid":1,"did":0}`},
+		{http.MethodDelete, "/api/v1/config/terminals/0100", ``},
+		{http.MethodPost, "/api/v1/config/doors", `{"name":"Lab","gid":0,"did":2}`},
+		{http.MethodPut, "/api/v1/config/doors/0002", `{"name":"Lab2","gid":0,"did":2}`},
+		{http.MethodDelete, "/api/v1/config/doors/0002", ``},
+		{http.MethodPost, "/api/v1/config/groups", `{"id":10,"code":"10","name":"Ops"}`},
+		{http.MethodPut, "/api/v1/config/groups/10", `{"id":10,"code":"10","name":"SecOps"}`},
+		{http.MethodDelete, "/api/v1/config/groups/10", ``},
+		{http.MethodPost, "/api/v1/config/rules", `{"id":"r1","group_id":10,"door":"*","from":"00:00","to":"23:59","day_mask":"1111111"}`},
+		{http.MethodPut, "/api/v1/config/rules/r1", `{"id":"r1","group_id":10,"door":"*","from":"06:00","to":"20:00","day_mask":"1111100"}`},
+		{http.MethodDelete, "/api/v1/config/rules/r1", ``},
+	}
+	for _, tc := range crudCalls {
+		ctrl.lastActor = ""
+		rr := send(tc.method, tc.path, adminTok, tc.body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d, want 200 (body=%q)", tc.method, tc.path, rr.Code, rr.Body.String())
+		}
+		if ctrl.lastActor != "admin@corp.example.com (oidc)" {
+			t.Fatalf("%s %s actor = %q, want %q", tc.method, tc.path, ctrl.lastActor, "admin@corp.example.com (oidc)")
+		}
+	}
+
+	// 3. Upstream APIError status codes (409 Conflict, 404 Not Found, 400 Bad Request) propagate cleanly.
+	for _, code := range []int{http.StatusConflict, http.StatusNotFound, http.StatusBadRequest} {
+		ctrl.crudErr = &control.APIError{StatusCode: code, Message: "upstream error"}
+		if rr := send(http.MethodPost, "/api/v1/config/terminals", adminTok, `{"name":"Dup","ip":"192.0.2.101"}`); rr.Code != code {
+			t.Fatalf("expected propagated status %d, got %d", code, rr.Code)
+		}
+	}
+	ctrl.crudErr = nil
+	if rr := send(http.MethodDelete, "/api/v1/config/groups/notanumber", adminTok, ``); rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid group id status = %d, want 400", rr.Code)
 	}
 }

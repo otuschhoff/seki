@@ -16,6 +16,7 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/recorder"
 	"github.com/otuschhoff/seki/web/auth"
@@ -58,6 +59,18 @@ type ControlClient interface {
 	AuditFiles(ctx context.Context, stream string) ([]audit.FileInfo, error)
 	AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error)
 	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
+	CreateTerminal(ctx context.Context, tc config.TerminalConfig) (control.ReloadResponse, error)
+	UpdateTerminal(ctx context.Context, id string, tc config.TerminalConfig) (control.ReloadResponse, error)
+	DeleteTerminal(ctx context.Context, id string) (control.ReloadResponse, error)
+	CreateDoor(ctx context.Context, dc config.DoorConfig) (control.ReloadResponse, error)
+	UpdateDoor(ctx context.Context, id string, dc config.DoorConfig) (control.ReloadResponse, error)
+	DeleteDoor(ctx context.Context, id string) (control.ReloadResponse, error)
+	CreateAccessGroup(ctx context.Context, gc config.AccessGroupConfig) (control.ReloadResponse, error)
+	UpdateAccessGroup(ctx context.Context, id int, gc config.AccessGroupConfig) (control.ReloadResponse, error)
+	DeleteAccessGroup(ctx context.Context, id int) (control.ReloadResponse, error)
+	CreateAccessRule(ctx context.Context, rc config.AccessRuleConfig) (control.ReloadResponse, error)
+	UpdateAccessRule(ctx context.Context, id string, rc config.AccessRuleConfig) (control.ReloadResponse, error)
+	DeleteAccessRule(ctx context.Context, id string) (control.ReloadResponse, error)
 }
 
 var _ ControlClient = (*control.Client)(nil)
@@ -253,6 +266,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/audit/files", viewer(s.handleAuditFiles))
 	mux.Handle("GET /api/v1/audit/config-entries", viewer(s.handleAuditConfigEntries))
 	mux.Handle("GET /api/v1/audit/terminal-entries", viewer(s.handleAuditTerminalEntries))
+	s.registerConfigCRUDRoutes(mux)
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
@@ -397,20 +411,20 @@ func writeErrorJSON(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": clean})
 }
 
-func decodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) (int, error) {
-	limited := http.MaxBytesReader(w, r.Body, maxBytes)
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) (int, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxAPIRequestBytes)
 		}
 		return http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxBytes)
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d byte limit", maxAPIRequestBytes)
 		}
 		return http.StatusBadRequest, errors.New("invalid JSON body: trailing data after JSON object")
 	}

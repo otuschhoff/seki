@@ -16,6 +16,7 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/audit"
+	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/recorder"
 )
 
@@ -343,6 +344,90 @@ func (c *Client) AuditTerminalEntries(ctx context.Context, fileName string, limi
 	return resp.Entries, err
 }
 
+// CreateTerminal appends a terminal config entry, validates/persists seki.yaml, and hot-reloads sekid.
+func (c *Client) CreateTerminal(ctx context.Context, tc config.TerminalConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/config/terminals", tc, &resp)
+	return resp, err
+}
+
+// UpdateTerminal replaces an existing terminal config entry identified by id and hot-reloads sekid.
+func (c *Client) UpdateTerminal(ctx context.Context, id string, tc config.TerminalConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPut, "/v1/config/terminals/"+url.PathEscape(strings.TrimSpace(id)), tc, &resp)
+	return resp, err
+}
+
+// DeleteTerminal removes a terminal config entry identified by id and hot-reloads sekid.
+func (c *Client) DeleteTerminal(ctx context.Context, id string) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/config/terminals/"+url.PathEscape(strings.TrimSpace(id)), nil, &resp)
+	return resp, err
+}
+
+// CreateDoor appends a door config override, persists seki.yaml, and hot-reloads sekid.
+func (c *Client) CreateDoor(ctx context.Context, dc config.DoorConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/config/doors", dc, &resp)
+	return resp, err
+}
+
+// UpdateDoor replaces an existing door config override identified by id and hot-reloads sekid.
+func (c *Client) UpdateDoor(ctx context.Context, id string, dc config.DoorConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPut, "/v1/config/doors/"+url.PathEscape(strings.TrimSpace(id)), dc, &resp)
+	return resp, err
+}
+
+// DeleteDoor removes a door config override identified by id and hot-reloads sekid.
+func (c *Client) DeleteDoor(ctx context.Context, id string) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/config/doors/"+url.PathEscape(strings.TrimSpace(id)), nil, &resp)
+	return resp, err
+}
+
+// CreateAccessGroup appends a config-managed access group, persists seki.yaml, and hot-reloads sekid.
+func (c *Client) CreateAccessGroup(ctx context.Context, gc config.AccessGroupConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/config/groups", gc, &resp)
+	return resp, err
+}
+
+// UpdateAccessGroup replaces an existing config-managed access group identified by id and hot-reloads sekid.
+func (c *Client) UpdateAccessGroup(ctx context.Context, id int, gc config.AccessGroupConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPut, "/v1/config/groups/"+strconv.Itoa(id), gc, &resp)
+	return resp, err
+}
+
+// DeleteAccessGroup removes a config-managed access group identified by id and hot-reloads sekid.
+func (c *Client) DeleteAccessGroup(ctx context.Context, id int) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/config/groups/"+strconv.Itoa(id), nil, &resp)
+	return resp, err
+}
+
+// CreateAccessRule appends a config-managed door access rule, persists seki.yaml, and hot-reloads sekid.
+func (c *Client) CreateAccessRule(ctx context.Context, rc config.AccessRuleConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/config/rules", rc, &resp)
+	return resp, err
+}
+
+// UpdateAccessRule replaces an existing config-managed access rule identified by id and hot-reloads sekid.
+func (c *Client) UpdateAccessRule(ctx context.Context, id string, rc config.AccessRuleConfig) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodPut, "/v1/config/rules/"+url.PathEscape(strings.TrimSpace(id)), rc, &resp)
+	return resp, err
+}
+
+// DeleteAccessRule removes a config-managed access rule identified by id and hot-reloads sekid.
+func (c *Client) DeleteAccessRule(ctx context.Context, id string) (ReloadResponse, error) {
+	var resp ReloadResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/config/rules/"+url.PathEscape(strings.TrimSpace(id)), nil, &resp)
+	return resp, err
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, dst any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -359,6 +444,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if actor := ActorFromContext(ctx); actor != "" {
+		req.Header.Set(HeaderActor, actor)
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("connect to sekid at %q: %w", c.endpoint, err)
@@ -374,9 +462,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
-			return fmt.Errorf("sekid (%d): %s", res.StatusCode, errBody.Error)
+			return &APIError{StatusCode: res.StatusCode, Message: errBody.Error}
 		}
-		return fmt.Errorf("sekid (%d): %s", res.StatusCode, strings.TrimSpace(string(body)))
+		return &APIError{StatusCode: res.StatusCode, Message: strings.TrimSpace(string(body))}
 	}
 	if dst != nil {
 		if err := json.Unmarshal(body, dst); err != nil {

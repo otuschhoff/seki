@@ -136,9 +136,11 @@ func (s *Server) handleResetTerminal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := resetter.ResetTerminal(r.Context(), ti.Address); err != nil {
+			s.auditAdminAction(r, "terminal_reset", ti.TerminalID, ti.Address, err)
 			writeErrorJSON(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.auditAdminAction(r, "terminal_reset", ti.TerminalID, ti.Address, nil)
 		writeJSON(w, http.StatusOK, TerminalResetResponse{
 			TerminalID: ti.TerminalID,
 			Address:    ti.Address,

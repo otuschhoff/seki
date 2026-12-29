@@ -52,6 +52,7 @@ type Server struct {
 	reloadFn      func(ctx context.Context) (TerminalReloadResponse, error)
 	doorReloadFn  func(ctx context.Context) (DoorReloadResponse, error)
 	groupReloadFn func(ctx context.Context) (GroupReloadResponse, error)
+	configMutator ConfigMutator
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -182,6 +183,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/terminals/reload", s.handleReloadTerminals)
 	mux.HandleFunc("POST /v1/doors/reload", s.handleReloadDoors)
 	mux.HandleFunc("POST /v1/groups/reload", s.handleReloadGroups)
+	mux.HandleFunc("POST /v1/config/terminals", s.handleCreateTerminalConfig)
+	mux.HandleFunc("PUT /v1/config/terminals/{id}", s.handleUpdateTerminalConfig)
+	mux.HandleFunc("DELETE /v1/config/terminals/{id}", s.handleDeleteTerminalConfig)
+	mux.HandleFunc("POST /v1/config/doors", s.handleCreateDoorConfig)
+	mux.HandleFunc("PUT /v1/config/doors/{id}", s.handleUpdateDoorConfig)
+	mux.HandleFunc("DELETE /v1/config/doors/{id}", s.handleDeleteDoorConfig)
+	mux.HandleFunc("POST /v1/config/groups", s.handleCreateGroupConfig)
+	mux.HandleFunc("PUT /v1/config/groups/{id}", s.handleUpdateGroupConfig)
+	mux.HandleFunc("DELETE /v1/config/groups/{id}", s.handleDeleteGroupConfig)
+	mux.HandleFunc("POST /v1/config/rules", s.handleCreateRuleConfig)
+	mux.HandleFunc("PUT /v1/config/rules/{id}", s.handleUpdateRuleConfig)
+	mux.HandleFunc("DELETE /v1/config/rules/{id}", s.handleDeleteRuleConfig)
 	mux.HandleFunc("GET /v1/orders", s.handleListOrders)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/recording/status", s.handleRecordingStatus)

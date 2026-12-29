@@ -60,9 +60,9 @@ func (s *Server) handleResetTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := actorFromRequest(r)
-	resp, err := s.control.ResetTerminal(r.Context(), id)
+	resp, err := s.control.ResetTerminal(control.WithActor(r.Context(), actor), id)
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
 	s.logger.InfoContext(r.Context(), "admin triggered terminal reset", "actor", actor, "terminal_id", resp.TerminalID, "addr", resp.Address)
@@ -125,8 +125,8 @@ func (s *Server) handleDBHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDBSync(w http.ResponseWriter, r *http.Request) {
 	actor := actorFromRequest(r)
-	if err := s.control.TriggerDBSync(r.Context()); err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+	if err := s.control.TriggerDBSync(control.WithActor(r.Context(), actor)); err != nil {
+		writeUpstreamError(w, err)
 		return
 	}
 	s.logger.InfoContext(r.Context(), "admin triggered TimeAccess DB sync", "actor", actor)
@@ -150,16 +150,17 @@ func handleRuntimeConfigUpdate[Req, Resp any](
 	apply func(context.Context, Req) (Resp, error),
 ) {
 	var req Req
-	if status, err := decodeStrictJSON(w, r, maxAPIRequestBytes, &req); err != nil {
+	if status, err := decodeStrictJSON(w, r, &req); err != nil {
 		writeErrorJSON(w, status, err.Error())
 		return
 	}
-	resp, err := apply(r.Context(), req)
+	actor := actorFromRequest(r)
+	resp, err := apply(control.WithActor(r.Context(), actor), req)
 	if err != nil {
-		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, err)
 		return
 	}
-	s.logger.InfoContext(r.Context(), action, "actor", actorFromRequest(r))
+	s.logger.InfoContext(r.Context(), action, "actor", actor)
 	writeJSON(w, http.StatusOK, resp)
 }
 

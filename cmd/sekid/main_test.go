@@ -91,6 +91,33 @@ func TestRunDaemonWithControlIPC(t *testing.T) {
 		t.Fatal("expected EventHub to stream 'sekid started' event")
 	}
 
+	// Verify atomic config CRUD persists to disk and hot-reloads live daemon terminals.
+	actorCtx := control.WithActor(context.Background(), "admin@corp.example.com (oidc)")
+	if _, err := cli.CreateTerminal(actorCtx, config.TerminalConfig{
+		Name: "CRUD-Term",
+		IP:   "192.0.2.250",
+		Port: 30464,
+		GID:  9,
+		DID:  0,
+	}); err != nil {
+		cancel()
+		t.Fatalf("CreateTerminal over live sekid IPC: %v", err)
+	}
+	afterAdd, err := cli.ListTerminals(context.Background())
+	if err != nil || len(afterAdd) != len(cfg.Terminals)+1 {
+		cancel()
+		t.Fatalf("ListTerminals after CreateTerminal = (%d, %v), want %d", len(afterAdd), err, len(cfg.Terminals)+1)
+	}
+	if _, err := cli.DeleteTerminal(actorCtx, "0900"); err != nil {
+		cancel()
+		t.Fatalf("DeleteTerminal over live sekid IPC: %v", err)
+	}
+	reloadedDisk, err := config.Load(cfgPath)
+	if err != nil || len(reloadedDisk.Terminals) != len(cfg.Terminals) {
+		cancel()
+		t.Fatalf("disk config after DeleteTerminal = (%d, %v), want %d", len(reloadedDisk.Terminals), err, len(cfg.Terminals))
+	}
+
 	cancel()
 	select {
 	case err := <-errCh:
