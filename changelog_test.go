@@ -267,6 +267,10 @@ func parseChangelogStructure(lines []string) ([]changelogRelease, []changelogLin
 func validateReleaseSections(rel changelogRelease) []string {
 	var errs []string
 	if len(rel.sections) == 0 {
+		// Keep a Changelog 1.1.0 permits an empty [Unreleased] block right after a release.
+		if rel.version == "Unreleased" {
+			return nil
+		}
 		return []string{fmt.Sprintf("[%s]: release block has no subsections", rel.version)}
 	}
 	lastOrder := -1
@@ -401,6 +405,10 @@ func TestChangelogValidatorRejectsMalformedInputs(t *testing.T) {
 
 	if errs := validateChangelogDocument(validDoc); len(errs) != 0 {
 		t.Fatalf("expected valid fixture to pass, got %v", errs)
+	}
+	emptyUnreleasedDoc := strings.Replace(validDoc, "## [Unreleased]\n\n### Added\n- Something new.\n\n", "## [Unreleased]\n\n", 1)
+	if errs := validateChangelogDocument(emptyUnreleasedDoc); len(errs) != 0 {
+		t.Fatalf("expected empty [Unreleased] release fixture to pass, got %v", errs)
 	}
 
 	cases := []struct {
