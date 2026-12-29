@@ -149,7 +149,7 @@
             </td>
           </tr>
         {:else}
-          {#each filtered as row (rowKey(row))}
+          {#each filtered as row, rowIdx (`${rowKey(row)}-${rowIdx}`)}
             <tr
               onclick={() => onSelect?.(row)}
               class={`transition-colors ${onSelect ? 'cursor-pointer' : ''} ${

@@ -270,7 +270,7 @@
             <div class="text-slate-500">No members listed.</div>
           {:else}
             <div class="max-h-52 space-y-1 overflow-y-auto">
-              {#each selected.members as m (m.badge_id)}
+              {#each selected.members as m, idx (`${m.company_id}-${m.employee_no}-${m.badge_id}-${idx}`)}
                 <div class="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1 text-[11px]">
                   <span class="truncate text-slate-200">{m.display_name}</span>
                   <span class="ml-2 shrink-0 font-mono text-slate-400">{m.badge_id}</span>

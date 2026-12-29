@@ -70,9 +70,9 @@
         run: () => onNavigate('groups', String(g.id))
       });
     }
-    for (const b of badges.slice(0, 300)) {
+    for (const [idx, b] of badges.slice(0, 300).entries()) {
       items.push({
-        id: `badge-${b.badge_id}`,
+        id: `badge-${b.company_id}-${b.employee_no}-${b.badge_id}-${idx}`,
         category: 'Badge',
         title: `${b.badge_id} · ${b.display_name}`,
         subtitle: `${b.ad_username || b.login_name || 'no AD user'} · ${b.access_group_name || '-'}`,
