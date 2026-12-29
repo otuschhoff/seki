@@ -7,7 +7,6 @@
     DoorOpen,
     FileClock,
     IdCard,
-    Layers,
     ListChecks,
     Radio,
     Route,
@@ -172,11 +171,6 @@
       </div>
     {/each}
   </nav>
-
-  <div class="flex items-center gap-1.5 border-t border-slate-800 px-3 py-2 text-[11px] text-slate-500">
-    <Layers class="h-3 w-3" />
-    <span class="truncate">sekiweb BFF</span>
-  </div>
 
   <div
     role="separator"
