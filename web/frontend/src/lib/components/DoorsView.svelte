@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
-  import type { DoorConfigInput, DoorInfo, TableColumn } from '../../types';
+  import type { DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
   import { api } from '../api';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
@@ -8,14 +8,16 @@
 
   interface Props {
     doors: DoorInfo[];
+    terminals?: TerminalInfo[];
     selectedId: string | null;
     isAdmin: boolean;
     onSelect: (id: string) => void;
+    onOpenTerminal?: (terminalId: string) => void;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { doors, selectedId, isAdmin, onSelect, onRefresh, onNotify }: Props = $props();
+  let { doors, terminals = [], selectedId, isAdmin, onSelect, onOpenTerminal, onRefresh, onNotify }: Props = $props();
 
   let modalOpen = $state(false);
   let editingDoor = $state<DoorInfo | null>(null);
@@ -23,6 +25,15 @@
   let busy = $state(false);
 
   const selected = $derived(doors.find((d) => d.door_id === selectedId) ?? doors[0] ?? null);
+  const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
+
+  function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
+    if (!door.controller_id) return null;
+    const match = terminalById.get(door.controller_id);
+    const label = match?.name || door.controller_name || door.controller_id;
+    const title = match ? `${match.terminal_id} (${match.ip})` : door.controller_ip ? `${door.controller_id} (${door.controller_ip})` : door.controller_id;
+    return { id: match?.terminal_id ?? door.controller_id, label, title };
+  }
 
   async function saveDoor(input: DoorConfigInput, editId: string | null) {
     busy = true;
@@ -62,8 +73,20 @@
     { key: 'door_id', label: 'Door ID', mono: true, value: (d) => d.door_id },
     { key: 'address', label: 'Addr', mono: true, value: (d) => d.address },
     { key: 'name', label: 'Name', value: (d) => d.name || '-' },
-    { key: 'controller', label: 'Controller', mono: true, value: (d) => d.controller_id || '-' },
-    { key: 'ctrl_ip', label: 'Controller IP', mono: true, value: (d) => d.controller_ip || '-' },
+    {
+      key: 'terminal',
+      label: 'Terminal',
+      value: (d) => resolveTerminal(d)?.label || '-',
+      link: (d) => {
+        const term = resolveTerminal(d);
+        if (!term || !onOpenTerminal) return null;
+        return {
+          label: term.label,
+          title: `Open terminal ${term.title}`,
+          onClick: () => onOpenTerminal(term.id)
+        };
+      }
+    },
     {
       key: 'active',
       label: 'State',
@@ -117,7 +140,7 @@
       rowKey={(d) => d.door_id}
       selectedKey={selected?.door_id ?? null}
       onSelect={(d) => onSelect(d.door_id)}
-      searchPlaceholder="Filter by door ID, address, name, controller..."
+      searchPlaceholder="Filter by door ID, address, name, terminal..."
       exportName="seki-doors"
       emptyText="No doors loaded."
     />
@@ -154,8 +177,23 @@
           <div class="flex justify-between"><dt class="text-slate-400">Index</dt><dd class="font-mono tabular-nums">{selected.index}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">GID / DID</dt><dd class="font-mono tabular-nums">{selected.gid} / {selected.did}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Type</dt><dd>{selected.type || '-'}</dd></div>
+          <div class="flex justify-between">
+            <dt class="text-slate-400">Terminal</dt>
+            <dd>
+              {#if resolveTerminal(selected) && onOpenTerminal}
+                <button
+                  type="button"
+                  onclick={() => onOpenTerminal(resolveTerminal(selected)!.id)}
+                  class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                >
+                  {resolveTerminal(selected)!.label}
+                </button>
+              {:else}
+                {resolveTerminal(selected)?.label || '-'}
+              {/if}
+            </dd>
+          </div>
           <div class="flex justify-between"><dt class="text-slate-400">Controller ID</dt><dd class="font-mono">{selected.controller_id || '-'}</dd></div>
-          <div class="flex justify-between"><dt class="text-slate-400">Controller Name</dt><dd>{selected.controller_name || '-'}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Controller IP</dt><dd class="font-mono">{selected.controller_ip || '-'}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Model</dt><dd>{selected.controller_model || '-'}</dd></div>
           <div class="flex justify-between"><dt class="text-slate-400">Source</dt><dd class="font-mono">{selected.source}</dd></div>

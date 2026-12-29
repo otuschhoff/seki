@@ -330,9 +330,11 @@
         {:else if activeSection === 'doors'}
           <DoorsView
             {doors}
+            {terminals}
             {selectedId}
             {isAdmin}
             onSelect={(id) => (selectedId = id)}
+            onOpenTerminal={(termId) => navigate('terminals', termId)}
             onRefresh={() => void api.doors().then((d) => (doors = d))}
             onNotify={notify}
           />

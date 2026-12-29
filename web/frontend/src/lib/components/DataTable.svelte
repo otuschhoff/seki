@@ -166,6 +166,18 @@
                     <span class={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTone[col.badge(row)!.tone]}`}>
                       {col.badge(row)!.label}
                     </span>
+                  {:else if col.link?.(row)}
+                    <button
+                      type="button"
+                      title={col.link(row)!.title}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        col.link!(row)?.onClick();
+                      }}
+                      class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                    >
+                      {col.link(row)!.label}
+                    </button>
                   {:else}
                     {col.value(row) ?? '-'}
                   {/if}
