@@ -48,8 +48,8 @@ var (
 	errFrameTooLarge = errors.New("helperxml frame exceeded limit")
 )
 
-// AuditHook receives every Helper XML TCP :3001 command/response (and rejected peers).
-type AuditHook func(peer, command, status string, dur time.Duration, file, payload string, opErr error)
+// AuditHook receives every Helper XML TCP :3001 rx/tx frame (and rejected peers).
+type AuditHook func(dir, peer, command, status string, dur time.Duration, file, payload string, opErr error)
 
 // Server listens on TCP :3001 and serves Helper XML commands.
 type Server struct {
@@ -98,9 +98,9 @@ func (s *Server) SetAuditHook(fn AuditHook) {
 	s.auditHook.Store(&fn)
 }
 
-func (s *Server) emitAudit(peer, command, status string, dur time.Duration, file, payload string, opErr error) {
+func (s *Server) emitAudit(dir, peer, command, status string, dur time.Duration, file, payload string, opErr error) {
 	if ptr := s.auditHook.Load(); ptr != nil && *ptr != nil {
-		(*ptr)(peer, command, status, dur, file, payload, opErr)
+		(*ptr)(dir, peer, command, status, dur, file, payload, opErr)
 	}
 }
 
@@ -230,7 +230,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		if !s.isPeerAllowed(conn.RemoteAddr()) {
 			peer := conn.RemoteAddr().String()
 			s.logger.WarnContext(ctx, "rejected helperxml connection from non-allowlisted peer", "remote", peer)
-			s.emitAudit(peer, "connect", "REJECTED", 0, "", "", errors.New("peer IP not in helper_allowed_ips"))
+			s.emitAudit("rx", peer, "connect", "REJECTED", 0, "", "", errors.New("peer IP not in helper_allowed_ips"))
 			_ = conn.Close()
 			continue
 		}
@@ -361,20 +361,32 @@ func (s *Server) flushFrame(ctx context.Context, conn net.Conn, buf *bytes.Buffe
 	if raw == "" {
 		return nil
 	}
-	started := time.Now()
-	resp := s.handler.HandleXML(ctx, raw)
-	writeErr := s.writeResponse(conn, resp, utf16be)
-	if s.auditHook.Load() != nil {
-		cmdName := extractXMLAttr(raw, "Command")
+	hasAudit := s.auditHook.Load() != nil
+	var (
+		peer     string
+		cmdName  string
+		fileName string
+	)
+	if hasAudit {
+		peer = conn.RemoteAddr().String()
+		cmdName = extractXMLAttr(raw, "Command")
 		if cmdName == "" {
 			cmdName = unknownCommand
 		}
-		fileName := extractXMLAttr(raw, "File")
+		fileName = extractXMLAttr(raw, "File")
+		s.emitAudit("rx", peer, cmdName, "RECV", 0, fileName, raw, nil)
+	}
+	started := time.Now()
+	resp := s.handler.HandleXML(ctx, raw)
+	writeErr := s.writeResponse(conn, resp, utf16be)
+	if hasAudit {
 		status := statusACK
-		if strings.Contains(resp, `Status="NACK"`) {
+		if writeErr != nil {
+			status = "ERR"
+		} else if strings.Contains(resp, `Status="NACK"`) {
 			status = statusNACK
 		}
-		s.emitAudit(conn.RemoteAddr().String(), cmdName, status, time.Since(started), fileName, raw+" => "+resp, writeErr)
+		s.emitAudit("tx", peer, cmdName, status, time.Since(started), fileName, resp, writeErr)
 	}
 	return writeErr
 }

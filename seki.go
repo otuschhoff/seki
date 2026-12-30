@@ -310,8 +310,8 @@ func (d *Daemon) initHelperServer(cfg config.Config, logger *slog.Logger) {
 		d.helperSrv.SetAllowedPeers(allowed)
 	}
 	if d.auditTrail != nil {
-		d.helperSrv.SetAuditHook(func(peer, command, status string, dur time.Duration, file, payload string, opErr error) {
-			d.auditTrail.RecordBridgeEvent("helper_xml", "rx", peer, command, status, dur, file, 0, payload, opErr)
+		d.helperSrv.SetAuditHook(func(dir, peer, command, status string, dur time.Duration, file, payload string, opErr error) {
+			d.auditTrail.RecordBridgeEvent("helper_xml", dir, peer, command, status, dur, file, 0, payload, opErr)
 		})
 	}
 }

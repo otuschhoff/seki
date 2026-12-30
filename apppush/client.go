@@ -309,9 +309,9 @@ func (c *Client) SetAuditHook(fn AuditHook) {
 	c.auditHook.Store(&fn)
 }
 
-func (c *Client) emitAudit(command, status string, dur time.Duration, payload string, opErr error) {
+func (c *Client) emitAudit(dir, command, status string, dur time.Duration, payload string, opErr error) {
 	if ptr := c.auditHook.Load(); ptr != nil && *ptr != nil {
-		(*ptr)("tx", c.cfg.TargetAddr, command, status, dur, payload, opErr)
+		(*ptr)(dir, c.cfg.TargetAddr, command, status, dur, payload, opErr)
 	}
 }
 
@@ -319,17 +319,18 @@ func (c *Client) dialAndHandshake(ctx context.Context) (net.Conn, *bufio.Reader,
 	started := time.Now()
 	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
 	if err != nil {
-		c.emitAudit("connect", "ERR", time.Since(started), "", err)
+		c.emitAudit("tx", "connect", "ERR", time.Since(started), "", err)
 		return nil, nil, fmt.Errorf("dial LegacyBridge %s: %w", c.cfg.TargetAddr, err)
 	}
 	reader := bufio.NewReader(conn)
 	if c.connectFrame != "" {
+		c.emitAudit("tx", "handshake", "SENT", 0, c.connectFrame, nil)
 		if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
-			c.emitAudit("handshake", "ERR", time.Since(started), c.connectFrame, err)
+			c.emitAudit("rx", "handshake", "ERR", time.Since(started), "", err)
 			_ = conn.Close()
 			return nil, nil, fmt.Errorf("connect handshake with %s: %w", c.cfg.TargetAddr, err)
 		}
-		c.emitAudit("handshake", "ACK", time.Since(started), c.connectFrame, nil)
+		c.emitAudit("rx", "handshake", "ACK", time.Since(started), ackPrefix, nil)
 	}
 	c.logger.InfoContext(ctx, "connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 	return conn, reader, nil
@@ -350,9 +351,10 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			}
 		}
 
+		c.emitAudit("tx", "push_booking", "SENT", 0, record, nil)
 		started := time.Now()
 		if err := c.sendOne(ctx, conn, reader, record); err != nil {
-			c.emitAudit("push_booking", "ERR", time.Since(started), record, err)
+			c.emitAudit("rx", "push_booking", "ERR", time.Since(started), "", err)
 			c.pushErrorTotal.Add(1)
 			c.logger.WarnContext(ctx, "push booking failed; reconnecting", "err", err)
 			_ = conn.Close()
@@ -363,7 +365,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			}
 			continue
 		}
-		c.emitAudit("push_booking", "ACK", time.Since(started), record, nil)
+		c.emitAudit("rx", "push_booking", "ACK", time.Since(started), ackPrefix, nil)
 		c.pushedTotal.Add(1)
 		return conn, reader, true
 	}
