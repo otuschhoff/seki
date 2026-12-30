@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +13,11 @@ import (
 	"time"
 )
 
-const defaultSMTPPort = "25"
+const (
+	defaultSMTPPort = "25"
+	smtpDialTimeout = 10 * time.Second
+	smtpIOTimeout   = 20 * time.Second
+)
 
 type queuedDigestItem struct {
 	QueueID      int64
@@ -24,8 +29,9 @@ type queuedDigestItem struct {
 	Sender       string
 }
 
-// MailSender sends a single RFC 5322 email message (overridable in unit tests).
-type MailSender func(addr, from, to, subject, body string) error
+// MailSender sends a single RFC 5322 email message with context timeout support
+// (overridable in unit tests).
+type MailSender func(ctx context.Context, addr, from, to, subject, body string) error
 
 // DigestMailerComponent drains dbo.SAMMELEMAIL + dbo.SAMMELEMAILEMPFAENGER,
 // batches pending absence and time-correction notifications per recipient,
@@ -74,34 +80,25 @@ func (c *DigestMailerComponent) Run(ctx context.Context, dryRun bool, logger *sl
 	}
 
 	sent := 0
+	var deliveredIDs []int64
 	for _, recID := range order {
-		batch := byRecipient[recID]
-		if len(batch) == 0 {
-			continue
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return RunResult{Items: sent}, fmt.Errorf("digest_mailer canceled: %w", ctxErr)
 		}
-		to := strings.TrimSpace(batch[0].RecipientStr)
-		if to == "" {
-			logger.WarnContext(ctx, "skipping digest for web user without email address", "wbid", recID, "items", len(batch))
-			continue
+		ids, didSend, sendErr := c.deliverRecipientBatch(ctx, recID, byRecipient[recID], dryRun, logger)
+		if sendErr != nil {
+			return RunResult{Items: sent}, sendErr
 		}
-		from := strings.TrimSpace(c.cfg.From)
-		if from == "" {
-			from = strings.TrimSpace(batch[0].Sender)
-		}
-		body := formatDigestBody(batch)
-		if dryRun {
-			logger.InfoContext(ctx, "digest_mailer dry-run would send email", "to", to, "items", len(batch))
+		if didSend {
 			sent++
-			continue
+			deliveredIDs = append(deliveredIDs, ids...)
 		}
-		if err := c.sender(c.cfg.SMTPAddr, from, to, c.cfg.Subject, body); err != nil {
-			return RunResult{Items: sent}, fmt.Errorf("send digest to %s: %w", to, err)
-		}
-		sent++
 	}
 
-	if !dryRun {
-		if err := c.clearQueue(ctx); err != nil {
+	if !dryRun && len(deliveredIDs) > 0 {
+		// Delete only the exact queue IDs we delivered so notifications inserted
+		// concurrently by the web portal during SMTP I/O are never lost.
+		if err := c.deleteProcessedIDs(ctx, deliveredIDs); err != nil {
 			return RunResult{Items: sent}, err
 		}
 	}
@@ -113,6 +110,39 @@ func (c *DigestMailerComponent) Run(ctx context.Context, dryRun bool, logger *sl
 		Items:   sent,
 		Summary: fmt.Sprintf("%s %d digest email(s) covering %d queued notification(s)", verb, sent, len(items)),
 	}, nil
+}
+
+func (c *DigestMailerComponent) deliverRecipientBatch(
+	ctx context.Context,
+	recID int,
+	batch []queuedDigestItem,
+	dryRun bool,
+	logger *slog.Logger,
+) ([]int64, bool, error) {
+	if len(batch) == 0 {
+		return nil, false, nil
+	}
+	to := strings.TrimSpace(batch[0].RecipientStr)
+	if to == "" {
+		logger.WarnContext(ctx, "skipping digest for web user without email address", "wbid", recID, "items", len(batch))
+		return nil, false, nil
+	}
+	from := strings.TrimSpace(c.cfg.From)
+	if from == "" {
+		from = strings.TrimSpace(batch[0].Sender)
+	}
+	if dryRun {
+		logger.InfoContext(ctx, "digest_mailer dry-run would send email", "to", to, "items", len(batch))
+		return nil, true, nil
+	}
+	if err := c.sender(ctx, c.cfg.SMTPAddr, from, to, c.cfg.Subject, formatDigestBody(batch)); err != nil {
+		return nil, false, fmt.Errorf("send digest to %s: %w", to, err)
+	}
+	ids := make([]int64, 0, len(batch))
+	for _, it := range batch {
+		ids = append(ids, it.QueueID)
+	}
+	return ids, true, nil
 }
 
 func (c *DigestMailerComponent) loadQueuedItems(ctx context.Context) ([]queuedDigestItem, error) {
@@ -157,11 +187,23 @@ func (c *DigestMailerComponent) loadQueuedItems(ctx context.Context) ([]queuedDi
 	return out, nil
 }
 
-func (c *DigestMailerComponent) clearQueue(ctx context.Context) error {
-	if err := execTraced(ctx, c.sql, "DigestMailer.ClearRecipients", `DELETE FROM dbo.SAMMELEMAILEMPFAENGER`); err != nil {
-		return err
+func (c *DigestMailerComponent) deleteProcessedIDs(ctx context.Context, ids []int64) error {
+	seen := make(map[int64]bool, len(ids))
+	const delRecipQ = `DELETE FROM dbo.SAMMELEMAILEMPFAENGER WHERE sammelEmailId = @id`
+	const delMailQ = `DELETE FROM dbo.SAMMELEMAIL WHERE id = @id`
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if err := execTraced(ctx, c.sql, "DigestMailer.DeleteRecipients", delRecipQ, sql.Named("id", id)); err != nil {
+			return err
+		}
+		if err := execTraced(ctx, c.sql, "DigestMailer.DeleteQueueItem", delMailQ, sql.Named("id", id)); err != nil {
+			return err
+		}
 	}
-	return execTraced(ctx, c.sql, "DigestMailer.ClearQueue", `DELETE FROM dbo.SAMMELEMAIL`)
+	return nil
 }
 
 func formatDigestBody(items []queuedDigestItem) string {
@@ -178,27 +220,41 @@ func formatDigestBody(items []queuedDigestItem) string {
 	return b.String()
 }
 
-func (c *DigestMailerComponent) defaultSendMail(addr, from, to, subject, body string) error {
+func (c *DigestMailerComponent) dialSMTPClient(ctx context.Context, addr string) (*smtp.Client, string, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
-		return errors.New("digest_mailer.smtp_addr is not configured")
+		return nil, "", errors.New("digest_mailer.smtp_addr is not configured")
 	}
 	if !strings.Contains(addr, ":") {
 		addr = net.JoinHostPort(addr, defaultSMTPPort)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("parse smtp_addr %q: %w", addr, err)
+		return nil, "", fmt.Errorf("parse smtp_addr %q: %w", addr, err)
 	}
-	cleanFrom := sanitizeHeader(from)
-	cleanTo := sanitizeHeader(to)
-	cleanSubj := sanitizeHeader(subject)
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		cleanFrom, cleanTo, cleanSubj, body)
-
-	cl, err := smtp.Dial(addr)
+	dialer := &net.Dialer{Timeout: smtpDialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("dial smtp %s: %w", addr, err)
+		return nil, "", fmt.Errorf("dial smtp %s: %w", addr, err)
+	}
+	deadline := time.Now().Add(smtpIOTimeout)
+	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(deadline) {
+		deadline = ctxDL
+	}
+	_ = conn.SetDeadline(deadline)
+
+	cl, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return nil, "", fmt.Errorf("init smtp client %s: %w", addr, err)
+	}
+	return cl, host, nil
+}
+
+func (c *DigestMailerComponent) defaultSendMail(ctx context.Context, addr, from, to, subject, body string) error {
+	cl, host, err := c.dialSMTPClient(ctx, addr)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = cl.Close() }()
 
@@ -215,6 +271,11 @@ func (c *DigestMailerComponent) defaultSendMail(addr, from, to, subject, body st
 			return fmt.Errorf("smtp auth: %w", authErr)
 		}
 	}
+	cleanFrom := sanitizeHeader(from)
+	cleanTo := sanitizeHeader(to)
+	cleanSubj := sanitizeHeader(subject)
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+		cleanFrom, cleanTo, cleanSubj, body)
 	if mailErr := cl.Mail(cleanFrom); mailErr != nil {
 		return fmt.Errorf("smtp MAIL FROM: %w", mailErr)
 	}

@@ -212,6 +212,7 @@ type monthAccountRow struct {
 	MonthVal  float64
 	CorrVal   float64
 	Exists    bool
+	Dirty     bool
 }
 
 // TariffCalcComponent drains dbo.TARIFBEARBEITUNGEN, evaluates TARIFEINSTELLUNGEN
@@ -271,6 +272,9 @@ func (c *TariffCalcComponent) Run(ctx context.Context, dryRun bool, logger *slog
 
 	processed := 0
 	for _, item := range items {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return RunResult{Items: processed}, fmt.Errorf("tariff_calc canceled: %w", ctxErr)
+		}
 		if err := c.processQueueItem(ctx, item, rulesByTariff, macroByTariff, settingsByTariff, holidays, dryRun, logger); err != nil {
 			return RunResult{Items: processed}, err
 		}
@@ -519,7 +523,9 @@ func (c *TariffCalcComponent) processQueueItem(
 			carrySet[st.AccountID] = true
 		}
 	}
-	applyDailyAndMonthlyRules(item.Day, dayEnv.Accounts, carrySet, curRows, prevRows, rulesByTariff, tariffID)
+	if err := applyDailyAndMonthlyRules(item.Day, dayEnv.Accounts, carrySet, curRows, prevRows, rulesByTariff, tariffID); err != nil {
+		return err
+	}
 
 	if dryRun {
 		if logger != nil {
@@ -537,6 +543,66 @@ func (c *TariffCalcComponent) processQueueItem(
 	return c.deleteQueueItem(ctx, item)
 }
 
+func hasNonZeroDailyValues(days [maxDaysInMonth + 1]float64) bool {
+	for d := 1; d <= maxDaysInMonth; d++ {
+		if math.Abs(days[d]) > floatEpsilon {
+			return true
+		}
+	}
+	return false
+}
+
+func seedMonthlyAccountValues(
+	carrySet map[string]bool,
+	curRows map[string]*monthAccountRow,
+	prevRows map[string]float64,
+) map[string]float64 {
+	monthVals := make(map[string]float64, len(curRows)+len(prevRows))
+	for acctID, prevVal := range prevRows {
+		if !carrySet[acctID] {
+			continue
+		}
+		row := curRows[acctID]
+		if row == nil {
+			row = &monthAccountRow{AccountID: acctID, Dirty: true}
+			curRows[acctID] = row
+		}
+		if math.Abs(row.CarryIn-prevVal) > floatEpsilon {
+			row.CarryIn = prevVal
+			row.Dirty = true
+		}
+		monthVals[acctID] = prevVal
+	}
+	for acctID, row := range curRows {
+		if carrySet[acctID] {
+			monthVals[acctID] = row.CarryIn
+			continue
+		}
+		// Special case: operator-entered monthly input accounts (e.g. balance
+		// corrections or monthly cap inputs) store their value solely in ZWM
+		// with all ZWT01..31 cells at 00:00. Preserve MonthVal when no daily
+		// buckets exist for that account.
+		if row.Exists && !hasNonZeroDailyValues(row.Days) && math.Abs(row.MonthVal) > floatEpsilon {
+			monthVals[acctID] = row.MonthVal
+			continue
+		}
+		sum := 0.0
+		for d := 1; d <= maxDaysInMonth; d++ {
+			sum += row.Days[d]
+		}
+		if math.Abs(row.MonthVal-sum) > floatEpsilon {
+			row.MonthVal = sum
+			row.Dirty = true
+		}
+		monthVals[acctID] = sum
+	}
+	return monthVals
+}
+
+// applyDailyAndMonthlyRules writes the evaluated daily account deltas into
+// curRows[acct].Days[dom], seeds previous-month carry-over accounts, preserves
+// manual monthly input accounts, executes Phase C monthly TARIFLOGIK rules,
+// and marks changed rows Dirty.
 func applyDailyAndMonthlyRules(
 	day time.Time,
 	dailyAccts map[string]float64,
@@ -545,53 +611,37 @@ func applyDailyAndMonthlyRules(
 	prevRows map[string]float64,
 	rulesByTariff map[int][]TariffRule,
 	tariffID int,
-) {
+) error {
 	dom := day.Day()
 	for acctID, val := range dailyAccts {
 		row := curRows[acctID]
 		if row == nil {
-			row = &monthAccountRow{AccountID: acctID}
+			row = &monthAccountRow{AccountID: acctID, Dirty: true}
 			curRows[acctID] = row
 		}
-		row.Days[dom] = val
+		if math.Abs(row.Days[dom]-val) > floatEpsilon {
+			row.Days[dom] = val
+			row.Dirty = true
+		}
 	}
 
-	// Compute monthly totals prior to C* rules and seed carry-over accounts from previous month.
-	monthVals := make(map[string]float64, len(curRows)+len(prevRows))
-	for acctID, prevVal := range prevRows {
-		if carrySet[acctID] {
-			row := curRows[acctID]
-			if row == nil {
-				row = &monthAccountRow{AccountID: acctID}
-				curRows[acctID] = row
-			}
-			row.CarryIn = prevVal
-			monthVals[acctID] = prevVal
-		}
+	monthEnv := &TariffEnv{Date: day, Accounts: seedMonthlyAccountValues(carrySet, curRows, prevRows)}
+	if err := EvaluateTariffPhase('C', rulesByTariff, tariffID, monthEnv); err != nil {
+		return fmt.Errorf("tariff %d monthly phase: %w", tariffID, err)
 	}
-	for acctID, row := range curRows {
-		if carrySet[acctID] {
-			monthVals[acctID] = row.CarryIn
-			continue
-		}
-		sum := 0.0
-		for d := 1; d <= maxDaysInMonth; d++ {
-			sum += row.Days[d]
-		}
-		row.MonthVal = sum
-		monthVals[acctID] = sum
-	}
-
-	monthEnv := &TariffEnv{Date: day, Accounts: monthVals}
-	_ = EvaluateTariffPhase('C', rulesByTariff, tariffID, monthEnv)
 	for acctID, v := range monthEnv.Accounts {
 		row := curRows[acctID]
 		if row == nil {
-			row = &monthAccountRow{AccountID: acctID}
+			row = &monthAccountRow{AccountID: acctID, MonthVal: v, Dirty: true}
 			curRows[acctID] = row
+			continue
 		}
-		row.MonthVal = v
+		if math.Abs(row.MonthVal-v) > floatEpsilon {
+			row.MonthVal = v
+			row.Dirty = true
+		}
 	}
+	return nil
 }
 
 func (c *TariffCalcComponent) lookupEmployeeTariff(ctx context.Context, finr, penr int, day time.Time) (int, int, error) {
@@ -637,9 +687,13 @@ func (c *TariffCalcComponent) loadDayBucketInput(ctx context.Context, item tarif
 	const buQ = `SELECT COALESCE(BUSOLL,'00:00'), COALESCE(BUIST,'00:00')
 		FROM dbo.BUCHUNGEN WHERE BUFINR = @finr AND BUPENR = @penr AND BUTAG = @tag`
 	var sollStr, istStr string
-	if buErr := db.QueryRowContext(qCtx, buQ,
+	buErr := db.QueryRowContext(qCtx, buQ,
 		sql.Named("finr", item.CompanyID), sql.Named("penr", item.EmployeeNo), sql.Named("tag", item.Day),
-	).Scan(&sollStr, &istStr); buErr == nil {
+	).Scan(&sollStr, &istStr)
+	if buErr != nil && !errors.Is(buErr, sql.ErrNoRows) {
+		return DayBucketInput{}, fmt.Errorf("query BUCHUNGEN for tariff: %w", buErr)
+	}
+	if buErr == nil {
 		in.TargetMin, _ = ParseHHMM(sollStr)
 		in.ActualMin, _ = ParseHHMM(istStr)
 	}
@@ -647,10 +701,14 @@ func (c *TariffCalcComponent) loadDayBucketInput(ctx context.Context, item tarif
 	const pkQ = `SELECT COALESCE(LTRIM(RTRIM(PKBS1)),''), COALESCE(LTRIM(RTRIM(PKBS2)),'')
 		FROM dbo.PERSONENKALENDER WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum`
 	var bs1, bs2 string
-	if pkErr := db.QueryRowContext(qCtx, pkQ,
+	pkErr := db.QueryRowContext(qCtx, pkQ,
 		sql.Named("finr", item.CompanyID), sql.Named("penr", item.EmployeeNo),
 		sql.Named("datum", item.Day.Format(dayDateLayout)),
-	).Scan(&bs1, &bs2); pkErr == nil {
+	).Scan(&bs1, &bs2)
+	if pkErr != nil && !errors.Is(pkErr, sql.ErrNoRows) {
+		return DayBucketInput{}, fmt.Errorf("query PERSONENKALENDER for tariff: %w", pkErr)
+	}
+	if pkErr == nil {
 		if bs1 != "" {
 			in.CalendarKeys = append(in.CalendarKeys, bs1)
 		}
@@ -794,6 +852,9 @@ func (c *TariffCalcComponent) persistMonthAccounts(ctx context.Context, finr, pe
 	firstWD := ISOWeekday(firstDay)
 
 	for _, row := range curRows {
+		if row == nil || (row.Exists && !row.Dirty) {
+			continue
+		}
 		if err := c.upsertOneAccountRow(ctx, finr, penr, year, month, firstKW, firstWD, row); err != nil {
 			return err
 		}

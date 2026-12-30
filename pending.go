@@ -627,7 +627,22 @@ func (h helperAdapter) ReadOrderStatus(client, stream, orderID string) (orders.O
 }
 
 func (h helperAdapter) ListOrders(client, stream string) []orders.Order {
-	return h.d.manager.ListOrders(client, stream)
+	base := h.d.manager.ListOrders(client, stream)
+	staged := h.d.ListPendingChanges("")
+	if len(staged) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	for _, o := range base {
+		seen[o.ID] = true
+	}
+	out := append([]orders.Order(nil), base...)
+	for _, ch := range staged {
+		if ch.Source == sourceHelperXML && !seen[ch.ID] {
+			out = append(out, pendingToHelperOrder(client, stream, ch))
+		}
+	}
+	return out
 }
 
 func (h helperAdapter) DeleteOrderFile(client, stream string) error {

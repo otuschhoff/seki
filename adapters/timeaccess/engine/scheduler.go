@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -15,12 +16,13 @@ import (
 )
 
 const (
-	supervisorTick  = 1 * time.Second
-	maxRunHistory   = 50
-	microsPerMilli  = 1000.0
-	triggerSchedule = "schedule"
-	triggerManual   = "manual"
-	triggerEvent    = "event"
+	supervisorTick    = 1 * time.Second
+	defaultRunTimeout = 10 * time.Minute
+	maxRunHistory     = 50
+	microsPerMilli    = 1000.0
+	triggerSchedule   = "schedule"
+	triggerManual     = "manual"
+	triggerEvent      = "event"
 
 	statusIdle   = "idle"
 	statusOK     = "ok"
@@ -312,11 +314,39 @@ func (e *Engine) NotifyEvent(ctx context.Context, id string) {
 	})
 }
 
+func runComponentSafe(ctx context.Context, comp Component, dryRun bool, logger *slog.Logger) (RunResult, error) {
+	var (
+		res RunResult
+		err error
+	)
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := string(debug.Stack())
+				logger.ErrorContext(ctx, "component panicked during execution", "panic", rec, "stack", stack)
+				err = fmt.Errorf("panic in component %s: %v", comp.ID(), rec)
+			}
+		}()
+		res, err = comp.Run(ctx, dryRun, logger)
+	}()
+	if err != nil {
+		return res, fmt.Errorf("component %s: %w", comp.ID(), err)
+	}
+	return res, nil
+}
+
 func (e *Engine) executeJob(ctx context.Context, job *managedJob, trigger string, dryRun bool) (JobRun, error) {
 	if !job.runMu.TryLock() {
 		return JobRun{}, fmt.Errorf("%w: %s", ErrComponentBusy, job.comp.ID())
 	}
 	defer job.runMu.Unlock()
+
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		runCtx, cancel = context.WithTimeout(ctx, defaultRunTimeout)
+		defer cancel()
+	}
 
 	startedAt := e.clock().UTC()
 	job.mu.Lock()
@@ -324,7 +354,7 @@ func (e *Engine) executeJob(ctx context.Context, job *managedJob, trigger string
 	logger := job.logger
 	job.mu.Unlock()
 
-	res, err := job.comp.Run(ctx, dryRun, logger)
+	res, err := runComponentSafe(runCtx, job.comp, dryRun, logger)
 	elapsed := e.clock().UTC().Sub(startedAt)
 	durMs := float64(elapsed.Microseconds()) / microsPerMilli
 

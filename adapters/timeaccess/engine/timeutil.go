@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	zeroHHMM       = "00:00"
 	minutesPerHour = 60
 	hoursPerDay    = 24
 	minutesPerDay  = hoursPerDay * minutesPerHour
@@ -109,7 +110,7 @@ func ParseTariffValue(s string) float64 {
 // rounded to the nearest minute, matching dbo.ZEITKONTENWERTE formatting.
 func FormatTariffValue(hours float64) string {
 	if math.IsNaN(hours) || math.IsInf(hours, 0) {
-		return "00:00"
+		return zeroHHMM
 	}
 	mins := int(math.Round(hours * float64(minutesPerHour)))
 	return FormatSignedHHMM(mins)

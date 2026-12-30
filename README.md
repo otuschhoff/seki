@@ -8,19 +8,25 @@ Pure-Go (`CGO_ENABLED=0`) service, CLI, and composable library for managing door
 
 See [PROTOCOL.md](PROTOCOL.md) for the complete wire-level specification (`UDP :30464` TermProto-compatible DataBlocks & commands, `TCP :3001` Helper XML, `TCP :3005` UTF-16BE booking push, and staging/audit file encodings).
 
-## Architecture (Composable Library + `sekid` Service + `sekictl` CLI)
+## Architecture (Composable Library + Unified `seki` Multicall Binary)
 
-- **Service daemon (`cmd/sekid`):** Runs as a Linux `systemd` (`Type=notify` + watchdog) or native Windows Service (`golang.org/x/sys/windows/svc`). Supports OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`) and **zero staging/TCP serdes** (native in-memory Go structs directly to `termproto.Engine`).
-- **Management CLI (`cmd/sekictl`):** Cobra CLI talking to `sekid` over the local socket/named pipe (`badge`, `group`, `terminal`, `door`, `orders`, `db`, `config`, `check [preflight|daemon|terminal|db|influx]`, `audit`, `monitor`, `debug [pcap|record|simulate]`). Uses `github.com/otuschhoff/tblx` for table rendering, sorting/filtering (`--sort`, `--hide-col`, `--order-col`), and `--output-csv`, `--output-json`, `--output-xlsx`, `--output-jsonl`, and `--output-html` exports.
-- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and legacy LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
+- **Unified multicall binary (`cmd/seki`):** Consolidates the service daemon, optional embedded HTTPS admin UI, and management CLI into a single static binary (`seki` / `seki.exe`). Supports Linux `systemd` (`Type=notify` + watchdog) and native Windows Service (`golang.org/x/sys/windows/svc`), OS logging (Windows Event Log / journald), separate RFC 5424 syslog (`udp`, `tcp`, `unix`), local management IPC (Unix socket `/run/seki/sekid.sock` or Windows Named Pipe `\\.\pipe\sekid`), and optional integrated TimeAccess SQL adapter (`--bridge-config`) with durable offline catch-up buffering (`BufferedStore`):
+  - `seki serve [--config ...] [--bridge-config ...] [--web-config ...]` — runs the TermProto daemon, SQL bridge, modular `TimeEngine`, Control IPC, and (when `--web-config` is supplied) the embedded HTTPS `sekiweb` console in-process.
+  - `seki web [init-config|validate-config]` — runs the web console standalone or manages its configuration.
+  - `seki <subcommand>` — runs all management CLI commands (`badge`, `group`, `terminal`, `door`, `orders`, `pending`, `mode`, `jobs`, `db`, `config`, `check`, `audit`, `monitor`, `debug`) with `github.com/otuschhoff/tblx` table rendering and CSV/JSON/XLSX/JSONL/HTML exports.
+  - **Symlink / hardlink aliases:** Invoking `seki` via a symlink or NTFS hardlink named `sekid(.exe)`, `sekiweb(.exe)`, or `sekictl(.exe)` dispatches automatically via `argv[0]`. *(On Windows, prefer file symlinks over hardlinks if you use rename-before-replace upgrades.)*
+- **Modular `TimeEngine` (`adapters/timeaccess/engine`):** Eight independently toggleable SQL time-attendance & workflow components — **all disabled by default** — each with per-component `enabled`, `dry_run` shadow mode, independent schedules (`interval`, `daily_times`, `window_start`/`window_end`, `weekdays`), manual on-demand triggers, dedicated `slog` component logger + `log_level` override, panic recovery, and a bounded 50-run history ring (`seki jobs list|enable|disable|config|run|history` and `sekiweb` **Engine Jobs**):
+  - `pc_clock` (`dbo.STEMPELUNGEN` poller + validation + `dbo.STEMPELFEHLER`), `day_calc` (`BUCHUNGEN`/`BUPAUSEN`/`TAGESPLAENE`/`RUNDUNGEN` with in-run rule caching & `ARBEITSPLAENE` fallback), `tariff_calc` (`TARIFEINSTELLUNGEN` + `TARIFLOGIK` DSL → `ZEITKONTENWERTE`, preserving manual monthly `ZWM` overrides & dirty-row persistence), `target_check` (nightly target-time backfill, holiday sync, and table deduplication/pruning), `portal_workflow` (`ANTRAEGE` & `BUCHUNGSANTRAEGE`), `digest_mailer` (context-bounded SMTP digests with race-safe per-ID queue deletion), `badge_export` (atomic CSV export), and `sync_trigger` (`FLAGS 5555/5556` & `AUSWEISWARTESCHLANGE`).
+- **Root library (`package seki`):** Composable `seki.Daemon` with functional options (`WithLogger`, `WithReadOnly`, `WithTerminalMode`, `WithBookingSink`, `WithAppPush`, `WithHelperServer`, `WithInfluxDB`, `WithShutdownTimeout`), direct native methods (`SendBatches`, `BroadcastCommit`, `SyncDateTime`, `SyncDST`), and LegacyBridge methods (`SubmitOrder`, `ReadOrderStatus`).
 - **Reusable subpackages:**
   - `termproto` — Exact big-endian TermProto-compatible UDP `DataBlock` codec (`Decode`/`Encode`/`EncodeTo`), per-terminal actor goroutines, direct controller-parallel `SendBatches`/`SyncDateTime`/`SyncDST`/`BroadcastCommit`, and graceful `Offline`-mode shutdown.
-  - `adapters/timeaccess` — Adapter for TimeAccess `TimeAccess`: SQL store, crash-safe local `BufferedStore` catch-up spool, direct native `InMemoryTransport` (`DirectProvisioner`), and LegacyBridge-compatible `NetworkTransport` (TCP `:3001`/`:3005` + `SEND.REC`/`PARA.rec`/`ZUTRITT.*`).
-  - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows) + live NDJSON event streaming (`sekictl monitor`).
-  - `recorder`, `audit` — Rotating, storage-bounded raw UDP I/O recording and persistent daily UTC audit trails (`config-YYYY-MM-DD.ndjson`, `terminal-YYYY-MM-DD.ndjson`).
+  - `adapters/timeaccess` & `adapters/timeaccess/engine` — TimeAccess SQL store, crash-safe `BufferedStore`, direct native `InMemoryTransport`, LegacyBridge `NetworkTransport`, and the 8 modular `TimeEngine` components.
+  - `control` — Local HTTP+JSON management IPC server & client (Unix domain socket on Linux/macOS, ACL-restricted Windows Named Pipe on Windows) + live NDJSON event streaming (`seki monitor`).
+  - `recorder`, `audit` — Rotating, storage-bounded raw UDP I/O recording and persistent daily UTC audit trails (`config`, `terminal`, `sql`, `bridge`).
+  - `web` — Embedded Svelte 5 SPA + HTTPS BFF with SPNEGO/OIDC authentication, RBAC, CSRF protection, and SSE live streaming.
   - `logging` — Console/journald, Windows Event Log, and separate RFC 5424 syslog `slog.Handler`.
   - `influx` — Optional pure-Go InfluxDB v2 Line Protocol HTTP sender (`/api/v2/write`, token via `influxdb.token` or `SEKI_INFLUX_TOKEN`).
-  - `orders`, `helperxml`, `apppush` — LegacyBridge-compatible staging and stream protocols (`TCP :3001` UTF-16BE Helper XML, `TCP :3005` UTF-16BE booking push + spool, `SEND.REC`/`PARA.rec`/`ZUTRITT.*` splitter & order store) for network interoperability.
+  - `orders`, `helperxml`, `apppush` — LegacyBridge-compatible staging and stream protocols (`TCP :3001` UTF-16BE Helper XML with peer-IP allowlist, `TCP :3005` UTF-16BE booking push + spool, `SEND.REC`/`PARA.rec`/`ZUTRITT.*` splitter & order store).
   - `config`, `charset`, `pcapverify`, `sim` — Config/INI import, ISO-8859-1/DIN 66003/UTF-16 codecs, `.pcap`/`.pcapng` verifier, and UDP terminal simulator.
 
 ## Embedding as a Go Library
@@ -50,18 +56,24 @@ if err := daemon.Run(ctx); err != nil {
 # Run tests with race detector
 make test
 
-# Build static Linux & Windows binaries (sekid + sekictl)
+# Build static Linux & Windows unified seki binaries
 make build
 
 # Generate & validate default STREAM01 config (JSON or YAML)
-./bin/sekictl config init --out seki.yaml
-./bin/sekictl config validate --config seki.yaml
+./bin/seki config init --out seki.yaml
+./bin/seki config validate --config seki.yaml
 
 # Verify captured UDP 30464 traffic byte-for-byte
-./bin/sekictl debug pcap re-encode --file capture.pcapng --port 30464
+./bin/seki debug pcap re-encode --file capture.pcapng --port 30464
 
-# Run daemon standalone in foreground (no systemd / Windows Service required)
-./bin/sekid -f --config seki.json --bridge-config timeaccess.json --read-only-terminals
+# Run unified daemon + embedded HTTPS web UI in foreground
+./bin/seki serve -f --config seki.yaml --bridge-config timeaccess.yaml --web-config sekiweb.yaml --terminal-mode manual-confirm
+
+# Inspect & control modular TimeEngine components (all disabled by default)
+./bin/seki jobs list
+./bin/seki jobs run day_calc --dry-run
+./bin/seki jobs enable tariff_calc --dry-run
+./bin/seki jobs history tariff_calc
 
 # Inspect live daemon, terminals, TimeAccess DB health, and real-time events via sekictl
 ./bin/sekictl check daemon

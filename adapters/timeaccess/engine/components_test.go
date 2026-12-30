@@ -139,7 +139,7 @@ func TestDigestMailerGroupsByRecipientAndClearsQueue(t *testing.T) {
 		Subject:  "Digest",
 	})
 	var sentBodies []string
-	comp.sender = func(_, _, to, _, body string) error {
+	comp.sender = func(_ context.Context, _, _, to, _, body string) error {
 		if to != "mgr@example.com" {
 			t.Errorf("unexpected recipient %q", to)
 		}
@@ -154,8 +154,14 @@ func TestDigestMailerGroupsByRecipientAndClearsQueue(t *testing.T) {
 	if !strings.Contains(sentBodies[0], "Absence request #501") || !strings.Contains(sentBodies[0], "Booking correction request #502") {
 		t.Fatalf("unexpected digest body: %q", sentBodies[0])
 	}
-	if len(h.execs) != 2 {
-		t.Fatalf("expected 2 queue DELETE execs, got %d", len(h.execs))
+	// 2 delivered QueueIDs -> 2 pairs of per-ID DELETE statements (never blanket table truncate!).
+	if len(h.execs) != 4 {
+		t.Fatalf("expected 4 per-ID queue DELETE execs, got %d", len(h.execs))
+	}
+	for _, q := range h.execs {
+		if !strings.Contains(q, "WHERE") {
+			t.Fatalf("expected race-safe WHERE clause on queue delete, got %q", q)
+		}
 	}
 }
 

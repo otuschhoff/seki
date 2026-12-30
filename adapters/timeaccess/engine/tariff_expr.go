@@ -198,30 +198,21 @@ func scanOneToken(s string, i int) (exprToken, int, error) {
 	case '+', '-', '*', '/', '=':
 		return exprToken{kind: tokOp, text: s[i : i+1]}, i + 1, nil
 	case '<', '>':
-		return scanComparisonToken(s, i), nextCompPos(s, i), nil
+		tok, next := scanComparisonToken(s, i)
+		return tok, next, nil
 	default:
 		return scanNumOrIdent(s, i)
 	}
 }
 
-func scanComparisonToken(s string, i int) exprToken {
+func scanComparisonToken(s string, i int) (exprToken, int) {
 	if i+1 < len(s) {
 		two := s[i : i+twoCharOpLen]
 		if two == "<=" || two == ">=" || two == "<>" {
-			return exprToken{kind: tokOp, text: two}
+			return exprToken{kind: tokOp, text: two}, i + twoCharOpLen
 		}
 	}
-	return exprToken{kind: tokOp, text: s[i : i+1]}
-}
-
-func nextCompPos(s string, i int) int {
-	if i+1 < len(s) {
-		two := s[i : i+twoCharOpLen]
-		if two == "<=" || two == ">=" || two == "<>" {
-			return i + twoCharOpLen
-		}
-	}
-	return i + 1
+	return exprToken{kind: tokOp, text: s[i : i+1]}, i + 1
 }
 
 func scanNumOrIdent(s string, i int) (exprToken, int, error) {

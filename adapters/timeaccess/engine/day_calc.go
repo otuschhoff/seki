@@ -301,6 +301,26 @@ func firstNonEmpty(a, b string) string {
 	return strings.TrimSpace(b)
 }
 
+type dayRuleCache struct {
+	mu         sync.Mutex
+	plans      map[string]DayPlan
+	breakRules map[int][]BreakRule
+	roundRules map[int][]RoundingRule
+	expiresAt  time.Time
+}
+
+const dayRuleCacheTTL = 30 * time.Second
+
+func (dc *dayRuleCache) resetIfExpired(now time.Time) {
+	if now.Before(dc.expiresAt) && dc.plans != nil {
+		return
+	}
+	dc.plans = make(map[string]DayPlan)
+	dc.breakRules = make(map[int][]BreakRule)
+	dc.roundRules = make(map[int][]RoundingRule)
+	dc.expiresAt = now.Add(dayRuleCacheTTL)
+}
+
 // DayCalcComponent computes daily dbo.BUCHUNGEN summaries and statutory
 // dbo.BUPAUSEN breaks from dbo.BUZEITEN, dbo.TAGESPLAENE, and dbo.PAUSEN.
 type DayCalcComponent struct {
@@ -309,6 +329,7 @@ type DayCalcComponent struct {
 	loc     *time.Location
 	noBreak map[string]bool
 	noAct   map[string]bool
+	cache   dayRuleCache
 
 	mu    sync.Mutex
 	queue []DayKey
@@ -399,6 +420,9 @@ func (c *DayCalcComponent) Run(ctx context.Context, dryRun bool, logger *slog.Lo
 
 	processed := 0
 	for _, k := range keys {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return RunResult{Items: processed}, fmt.Errorf("day_calc canceled: %w", ctxErr)
+		}
 		if err := c.RecalculateDay(ctx, k.CompanyID, k.EmployeeNo, k.Day, dryRun, logger); err != nil {
 			return RunResult{Items: processed}, err
 		}
@@ -527,16 +551,16 @@ func (c *DayCalcComponent) resolveEmployeeDayPlan(ctx context.Context, finr, pen
 	defer cancel()
 
 	started := time.Now()
-	const empQ = `SELECT TOP 1 COALESCE(PEWOCHE, 0)
+	const empQ = `SELECT TOP 1 COALESCE(PEWOCHE, 0), COALESCE(PEARBEIT, 0)
 		FROM dbo.PERSONAL
 		WHERE PEFINR = @finr AND PENR = @penr AND PEGUELTIG_AB <= @tag
 		ORDER BY PEGUELTIG_AB DESC`
-	var weekID int
+	var weekID, workPlanID int
 	err = db.QueryRowContext(qCtx, empQ,
 		sql.Named("finr", finr),
 		sql.Named("penr", penr),
 		sql.Named("tag", day),
-	).Scan(&weekID)
+	).Scan(&weekID, &workPlanID)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.sql.TraceSQL("DayCalc.EmpWeekPlan", empQ, started, 0, nil)
 		return 0, 0, 0, nil
@@ -544,6 +568,13 @@ func (c *DayCalcComponent) resolveEmployeeDayPlan(ctx context.Context, finr, pen
 	c.sql.TraceSQL("DayCalc.EmpWeekPlan", empQ, started, 1, err)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("query PERSONAL.PEWOCHE: %w", err)
+	}
+	if weekID <= 0 && workPlanID > 0 {
+		// Fallback to rotating multi-week ARBEITSPLAENE when PEWOCHE is unset.
+		weekID, err = c.resolveRotatingWeekPlan(ctx, workPlanID, day)
+		if err != nil {
+			return 0, 0, 0, err
+		}
 	}
 	if weekID <= 0 {
 		return 0, 0, 0, nil
@@ -598,10 +629,60 @@ func weekdayPlanColumn(wd time.Weekday) string {
 	}
 }
 
+func (c *DayCalcComponent) resolveRotatingWeekPlan(ctx context.Context, workPlanID int, day time.Time) (int, error) {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return 0, err
+	}
+	defer cancel()
+
+	started := time.Now()
+	const q = `SELECT ARWO FROM dbo.ARBEITSPLAENE
+		WHERE ARLNR = @id AND COALESCE(ARLKZ, 0) = 0
+		  AND ARGUELTIG = (
+			SELECT MAX(A2.ARGUELTIG) FROM dbo.ARBEITSPLAENE A2
+			WHERE A2.ARLNR = @id AND A2.ARGUELTIG <= @tag AND COALESCE(A2.ARLKZ, 0) = 0
+		  )
+		ORDER BY ARWOCHENR`
+	rows, err := db.QueryContext(qCtx, q, sql.Named("id", workPlanID), sql.Named("tag", day))
+	if err != nil {
+		c.sql.TraceSQL("DayCalc.RotatingPlan", q, started, 0, err)
+		return 0, fmt.Errorf("query ARBEITSPLAENE %d: %w", workPlanID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var weeks []int
+	for rows.Next() {
+		var w int
+		if scanErr := rows.Scan(&w); scanErr != nil {
+			return 0, fmt.Errorf("scan ARBEITSPLAENE: %w", scanErr)
+		}
+		weeks = append(weeks, w)
+	}
+	c.sql.TraceSQL("DayCalc.RotatingPlan", q, started, int64(len(weeks)), rows.Err())
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate ARBEITSPLAENE: %w", err)
+	}
+	if len(weeks) == 0 {
+		return 0, nil
+	}
+	_, isoWeek := day.ISOWeek()
+	return weeks[(isoWeek-1)%len(weeks)], nil
+}
+
 func (c *DayCalcComponent) loadDayPlan(ctx context.Context, planID int, day time.Time) (DayPlan, error) {
 	if planID <= 0 {
 		return DayPlan{FrameStartMin: -1, FrameEndMin: -1}, nil
 	}
+	cacheKey := fmt.Sprintf("%d:%s", planID, day.Format(dayDateLayout))
+	c.cache.mu.Lock()
+	c.cache.resetIfExpired(time.Now())
+	if cached, ok := c.cache.plans[cacheKey]; ok {
+		c.cache.mu.Unlock()
+		return cached, nil
+	}
+	c.cache.mu.Unlock()
+
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
 		return DayPlan{}, err
@@ -621,7 +702,11 @@ func (c *DayCalcComponent) loadDayPlan(ctx context.Context, planID int, day time
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.sql.TraceSQL("DayCalc.DayPlan", q, started, 0, nil)
-		return DayPlan{ID: planID, FrameStartMin: -1, FrameEndMin: -1}, nil
+		empty := DayPlan{ID: planID, FrameStartMin: -1, FrameEndMin: -1}
+		c.cache.mu.Lock()
+		c.cache.plans[cacheKey] = empty
+		c.cache.mu.Unlock()
+		return empty, nil
 	}
 	c.sql.TraceSQL("DayCalc.DayPlan", q, started, 1, err)
 	if err != nil {
@@ -636,6 +721,9 @@ func (c *DayCalcComponent) loadDayPlan(ctx context.Context, planID int, day time
 	if v, ok := ParseHHMM(rb); ok {
 		p.FrameEndMin = v
 	}
+	c.cache.mu.Lock()
+	c.cache.plans[cacheKey] = p
+	c.cache.mu.Unlock()
 	return p, nil
 }
 
@@ -694,7 +782,7 @@ func (c *DayCalcComponent) RecalculateDay(ctx context.Context, finr, penr int, d
 		return nil
 	}
 
-	if err := c.persistDayResult(ctx, finr, penr, day, out); err != nil {
+	if err := c.persistDayResult(ctx, finr, penr, day, intervals, out); err != nil {
 		return err
 	}
 	return c.queueTarifDay(ctx, finr, penr, day)
@@ -752,6 +840,14 @@ func (c *DayCalcComponent) loadBreakRules(ctx context.Context, groupID int) ([]B
 	if groupID <= 0 {
 		return nil, nil
 	}
+	c.cache.mu.Lock()
+	c.cache.resetIfExpired(time.Now())
+	if cached, ok := c.cache.breakRules[groupID]; ok {
+		c.cache.mu.Unlock()
+		return cached, nil
+	}
+	c.cache.mu.Unlock()
+
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
 		return nil, err
@@ -793,6 +889,9 @@ func (c *DayCalcComponent) loadBreakRules(ctx context.Context, groupID int) ([]B
 	if rerr != nil {
 		return nil, fmt.Errorf("iterate PAUSEN: %w", rerr)
 	}
+	c.cache.mu.Lock()
+	c.cache.breakRules[groupID] = out
+	c.cache.mu.Unlock()
 	return out, nil
 }
 
@@ -800,6 +899,14 @@ func (c *DayCalcComponent) loadRoundingRules(ctx context.Context, roundID int) (
 	if roundID <= 0 {
 		return nil, nil
 	}
+	c.cache.mu.Lock()
+	c.cache.resetIfExpired(time.Now())
+	if cached, ok := c.cache.roundRules[roundID]; ok {
+		c.cache.mu.Unlock()
+		return cached, nil
+	}
+	c.cache.mu.Unlock()
+
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
 		return nil, err
@@ -834,6 +941,9 @@ func (c *DayCalcComponent) loadRoundingRules(ctx context.Context, roundID int) (
 	if rerr != nil {
 		return nil, fmt.Errorf("iterate RUNDUNGEN: %w", rerr)
 	}
+	c.cache.mu.Lock()
+	c.cache.roundRules[roundID] = out
+	c.cache.mu.Unlock()
 	return out, nil
 }
 
@@ -869,7 +979,27 @@ func (c *DayCalcComponent) loadCalendarAbsence(ctx context.Context, finr, penr i
 	return full, half, nil
 }
 
-func (c *DayCalcComponent) persistDayResult(ctx context.Context, finr, penr int, day time.Time, out DayCalcOutput) error {
+func (c *DayCalcComponent) persistDayResult(ctx context.Context, finr, penr int, day time.Time, intervals []WorkInterval, out DayCalcOutput) error {
+	// Update interval BZIST/BZNV on dbo.BUZEITEN when recalculated values differ.
+	const updBzQ = `UPDATE dbo.BUZEITEN SET BZIST = @ist, BZNV = @nv
+		WHERE BZFINR = @finr AND BZPENR = @penr AND BZTAG = @tag AND BZLNR = @lnr`
+	for _, iv := range intervals {
+		newIst, hasIst := out.UpdatedActual[iv.SeqNo]
+		if !hasIst {
+			continue
+		}
+		newNV := out.UpdatedUncredit[iv.SeqNo]
+		if iv.Actual == newIst && newNV == zeroHHMM {
+			continue
+		}
+		if err := execTraced(ctx, c.sql, "DayCalc.UpdateInterval", updBzQ,
+			sql.Named("ist", newIst), sql.Named("nv", newNV),
+			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day), sql.Named("lnr", iv.SeqNo),
+		); err != nil {
+			return err
+		}
+	}
+
 	// Replace non-manual statutory breaks (BPM = 'A' or '') in dbo.BUPAUSEN.
 	const delBrkQ = `DELETE FROM dbo.BUPAUSEN
 		WHERE BPFINR = @finr AND BPPENR = @penr AND BPTAG = @tag AND COALESCE(BPM, '') IN ('', 'A')`

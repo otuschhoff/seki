@@ -159,4 +159,14 @@ func TestManualConfirmStagingApproveRejectAndModeSwitch(t *testing.T) {
 	if got, ok := ha.ReadOrderStatus("test", "stream0", ""); !ok || got.ID != ord.ID || got.State != orders.StateFinishedOK {
 		t.Fatalf("ReadOrderStatus(latest): got=(%+v, %v)", got, ok)
 	}
+	listed := ha.ListOrders("test", "stream0")
+	foundStaged := false
+	for _, lo := range listed {
+		if lo.ID == ord.ID && lo.State == orders.StateFinishedOK {
+			foundStaged = true
+		}
+	}
+	if !foundStaged {
+		t.Fatalf("ListOrders missing staged helperxml order %q: %+v", ord.ID, listed)
+	}
 }

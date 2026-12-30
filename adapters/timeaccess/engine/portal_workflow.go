@@ -28,6 +28,7 @@ type absenceRequest struct {
 	Reason         string
 	SkipSat        bool
 	SkipSun        bool
+	SkipHoliday    bool
 }
 
 type bookingCorrectionRequest struct {
@@ -201,7 +202,7 @@ func (c *PortalWorkflowComponent) loadReadyAbsenceRequests(ctx context.Context) 
 	started := time.Now()
 	const q = `SELECT ANID, ANFINR, ANPENR, ANDATUMVON, ANDATUMBIS,
 		COALESCE(LTRIM(RTRIM(ANBUCHUNGSSCHLUESSEL)), ''), COALESCE(ANZIELEBENE, -100),
-		ANSTORNID, COALESCE(ANGRUND, ''), COALESCE(ANSAMSTAG, 0), COALESCE(ANSONNTAG, 0)
+		ANSTORNID, COALESCE(ANGRUND, ''), COALESCE(ANSAMSTAG, 0), COALESCE(ANSONNTAG, 0), COALESCE(ANFEIERTAG, 0)
 		FROM dbo.ANTRAEGE
 		WHERE ANAKTUELLEEBENE = @lvl
 		ORDER BY ANID`
@@ -216,16 +217,17 @@ func (c *PortalWorkflowComponent) loadReadyAbsenceRequests(ctx context.Context) 
 	for rows.Next() {
 		var r absenceRequest
 		var penr int64
-		var incSat, incSun bool
+		var incSat, incSun, incHol bool
 		if err := rows.Scan(
 			&r.ID, &r.CompanyID, &penr, &r.FromDate, &r.ToDate,
-			&r.BookingKey, &r.TargetLevel, &r.CancelTargetID, &r.Reason, &incSat, &incSun,
+			&r.BookingKey, &r.TargetLevel, &r.CancelTargetID, &r.Reason, &incSat, &incSun, &incHol,
 		); err != nil {
 			return nil, fmt.Errorf("scan ANTRAEGE: %w", err)
 		}
 		r.EmployeeNo = int(penr)
 		r.SkipSat = !incSat
 		r.SkipSun = !incSun
+		r.SkipHoliday = !incHol
 		out = append(out, r)
 	}
 	rerr := rows.Err()
@@ -236,13 +238,23 @@ func (c *PortalWorkflowComponent) loadReadyAbsenceRequests(ctx context.Context) 
 	return out, nil
 }
 
+func (c *PortalWorkflowComponent) shouldSkipAbsenceDay(ctx context.Context, r absenceRequest, d time.Time, isCancel bool) bool {
+	if (d.Weekday() == time.Saturday && r.SkipSat) || (d.Weekday() == time.Sunday && r.SkipSun) {
+		return true
+	}
+	return !isCancel && r.SkipHoliday && c.isCalendarHoliday(ctx, r.CompanyID, r.EmployeeNo, d)
+}
+
 func (c *PortalWorkflowComponent) applyOneAbsenceRequest(ctx context.Context, r absenceRequest, logger *slog.Logger) error {
 	isCancel := r.CancelTargetID.Valid && r.CancelTargetID.Int64 > 0
 	from := time.Date(r.FromDate.Year(), r.FromDate.Month(), r.FromDate.Day(), 0, 0, 0, 0, c.loc)
 	to := time.Date(r.ToDate.Year(), r.ToDate.Month(), r.ToDate.Day(), 0, 0, 0, 0, c.loc)
 
 	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
-		if (d.Weekday() == time.Saturday && r.SkipSat) || (d.Weekday() == time.Sunday && r.SkipSun) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("portal_workflow canceled: %w", ctxErr)
+		}
+		if c.shouldSkipAbsenceDay(ctx, r, d, isCancel) {
 			continue
 		}
 		pkKey := r.BookingKey
@@ -270,6 +282,23 @@ func (c *PortalWorkflowComponent) applyOneAbsenceRequest(ctx context.Context, r 
 		return err
 	}
 	return c.insertAbsenceHistory(ctx, r.ID, targetLvl, "Booked")
+}
+
+func (c *PortalWorkflowComponent) isCalendarHoliday(ctx context.Context, finr, penr int, day time.Time) bool {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return false
+	}
+	defer cancel()
+	const q = `SELECT COALESCE(LTRIM(RTRIM(PKBS1)), '') FROM dbo.PERSONENKALENDER
+		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum`
+	var bs string
+	if err := db.QueryRowContext(qCtx, q,
+		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("datum", day.Format(dayDateLayout)),
+	).Scan(&bs); err != nil {
+		return false
+	}
+	return strings.EqualFold(bs, "FG")
 }
 
 func (c *PortalWorkflowComponent) upsertCalendarKey(ctx context.Context, finr, penr int, day time.Time, key string) error {
@@ -378,6 +407,19 @@ func (c *PortalWorkflowComponent) applyOneBookingCorrection(ctx context.Context,
 		if err := c.dayCalc.RecalculateDay(ctx, r.CompanyID, r.EmployeeNo, r.Day, false, logger); err != nil {
 			return err
 		}
+	}
+	const clearErrQ = `UPDATE dbo.BUCHUNGEN SET BUFEHLER = 0
+		WHERE BUFINR = @finr AND BUPENR = @penr AND BUTAG = @tag
+		  AND NOT EXISTS (
+			SELECT 1 FROM dbo.BUCHUNGSANTRAEGE
+			WHERE BAFINR = @finr AND BAPENR = @penr AND BATAG = @tag
+			  AND BAAKTUELLEEBENE >= 0 AND BAID <> @id
+		  )`
+	if err := execTraced(ctx, c.sql, "Workflow.ClearDayError", clearErrQ,
+		sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo),
+		sql.Named("tag", r.Day), sql.Named("id", r.ID),
+	); err != nil {
+		return err
 	}
 
 	const updQ = `UPDATE dbo.BUCHUNGSANTRAEGE SET BAAKTUELLEEBENE = @lvl WHERE BAID = @id`
@@ -501,7 +543,7 @@ func (c *PortalWorkflowComponent) applyPauseEdit(ctx context.Context, r bookingC
 	if pe.Deleted {
 		lkz = 1
 	}
-	dur := "00:00"
+	dur := zeroHHMM
 	if fMin, ok1 := ParseHHMM(pe.FromHHMM); ok1 {
 		if tMin, ok2 := ParseHHMM(pe.ToHHMM); ok2 && tMin >= fMin {
 			dur = FormatHHMM(tMin - fMin)

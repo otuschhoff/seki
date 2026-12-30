@@ -192,74 +192,12 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 	defer func() { _ = closeLog() }()
 	slog.SetDefault(logger)
 
-	if cfg.TLS.AllowInsecureHTTP && !cfg.IsLoopbackListenAddr() {
-		logger.WarnContext(ctx, "sekiweb running with tls.allow_insecure_http=true on non-loopback address", "listen_addr", cfg.ListenAddr)
-	}
-	if !web.AssetsBuilt() {
-		logger.WarnContext(ctx, "sekiweb started without built Svelte frontend assets", "hint", web.ErrAssetsNotBuilt.Error())
-	}
-
-	endpoint := resolveControlEndpoint(f.socket, cfg.ControlSocket)
-	ctrlClient := control.NewClient(endpoint)
-	defer ctrlClient.Close()
-
-	webSrv, err := web.NewServer(ctx, web.ServerOptions{
-		Config:  cfg,
-		Control: ctrlClient,
-		Assets:  web.Assets(),
-		Version: version,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("init sekiweb server: %w", err)
-	}
-	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
-		_ = webSrv.Close(shutCtx)
-		cancel()
-	}()
-
-	ln, tlsCfg, err := listenWebListener(ctx, cfg)
+	rt, err := startWebRuntime(ctx, cfg, f.socket, false, logger)
 	if err != nil {
 		return err
 	}
-
-	srv := &http.Server{
-		Handler:           webSrv.Handler(),
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: httpReadHeaderTO,
-		ReadTimeout:       httpReadTO,
-		WriteTimeout:      httpWriteTO,
-		IdleTimeout:       httpIdleTO,
-	}
-
-	serveErrCh := make(chan error, 1)
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				serveErrCh <- fmt.Errorf("panic in sekiweb HTTP serve loop: %v\n%s", rec, string(debug.Stack()))
-			}
-		}()
-		err := srv.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErrCh <- err
-			return
-		}
-		serveErrCh <- nil
-	}()
-
-	boundAddr := ln.Addr().String()
-	logger.InfoContext(ctx, "sekiweb started",
-		"version", version,
-		"listen_addr", boundAddr,
-		"control_socket", endpoint,
-		"auth_mode", string(cfg.Auth.Mode),
-		"tls", !cfg.TLS.AllowInsecureHTTP,
-		"assets_built", web.AssetsBuilt(),
-	)
 	if notifyReady != nil {
-		notifyReady(fmt.Sprintf("sekiweb listening on %s (ipc=%s)", boundAddr, endpoint), func(context.Context) error {
+		notifyReady(fmt.Sprintf("sekiweb listening on %s (ipc=%s)", rt.addr, rt.endpoint), func(context.Context) error {
 			return nil
 		})
 	}
@@ -269,12 +207,11 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 		logger.InfoContext(ctx, "sekiweb shutting down")
 		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
 		defer cancel()
-		if serr := srv.Shutdown(shutCtx); serr != nil {
-			_ = srv.Close()
-			return fmt.Errorf("shutdown sekiweb HTTP server: %w", serr)
-		}
-		return <-serveErrCh
-	case serr := <-serveErrCh:
+		return rt.Stop(shutCtx)
+	case serr := <-rt.errCh:
+		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTO)
+		_ = rt.closeResources(shutCtx)
+		cancel()
 		if serr != nil {
 			return fmt.Errorf("serve sekiweb HTTP: %w", serr)
 		}
@@ -284,6 +221,7 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 
 type embeddedWebServer struct {
 	addr       string
+	endpoint   string
 	httpSrv    *http.Server
 	webSrv     *web.Server
 	ctrlClient *control.Client
@@ -295,11 +233,15 @@ func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string
 	if err != nil {
 		return nil, fmt.Errorf("load web config %q: %w", cfgPath, err)
 	}
+	return startWebRuntime(ctx, cfg, controlEndpoint, true, logger)
+}
+
+func startWebRuntime(ctx context.Context, cfg web.Config, controlEndpoint string, embedded bool, logger *slog.Logger) (*embeddedWebServer, error) {
 	if cfg.TLS.AllowInsecureHTTP && !cfg.IsLoopbackListenAddr() {
-		logger.WarnContext(ctx, "embedded web UI running with tls.allow_insecure_http=true on non-loopback address", "listen_addr", cfg.ListenAddr)
+		logger.WarnContext(ctx, "sekiweb running with tls.allow_insecure_http=true on non-loopback address", "listen_addr", cfg.ListenAddr, "embedded", embedded)
 	}
 	if !web.AssetsBuilt() {
-		logger.WarnContext(ctx, "embedded web UI started without built frontend assets", "hint", web.ErrAssetsNotBuilt.Error())
+		logger.WarnContext(ctx, "sekiweb started without built frontend assets", "hint", web.ErrAssetsNotBuilt.Error())
 	}
 
 	endpoint := resolveControlEndpoint(controlEndpoint, cfg.ControlSocket)
@@ -314,7 +256,7 @@ func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string
 	})
 	if err != nil {
 		ctrlClient.Close()
-		return nil, fmt.Errorf("init embedded web server: %w", err)
+		return nil, fmt.Errorf("init sekiweb server: %w", err)
 	}
 
 	ln, tlsCfg, err := listenWebListener(ctx, cfg)
@@ -338,7 +280,7 @@ func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				errCh <- fmt.Errorf("panic in embedded web serve loop: %v\n%s", rec, string(debug.Stack()))
+				errCh <- fmt.Errorf("panic in sekiweb HTTP serve loop: %v\n%s", rec, string(debug.Stack()))
 			}
 		}()
 		serveErr := httpSrv.Serve(ln)
@@ -352,7 +294,7 @@ func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string
 	boundAddr := ln.Addr().String()
 	logger.InfoContext(ctx, "sekiweb started",
 		"version", version,
-		"embedded", true,
+		"embedded", embedded,
 		"listen_addr", boundAddr,
 		"control_socket", endpoint,
 		"auth_mode", string(cfg.Auth.Mode),
@@ -361,6 +303,7 @@ func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string
 	)
 	return &embeddedWebServer{
 		addr:       boundAddr,
+		endpoint:   endpoint,
 		httpSrv:    httpSrv,
 		webSrv:     webSrv,
 		ctrlClient: ctrlClient,
@@ -372,13 +315,28 @@ func (e *embeddedWebServer) Stop(ctx context.Context) error {
 	var errs []error
 	if err := e.httpSrv.Shutdown(ctx); err != nil {
 		_ = e.httpSrv.Close()
-		errs = append(errs, fmt.Errorf("shutdown embedded HTTP server: %w", err))
+		errs = append(errs, fmt.Errorf("shutdown sekiweb HTTP server: %w", err))
 	}
-	if err := e.webSrv.Close(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("close embedded web resources: %w", err))
+	select {
+	case serveErr := <-e.errCh:
+		if serveErr != nil {
+			errs = append(errs, fmt.Errorf("serve sekiweb HTTP: %w", serveErr))
+		}
+	case <-ctx.Done():
 	}
-	e.ctrlClient.Close()
+	if err := e.closeResources(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+func (e *embeddedWebServer) closeResources(ctx context.Context) error {
+	err := e.webSrv.Close(ctx)
+	e.ctrlClient.Close()
+	if err != nil {
+		return fmt.Errorf("close sekiweb resources: %w", err)
+	}
+	return nil
 }
 
 func listenWebListener(ctx context.Context, cfg web.Config) (net.Listener, *tls.Config, error) {

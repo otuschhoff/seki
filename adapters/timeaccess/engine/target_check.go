@@ -40,7 +40,13 @@ func (c *TargetCheckComponent) Description() string {
 	return "Backfills missing BUCHUNGEN/TARIFBEARBEITUNGEN for non-swipe days, syncs holidays, and prunes/deduplicates audit tables"
 }
 
-// Run executes target-time backfill and table housekeeping.
+type activeEmpHoliday struct {
+	CompanyID    int
+	EmployeeNo   int
+	HolidayGroup int
+}
+
+// Run executes holiday calendar sync, target-time backfill, and table housekeeping.
 func (c *TargetCheckComponent) Run(ctx context.Context, dryRun bool, logger *slog.Logger) (RunResult, error) {
 	now := time.Now().In(c.loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, c.loc)
@@ -54,12 +60,26 @@ func (c *TargetCheckComponent) Run(ctx context.Context, dryRun bool, logger *slo
 	if err != nil {
 		return RunResult{}, err
 	}
+	holDates, err := c.loadHolidayDates(ctx, startDay, endDay)
+	if err != nil {
+		return RunResult{}, err
+	}
 
-	created := 0
+	created, holSynced := 0, 0
 	for _, emp := range emps {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return RunResult{Items: created + holSynced}, fmt.Errorf("target_check canceled: %w", ctxErr)
+		}
+		if dates := holDates[emp.HolidayGroup]; len(dates) > 0 {
+			hs, hErr := c.syncEmployeeHolidays(ctx, emp.CompanyID, emp.EmployeeNo, dates, dryRun)
+			if hErr != nil {
+				return RunResult{Items: created + holSynced}, hErr
+			}
+			holSynced += hs
+		}
 		n, empErr := c.backfillEmployeeRange(ctx, emp.CompanyID, emp.EmployeeNo, startDay, endDay, dryRun)
 		if empErr != nil {
-			return RunResult{Items: created}, empErr
+			return RunResult{Items: created + holSynced}, empErr
 		}
 		created += n
 	}
@@ -72,7 +92,7 @@ func (c *TargetCheckComponent) Run(ctx context.Context, dryRun bool, logger *slo
 			logger.WarnContext(ctx, "housekeeping query returned warning", "err", pErr)
 		}
 		if err := c.updateWatermark(ctx, now); err != nil {
-			return RunResult{Items: created}, err
+			return RunResult{Items: created + holSynced}, err
 		}
 	}
 
@@ -81,12 +101,12 @@ func (c *TargetCheckComponent) Run(ctx context.Context, dryRun bool, logger *slo
 		verb = "dry-run found"
 	}
 	return RunResult{
-		Items:   created,
-		Summary: fmt.Sprintf("%s %d missing booking day(s) across %d employee(s); housekeeping pruned %d row(s)", verb, created, len(emps), pruned),
+		Items:   created + holSynced,
+		Summary: fmt.Sprintf("%s %d missing booking day(s) and %d holiday(s) across %d employee(s); housekeeping pruned %d row(s)", verb, created, holSynced, len(emps), pruned),
 	}, nil
 }
 
-func (c *TargetCheckComponent) loadActiveEmployeeIDs(ctx context.Context, asOf time.Time) ([]BadgeTarget, error) {
+func (c *TargetCheckComponent) loadActiveEmployeeIDs(ctx context.Context, asOf time.Time) ([]activeEmpHoliday, error) {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
 		return nil, err
@@ -94,8 +114,9 @@ func (c *TargetCheckComponent) loadActiveEmployeeIDs(ctx context.Context, asOf t
 	defer cancel()
 
 	started := time.Now()
-	const q = `SELECT P1.PEFINR, P1.PENR
+	const q = `SELECT P1.PEFINR, P1.PENR, COALESCE(NULLIF(P1.PEFEIER, 0), F.FIFEIER, 0)
 		FROM dbo.PERSONAL P1
+		LEFT JOIN dbo.FIRMEN F ON F.FINR = P1.PEFINR
 		WHERE P1.PEGUELTIG_AB = (
 			SELECT MAX(P2.PEGUELTIG_AB) FROM dbo.PERSONAL P2
 			WHERE P2.PEFINR = P1.PEFINR AND P2.PENR = P1.PENR AND P2.PEGUELTIG_AB <= @asof
@@ -110,14 +131,14 @@ func (c *TargetCheckComponent) loadActiveEmployeeIDs(ctx context.Context, asOf t
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []BadgeTarget
+	var out []activeEmpHoliday
 	for rows.Next() {
-		var finr int
+		var finr, holGrp int
 		var penr float64
-		if err := rows.Scan(&finr, &penr); err != nil {
+		if err := rows.Scan(&finr, &penr, &holGrp); err != nil {
 			return nil, fmt.Errorf("scan active employee: %w", err)
 		}
-		out = append(out, BadgeTarget{CompanyID: finr, EmployeeNo: int(math.Round(penr))})
+		out = append(out, activeEmpHoliday{CompanyID: finr, EmployeeNo: int(math.Round(penr)), HolidayGroup: holGrp})
 	}
 	rerr := rows.Err()
 	c.sql.TraceSQL("TargetCheck.LoadEmployees", q, started, int64(len(out)), rerr)
@@ -125,6 +146,75 @@ func (c *TargetCheckComponent) loadActiveEmployeeIDs(ctx context.Context, asOf t
 		return nil, fmt.Errorf("iterate active employees: %w", rerr)
 	}
 	return out, nil
+}
+
+func (c *TargetCheckComponent) loadHolidayDates(ctx context.Context, from, to time.Time) (map[int][]time.Time, error) {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+
+	started := time.Now()
+	const q = `SELECT FELNR, FEDATUM FROM dbo.FEIERTAGE WHERE FEDATUM >= @from AND FEDATUM <= @to ORDER BY FELNR, FEDATUM`
+	rows, err := db.QueryContext(qCtx, q, sql.Named("from", from), sql.Named("to", to))
+	if err != nil {
+		c.sql.TraceSQL("TargetCheck.LoadHolidays", q, started, 0, err)
+		return nil, fmt.Errorf("query FEIERTAGE: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int][]time.Time)
+	var cnt int64
+	for rows.Next() {
+		var grp int
+		var d time.Time
+		if scanErr := rows.Scan(&grp, &d); scanErr != nil {
+			return nil, fmt.Errorf("scan FEIERTAGE: %w", scanErr)
+		}
+		out[grp] = append(out[grp], d)
+		cnt++
+	}
+	c.sql.TraceSQL("TargetCheck.LoadHolidays", q, started, cnt, rows.Err())
+	return out, rows.Err()
+}
+
+func (c *TargetCheckComponent) syncEmployeeHolidays(ctx context.Context, finr, penr int, dates []time.Time, dryRun bool) (int, error) {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return 0, err
+	}
+	defer cancel()
+
+	synced := 0
+	const checkQ = `SELECT COALESCE(LTRIM(RTRIM(PKBS1)), '') FROM dbo.PERSONENKALENDER
+		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum`
+	const insQ = `UPDATE dbo.PERSONENKALENDER SET PKBS1 = 'FG'
+		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum AND COALESCE(LTRIM(RTRIM(PKBS1)), '') = '';
+		IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.PERSONENKALENDER WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum)
+			INSERT INTO dbo.PERSONENKALENDER (PKFINR, PKPENR, PKDATUM, PKBS1, PKBS2, PKWF1, PKWF2)
+			VALUES (@finr, @penr, @datum, 'FG', '', '', '');`
+	for _, d := range dates {
+		datum := d.Format(dayDateLayout)
+		var existing string
+		scanErr := db.QueryRowContext(qCtx, checkQ,
+			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("datum", datum),
+		).Scan(&existing)
+		if scanErr == nil && existing != "" {
+			continue
+		}
+		if dryRun {
+			synced++
+			continue
+		}
+		if err := execTraced(ctx, c.sql, "TargetCheck.SyncHoliday", insQ,
+			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("datum", datum),
+		); err != nil {
+			return synced, err
+		}
+		synced++
+	}
+	return synced, nil
 }
 
 func (c *TargetCheckComponent) backfillEmployeeRange(ctx context.Context, finr, penr int, startDay, endDay time.Time, dryRun bool) (int, error) {

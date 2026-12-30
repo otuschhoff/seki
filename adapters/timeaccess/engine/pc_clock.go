@@ -21,6 +21,12 @@ const (
 	errTerminalMismatch  = 10060
 	errUnknownTerminal   = 10070
 	maxPCClockBatch      = 100
+	zdbGranted           = -1
+	zdbErr1              = 1
+	zdbErr3              = 3
+	zdbErr4              = 4
+	zdbErr9              = 9
+	zdbErr10             = 10
 )
 
 type stagedPunch struct {
@@ -84,9 +90,15 @@ func (c *PCClockComponent) Run(ctx context.Context, dryRun bool, logger *slog.Lo
 		return RunResult{Items: 0, Summary: "dbo.STEMPELUNGEN empty"}, nil
 	}
 
-	reasons, _ := c.loadReasonMap(ctx)
+	reasons, rErr := c.loadReasonMap(ctx)
+	if rErr != nil {
+		logger.WarnContext(ctx, "failed loading FEHLGRUENDE; falling back to default booking keys", "err", rErr)
+	}
 	processed, rejected := 0, 0
 	for _, p := range punches {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return RunResult{Items: processed}, fmt.Errorf("pc_clock canceled: %w", ctxErr)
+		}
 		rej, pErr := c.processPunch(ctx, p, reasons, dryRun, logger)
 		if pErr != nil {
 			return RunResult{Items: processed}, pErr
@@ -178,7 +190,10 @@ func (c *PCClockComponent) processPunch(ctx context.Context, p stagedPunch, reas
 		return false, err
 	}
 	isAccess := p.Code == "A0" || p.Code == "a0"
-	errCode := c.validatePunch(ctx, p, emp, found, isAccess)
+	errCode, valErr := c.validatePunch(ctx, p, emp, found, isAccess)
+	if valErr != nil {
+		return false, valErr
+	}
 	if errCode != 0 {
 		if dryRun {
 			logger.InfoContext(ctx, "pc_clock dry-run would reject punch", "badge", p.Badge, "code", p.Code, "err_code", errCode)
@@ -200,29 +215,37 @@ func (c *PCClockComponent) processPunch(ctx context.Context, p stagedPunch, reas
 	return false, c.deleteStagedPunch(ctx, p)
 }
 
-func (c *PCClockComponent) validatePunch(ctx context.Context, p stagedPunch, emp empMeta, found, isAccess bool) int {
+func (c *PCClockComponent) validatePunch(ctx context.Context, p stagedPunch, emp empMeta, found, isAccess bool) (int, error) {
 	if !found {
-		return errUnknownBadge
+		return errUnknownBadge, nil
 	}
 	day := time.Date(p.Timestamp.Year(), p.Timestamp.Month(), p.Timestamp.Day(), 0, 0, 0, 0, c.loc)
 	if emp.HireDate.Valid && day.Before(emp.HireDate.Time) {
-		return errOutsideEmployment
+		return errOutsideEmployment, nil
 	}
 	if emp.TermDate.Valid && emp.TermDate.Time.Year() > 1900 && day.After(emp.TermDate.Time) {
-		return errOutsideEmployment
+		return errOutsideEmployment, nil
 	}
-	if !isAccess {
-		if !emp.Active || (emp.ActiveFrom.Valid && day.Before(emp.ActiveFrom.Time)) {
-			return errInactiveEmployee
+	if isAccess {
+		return 0, nil
+	}
+	if !emp.Active || (emp.ActiveFrom.Valid && day.Before(emp.ActiveFrom.Time)) {
+		return errInactiveEmployee, nil
+	}
+	termErr, err := c.validateTerminal(ctx, p.TerminalIdx, emp.TerminalRest)
+	if err != nil || termErr != 0 {
+		return termErr, err
+	}
+	if c.cfg.RejectDuplicates {
+		dup, dupErr := c.hasDuplicatePunch(ctx, emp.CompanyID, emp.EmployeeNo, day, p.Timestamp.Format("15:04"))
+		if dupErr != nil {
+			return 0, dupErr
 		}
-		if termErr := c.validateTerminal(ctx, p.TerminalIdx, emp.TerminalRest); termErr != 0 {
-			return termErr
-		}
-		if c.cfg.RejectDuplicates && c.hasDuplicatePunch(ctx, emp.CompanyID, emp.EmployeeNo, day, p.Timestamp.Format("15:04")) {
-			return errDuplicatePunch
+		if dup {
+			return errDuplicatePunch, nil
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 func (c *PCClockComponent) lookupEmployee(ctx context.Context, badge int64, ts time.Time) (empMeta, bool, error) {
@@ -256,10 +279,10 @@ func (c *PCClockComponent) lookupEmployee(ctx context.Context, badge int64, ts t
 	return e, true, nil
 }
 
-func (c *PCClockComponent) validateTerminal(ctx context.Context, termIdx, empTermRest int) int {
+func (c *PCClockComponent) validateTerminal(ctx context.Context, termIdx, empTermRest int) (int, error) {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	defer cancel()
 
@@ -269,49 +292,52 @@ func (c *PCClockComponent) validateTerminal(ctx context.Context, termIdx, empTer
 	err = db.QueryRowContext(qCtx, q, sql.Named("idx", termIdx)).Scan(&stamm)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.sql.TraceSQL("PCClock.ValidateTerm", q, started, 0, nil)
-		return errUnknownTerminal
+		return errUnknownTerminal, nil
 	}
 	c.sql.TraceSQL("PCClock.ValidateTerm", q, started, 1, err)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("query TERMINALS %d: %w", termIdx, err)
 	}
 	if stamm == 0 {
-		return errTerminalNoTime
+		return errTerminalNoTime, nil
 	}
 	if empTermRest > 0 && empTermRest != termIdx {
 		return c.checkTerminalGroupRestriction(ctx, termIdx, empTermRest)
 	}
-	return 0
+	return 0, nil
 }
 
-func (c *PCClockComponent) checkTerminalGroupRestriction(ctx context.Context, termIdx, empTermRest int) int {
+func (c *PCClockComponent) checkTerminalGroupRestriction(ctx context.Context, termIdx, empTermRest int) (int, error) {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
-		return errTerminalMismatch
+		return 0, err
 	}
 	defer cancel()
 
 	const q = `SELECT COALESCE(TEART,''), COALESCE(TEGRUPPE,'') FROM dbo.TERMINALS WHERE TEINDEX = @idx`
 	var art, grp string
-	if err := db.QueryRowContext(qCtx, q, sql.Named("idx", empTermRest)).Scan(&art, &grp); err != nil {
-		return 0
+	if scanErr := db.QueryRowContext(qCtx, q, sql.Named("idx", empTermRest)).Scan(&art, &grp); scanErr != nil {
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("query terminal group %d: %w", empTermRest, scanErr)
 	}
 	if !strings.EqualFold(strings.TrimSpace(art), "Gruppe") {
-		return errTerminalMismatch
+		return errTerminalMismatch, nil
 	}
 	target := strconv.Itoa(termIdx)
 	for tok := range strings.SplitSeq(grp, ",") {
 		if strings.TrimSpace(tok) == target {
-			return 0
+			return 0, nil
 		}
 	}
-	return errTerminalMismatch
+	return errTerminalMismatch, nil
 }
 
-func (c *PCClockComponent) hasDuplicatePunch(ctx context.Context, finr, penr int, day time.Time, hhmm string) bool {
+func (c *PCClockComponent) hasDuplicatePunch(ctx context.Context, finr, penr int, day time.Time, hhmm string) (bool, error) {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer cancel()
 
@@ -325,7 +351,10 @@ func (c *PCClockComponent) hasDuplicatePunch(ctx context.Context, finr, penr int
 		sql.Named("tag", day), sql.Named("hhmm", hhmm),
 	).Scan(&cnt)
 	c.sql.TraceSQL("PCClock.CheckDup", q, started, int64(cnt), err)
-	return err == nil && cnt > 0
+	if err != nil {
+		return false, fmt.Errorf("check duplicate punch: %w", err)
+	}
+	return cnt > 0, nil
 }
 
 func (c *PCClockComponent) commitPunch(ctx context.Context, emp empMeta, p stagedPunch, reasons map[string]string, isAccess bool, logger *slog.Logger) error {
@@ -338,8 +367,8 @@ func (c *PCClockComponent) commitPunch(ctx context.Context, emp empMeta, p stage
 	); err != nil {
 		return err
 	}
-	if isAccess || p.Code == "B0" {
-		return nil
+	if isAccess {
+		return c.insertAccessRow(ctx, emp.CompanyID, emp.EmployeeNo, p)
 	}
 
 	day := time.Date(p.Timestamp.Year(), p.Timestamp.Month(), p.Timestamp.Day(), 0, 0, 0, 0, c.loc)
@@ -355,6 +384,56 @@ func (c *PCClockComponent) commitPunch(ctx context.Context, emp empMeta, p stage
 		return c.dayCalc.RecalculateDay(ctx, emp.CompanyID, emp.EmployeeNo, day, false, logger)
 	}
 	return nil
+}
+
+func accessZDBFromExtension(code, ext string) int {
+	if code == "a0" {
+		return 0
+	}
+	prefix := strings.TrimSpace(ext)
+	if len(prefix) > 0 {
+		prefix = prefix[:1]
+	}
+	switch prefix {
+	case "", "0":
+		return zdbGranted
+	case "2":
+		return zdbErr3
+	case "4", "5":
+		return zdbErr4
+	case "8":
+		return zdbErr1
+	case ":":
+		return zdbErr9
+	case ">":
+		return zdbErr10
+	default:
+		return 0
+	}
+}
+
+func (c *PCClockComponent) insertAccessRow(ctx context.Context, finr, penr int, p stagedPunch) error {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
+	var nextLnr int
+	const maxQ = `SELECT COALESCE(MAX(ZDLNR), 0) + 1 FROM dbo.ZUTRITTSDATEN
+		WHERE ZDFINR = @finr AND ZDPENR = @penr AND ZDZEIT = @zeit`
+	if err := db.QueryRowContext(qCtx, maxQ,
+		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("zeit", p.Timestamp),
+	).Scan(&nextLnr); err != nil {
+		return fmt.Errorf("next ZDLNR: %w", err)
+	}
+	zdb := accessZDBFromExtension(p.Code, p.Extension)
+	const insQ = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDLNR, ZDTI, ZDB, ZDSUB)
+		VALUES (@finr, @penr, @zeit, @lnr, @ti, @zdb, NULL)`
+	return execTraced(ctx, c.sql, "PCClock.InsertZutritt", insQ,
+		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("zeit", p.Timestamp),
+		sql.Named("lnr", nextLnr), sql.Named("ti", p.TerminalIdx), sql.Named("zdb", zdb),
+	)
 }
 
 func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, day time.Time, hhmm, code, bzbs string, termIdx int) error {
@@ -375,7 +454,7 @@ func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, d
 		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day),
 	).Scan(&openLnr, &openAK) == nil
 
-	if code == "B2" && hasOpen {
+	if (code == "B2" || code == "B0") && hasOpen {
 		inM, ok1 := ParseHHMM(openAK)
 		outM, ok2 := ParseHHMM(hhmm)
 		ist := ""
@@ -390,7 +469,7 @@ func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, d
 		)
 	}
 
-	if hasOpen && code != "B1" {
+	if hasOpen && code != "B1" && code != "B0" {
 		inM, ok1 := ParseHHMM(openAK)
 		outM, ok2 := ParseHHMM(hhmm)
 		ist := ""

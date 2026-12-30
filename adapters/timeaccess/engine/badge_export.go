@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,17 +60,8 @@ func (c *BadgeExportComponent) Run(ctx context.Context, dryRun bool, logger *slo
 		b.WriteString(line)
 		b.WriteString("\r\n")
 	}
-	dir := filepath.Dir(outPath)
-	if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
-		return RunResult{}, fmt.Errorf("ensure export dir %q: %w", dir, err)
-	}
-	tmpPath := outPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(b.String()), exportFilePerm); err != nil {
-		return RunResult{}, fmt.Errorf("write temp export %q: %w", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return RunResult{}, fmt.Errorf("rename export %q: %w", outPath, err)
+	if err := fsutil.AtomicWriteFile(outPath, []byte(b.String()), exportFilePerm); err != nil {
+		return RunResult{}, fmt.Errorf("write badge export %q: %w", outPath, err)
 	}
 	return RunResult{
 		Items:   len(lines),
