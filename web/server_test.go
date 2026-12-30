@@ -11,6 +11,7 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
@@ -160,6 +161,33 @@ func (f *fakeControlClient) AuditSQLEntries(context.Context, string, int, string
 
 func (f *fakeControlClient) AuditBridgeEntries(context.Context, string, int, string, bool) ([]audit.BridgeEntry, error) {
 	return nil, nil
+}
+
+func (f *fakeControlClient) Jobs(context.Context) ([]engine.JobStatus, error) {
+	return []engine.JobStatus{{ID: engine.ComponentDayCalc, Name: "Daily Time & Break Engine", LastStatus: "idle"}}, nil
+}
+
+func (f *fakeControlClient) JobRuns(context.Context, string, int) ([]engine.JobRun, error) {
+	return []engine.JobRun{}, nil
+}
+
+func (f *fakeControlClient) SetJobConfig(_ context.Context, id string, upd engine.JobConfigUpdate) (engine.JobStatus, error) {
+	st := engine.JobStatus{ID: id, LastStatus: "idle"}
+	if upd.Enabled != nil {
+		st.Enabled = *upd.Enabled
+	}
+	if upd.DryRun != nil {
+		st.DryRun = *upd.DryRun
+	}
+	return st, nil
+}
+
+func (f *fakeControlClient) TriggerJob(_ context.Context, id string, dryRun *bool) (engine.JobRun, error) {
+	dr := false
+	if dryRun != nil {
+		dr = *dryRun
+	}
+	return engine.JobRun{RunID: "run-1", Component: id, Trigger: "manual", DryRun: dr, Status: "ok"}, nil
 }
 
 func (f *fakeControlClient) TerminalMode(context.Context) (control.TerminalModeResponse, error) {

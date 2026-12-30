@@ -71,6 +71,9 @@ func (s *MSSQLStore) recordTimeBookingInBuzeiten(ctx context.Context, finr, penr
 	if err := s.applyBuzeitenTransition(ctx, finr, penr, day, hhmm, b.Code, b.TerminalIdx, openLnr, openAK, hasOpen); err != nil {
 		return err
 	}
+	if ptr := s.onTimeBooking.Load(); ptr != nil && *ptr != nil {
+		(*ptr)(ctx, finr, penr, day)
+	}
 	return s.queueTarifbearbeitung(ctx, finr, penr, day)
 }
 

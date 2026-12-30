@@ -394,6 +394,83 @@ func TestMSSQLStoreBuzeitenPairingAndTarifQueue(t *testing.T) {
 	}
 }
 
+func TestAccessZDBValueParity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		code, errByte string
+		want          int
+	}{
+		{"A0", "0", -1},
+		{"A0", "", -1},
+		{"A0", "2", 3},
+		{"A0", "4", 4},
+		{"A0", "5", 4},
+		{"A0", "8", 1},
+		{"A0", ":", 9},
+		{"A0", ">", 10},
+		{"A0", "A", 0},
+		{"A0", "9", 0},
+		{"a0", "0", 0},
+	}
+	for _, tc := range cases {
+		if got := accessZDBValue(tc.code, tc.errByte); got != tc.want {
+			t.Errorf("accessZDBValue(%q, %q) = %d, want %d", tc.code, tc.errByte, got, tc.want)
+		}
+	}
+}
+
+func TestValidationHelpersReasonCodesPresenceAndErrors(t *testing.T) {
+	t.Parallel()
+	h := &stubSQLHandler{
+		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+			switch {
+			case strings.Contains(query, "FROM dbo.FEHLGRUENDE"):
+				return &stubSQLRows{
+					cols: []string{"FGNR", "FGBS", "FGBSF", "FGAE", "FGRUNDUNG"},
+					data: [][]driver.Value{
+						{"B5", "HAF", "", int64(1), false},
+						{"B6", "MW", "", int64(1), false},
+						{"BA", "BA", "BAF", int64(0), false},
+					},
+				}, nil
+			case strings.Contains(query, "TEZAULESER"):
+				return &stubSQLRows{
+					cols: []string{"role"},
+					data: [][]driver.Value{{"E"}},
+				}, nil
+			case strings.Contains(query, "COUNT(*) FROM dbo.BUZEITEN"):
+				return &stubSQLRows{
+					cols: []string{"cnt"},
+					data: [][]driver.Value{{int64(1)}},
+				}, nil
+			default:
+				return &stubSQLRows{}, nil
+			}
+		},
+	}
+	store := newMockMSSQLStore(t, h)
+
+	codes, err := store.LoadReasonCodes(t.Context())
+	if err != nil {
+		t.Fatalf("LoadReasonCodes: %v", err)
+	}
+	if codes["B5"].BookingKey != "HAF" || !codes["B5"].StartEnd || codes["B6"].BookingKey != "MW" || codes["BA"].FollowUp != "BAF" {
+		t.Fatalf("unexpected reason codes: %+v", codes)
+	}
+
+	ts := time.Date(2026, 12, 30, 8, 15, 0, 0, time.UTC)
+	if err := store.UpdateAccessPresence(t.Context(), 1, 45, 257, ts); err != nil {
+		t.Fatalf("UpdateAccessPresence: %v", err)
+	}
+	if err := store.InsertBookingError(t.Context(), "02001", 658, 0, ts, 769, "B1", "", BookingErrDuplicateSwipe, false); err != nil {
+		t.Fatalf("InsertBookingError: %v", err)
+	}
+	dup, err := store.IsDuplicateTimeBooking(t.Context(), 1, 45, ts, "08:15")
+	if err != nil || !dup {
+		t.Fatalf("IsDuplicateTimeBooking: got (%v, %v), want (true, nil)", dup, err)
+	}
+}
+
 func TestMSSQLStoreQueueFlagsGroupsAndNilGuard(t *testing.T) {
 	t.Parallel()
 	var nilStore MSSQLStore

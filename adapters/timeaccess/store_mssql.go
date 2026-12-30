@@ -53,6 +53,29 @@ type MSSQLStore struct {
 
 	adCache   *adclient.UserIndexCache
 	sqlTracer atomic.Pointer[SQLTracer]
+
+	onTimeBooking atomic.Pointer[TimeBookingHook]
+	reasonMu      sync.RWMutex
+	reasonCache   map[string]ReasonCode
+	reasonExp     time.Time
+}
+
+// TimeBookingHook is an optional callback invoked after a time booking is
+// recorded in dbo.BUZEITEN so modular engines (e.g. DayCalc) can recompute
+// daily summaries and statutory breaks on demand.
+type TimeBookingHook func(ctx context.Context, companyID, employeeNo int, day time.Time)
+
+// SetTimeBookingHook registers or clears an event-driven hook triggered after
+// time bookings are written to dbo.BUZEITEN.
+func (s *MSSQLStore) SetTimeBookingHook(fn TimeBookingHook) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.onTimeBooking.Store(nil)
+		return
+	}
+	s.onTimeBooking.Store(&fn)
 }
 
 // SetSQLTracer installs or clears the callback invoked after every SQL query or
@@ -75,6 +98,20 @@ func (s *MSSQLStore) traceSQL(op, query string, started time.Time, rows int64, e
 	if ptr := s.sqlTracer.Load(); ptr != nil && *ptr != nil {
 		(*ptr)(op, query, time.Since(started), rows, err)
 	}
+}
+
+// DB exposes the underlying pooled [sql.DB] for modular time-engine components
+// sharing the same SQL Server connection pool.
+func (s *MSSQLStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
+// TraceSQL emits a SQL telemetry event through the store's configured SQLTracer.
+func (s *MSSQLStore) TraceSQL(op, query string, started time.Time, rows int64, err error) {
+	s.traceSQL(op, query, started, rows, err)
 }
 
 // OpenMSSQLStore opens a pooled connection to SQL Server using dsn and verifies connectivity.
@@ -500,8 +537,11 @@ const (
 	mssqlErrPKViolation  = 2627
 	mssqlErrDupKeyIndex  = 2601
 	accessGrantedSQLFlag = -1
+	accessCodeErr1       = 1
 	accessCodeErr3       = 3
 	accessCodeErr4       = 4
+	accessCodeErr9       = 9
+	accessCodeErr10      = 10
 )
 
 func accessZDBValue(code, errorByte string) int {
@@ -511,10 +551,16 @@ func accessZDBValue(code, errorByte string) int {
 	switch strings.TrimSpace(errorByte) {
 	case "", "0":
 		return accessGrantedSQLFlag
-	case "3":
+	case "2":
 		return accessCodeErr3
-	case "4":
+	case "4", "5":
 		return accessCodeErr4
+	case "8":
+		return accessCodeErr1
+	case ":":
+		return accessCodeErr9
+	case ">":
+		return accessCodeErr10
 	default:
 		return 0
 	}

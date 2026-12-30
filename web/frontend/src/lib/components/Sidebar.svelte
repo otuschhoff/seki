@@ -2,6 +2,7 @@
   import {
     Activity,
     Building2,
+    Cog,
     Cpu,
     Database,
     DoorOpen,
@@ -100,6 +101,7 @@
       group: 'Operations',
       items: [
         { id: 'pending', label: 'Pending Changes', icon: ShieldCheck, badge: () => (counts.pending > 0 ? String(counts.pending) : '') },
+        { id: 'jobs', label: 'Engine Jobs', icon: Cog },
         { id: 'orders', label: 'Orders', icon: ListChecks, badge: () => String(counts.orders) },
         { id: 'database', label: 'SQL & Sync', icon: Database }
       ]

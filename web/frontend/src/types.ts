@@ -7,6 +7,7 @@ export type NavSection =
   | 'companies'
   | 'badges'
   | 'pending'
+  | 'jobs'
   | 'orders'
   | 'database'
   | 'audit'
@@ -399,6 +400,54 @@ export interface AuditBridgeEntry {
   records?: number;
   payload?: string;
   error?: string;
+}
+
+export interface JobStatus {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  dry_run: boolean;
+  running: boolean;
+  interval?: string;
+  daily_times?: string[];
+  window_start?: string;
+  window_end?: string;
+  weekdays?: string[];
+  log_level?: string;
+  schedule_desc: string;
+  last_run_utc?: string;
+  last_duration_ms: number;
+  last_status: string;
+  last_summary?: string;
+  last_error?: string;
+  runs_total: number;
+  runs_failed: number;
+  items_total: number;
+}
+
+export interface JobRun {
+  run_id: string;
+  component: string;
+  trigger: string;
+  dry_run: boolean;
+  started_utc: string;
+  duration_ms: number;
+  status: string;
+  items: number;
+  summary?: string;
+  error?: string;
+}
+
+export interface JobConfigUpdate {
+  enabled?: boolean;
+  dry_run?: boolean;
+  interval?: string;
+  daily_times?: string[];
+  window_start?: string;
+  window_end?: string;
+  weekdays?: string[];
+  log_level?: string;
 }
 
 export interface ToastMessage {

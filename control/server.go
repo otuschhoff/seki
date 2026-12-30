@@ -53,6 +53,7 @@ type Server struct {
 	doorReloadFn    func(ctx context.Context) (DoorReloadResponse, error)
 	groupReloadFn   func(ctx context.Context) (GroupReloadResponse, error)
 	configMutator   ConfigMutator
+	engine          EngineProvider
 	allowedAccounts []string
 
 	mu       sync.Mutex
@@ -215,6 +216,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/audit/terminal-entries", s.handleAuditTerminalEntries)
 	mux.HandleFunc("GET /v1/audit/sql-entries", s.handleAuditSQLEntries)
 	mux.HandleFunc("GET /v1/audit/bridge-entries", s.handleAuditBridgeEntries)
+	mux.HandleFunc("GET /v1/jobs", s.handleListJobs)
+	mux.HandleFunc("GET /v1/jobs/{id}/runs", s.handleJobRuns)
+	mux.HandleFunc("POST /v1/jobs/{id}/config", s.handleSetJobConfig)
+	mux.HandleFunc("POST /v1/jobs/{id}/trigger", s.handleTriggerJob)
 	return s.recoverMiddleware(mux)
 }
 

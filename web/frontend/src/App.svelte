@@ -15,6 +15,7 @@
   import DoorsView from './lib/components/DoorsView.svelte';
   import EventDrawer from './lib/components/EventDrawer.svelte';
   import GroupsView from './lib/components/GroupsView.svelte';
+  import JobsView from './lib/components/JobsView.svelte';
   import LoginView from './lib/components/LoginView.svelte';
   import OrdersView from './lib/components/OrdersView.svelte';
   import PendingView from './lib/components/PendingView.svelte';
@@ -572,6 +573,8 @@
             onChanged={() => void refreshCore()}
             onNotify={notify}
           />
+        {:else if activeSection === 'jobs'}
+          <JobsView {isAdmin} onNotify={notify} />
         {:else if activeSection === 'orders'}
           <OrdersView
             {orders}

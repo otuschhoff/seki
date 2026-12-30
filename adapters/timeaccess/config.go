@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/config"
 )
 
@@ -66,6 +67,11 @@ type Config struct {
 
 	// Layout describes the fixed-width TerminalDefinition record positions.
 	Layout BookingLayout `json:"booking_layout"`
+
+	// Engine configures modular, independently toggleable time-attendance,
+	// tariff, nightly target-check, portal-workflow, digest-mailer, badge-export,
+	// and sync-trigger components (all disabled by default).
+	Engine engine.Config `json:"engine"`
 }
 
 // Location returns the configured *[time.Location], falling back to [time.Local] if empty/invalid.
@@ -190,6 +196,10 @@ func (c *Config) ApplyDefaults() {
 	if c.Layout.TerminalPos == 0 {
 		c.Layout = DefaultBookingLayout()
 	}
+	if strings.TrimSpace(c.Engine.Timezone) == "" {
+		c.Engine.Timezone = c.Timezone
+	}
+	c.Engine.ApplyDefaults()
 }
 
 func (c Config) validateMode() error {
@@ -252,6 +262,9 @@ func (c Config) Validate() error {
 	}
 	if strings.ContainsAny(c.AuditFilePrefix, "/\\\x00\r\n") || strings.Contains(c.AuditFilePrefix, "..") {
 		return fmt.Errorf("invalid audit_file_prefix %q: must not contain path separators or control characters", c.AuditFilePrefix)
+	}
+	if err := c.Engine.Validate(); err != nil {
+		return fmt.Errorf("invalid engine config: %w", err)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/otuschhoff/seki"
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/web/auth"
@@ -323,6 +324,84 @@ func (s *Server) handleAuditBridgeEntries(w http.ResponseWriter, r *http.Request
 	handleFilteredStreamAudit(w, r, "channel", s.control.AuditBridgeEntries,
 		func(e []audit.BridgeEntry) any { return control.AuditBridgeEntriesResponse{Entries: e} },
 	)
+}
+
+func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.control.Jobs(r.Context())
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	if jobs == nil {
+		jobs = []engine.JobStatus{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *Server) handleJobRuns(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "job id is required")
+		return
+	}
+	limit, err := parseQueryLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid limit parameter")
+		return
+	}
+	runs, err := s.control.JobRuns(r.Context(), id, limit)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	if runs == nil {
+		runs = []engine.JobRun{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (s *Server) handleSetJobConfig(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "job id is required")
+		return
+	}
+	var upd engine.JobConfigUpdate
+	if status, err := decodeStrictJSON(w, r, &upd); err != nil {
+		writeErrorJSON(w, status, err.Error())
+		return
+	}
+	actor := actorFromRequest(r)
+	st, err := s.control.SetJobConfig(control.WithActor(r.Context(), actor), id, upd)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	s.logger.InfoContext(r.Context(), "admin updated time engine job config", "actor", actor, "job", id, "enabled", st.Enabled, "dry_run", st.DryRun)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleTriggerJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "job id is required")
+		return
+	}
+	var req control.JobTriggerRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, err := decodeStrictJSON(w, r, &req); err != nil {
+			writeErrorJSON(w, status, err.Error())
+			return
+		}
+	}
+	actor := actorFromRequest(r)
+	run, err := s.control.TriggerJob(control.WithActor(r.Context(), actor), id, req.DryRun)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	s.logger.InfoContext(r.Context(), "admin triggered time engine job", "actor", actor, "job", id, "status", run.Status, "items", run.Items)
+	writeJSON(w, http.StatusOK, run)
 }
 
 func (s *Server) handleGetMode(w http.ResponseWriter, r *http.Request) {

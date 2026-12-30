@@ -140,6 +140,7 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 		newModeCmd(opts),
 		newPendingCmd(opts),
 		newAuditCmd(opts),
+		newJobsCmd(opts),
 		newBadgesCmd(opts),
 		newGroupsCmd(opts),
 		newTerminalsCmd(opts),

@@ -15,6 +15,9 @@ import type {
   DoorConfigInput,
   DoorInfo,
   Identity,
+  JobConfigUpdate,
+  JobRun,
+  JobStatus,
   Order,
   PendingChange,
   PingResponse,
@@ -205,6 +208,15 @@ export const api = {
     const qs = q.toString();
     return getJSON<{ entries: AuditBridgeEntry[] }>(`/api/v1/audit/bridge-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
   },
+  jobs: () => getJSON<{ jobs: JobStatus[] }>('/api/v1/jobs').then((r) => r.jobs ?? []),
+  jobRuns: (id: string, limit = 25) =>
+    getJSON<{ runs: JobRun[] }>(`/api/v1/jobs/${encodeURIComponent(id)}/runs?limit=${encodeURIComponent(String(limit))}`).then(
+      (r) => r.runs ?? []
+    ),
+  setJobConfig: (id: string, body: JobConfigUpdate) =>
+    requestJSON<JobStatus>('POST', `/api/v1/jobs/${encodeURIComponent(id)}/config`, body),
+  triggerJob: (id: string, dryRun?: boolean) =>
+    requestJSON<JobRun>('POST', `/api/v1/jobs/${encodeURIComponent(id)}/trigger`, dryRun === undefined ? {} : { dry_run: dryRun }),
   createTerminal: (body: TerminalConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/terminals', body),
   updateTerminal: (id: string, body: TerminalConfigInput) =>
     requestJSON<ReloadResponse>('PUT', `/api/v1/config/terminals/${encodeURIComponent(id)}`, body),

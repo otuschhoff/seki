@@ -16,6 +16,7 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
@@ -69,6 +70,10 @@ type ControlClient interface {
 	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
 	AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error)
 	AuditBridgeEntries(ctx context.Context, fileName string, limit int, channelFilter string, errorsOnly bool) ([]audit.BridgeEntry, error)
+	Jobs(ctx context.Context) ([]engine.JobStatus, error)
+	JobRuns(ctx context.Context, id string, limit int) ([]engine.JobRun, error)
+	SetJobConfig(ctx context.Context, id string, upd engine.JobConfigUpdate) (engine.JobStatus, error)
+	TriggerJob(ctx context.Context, id string, dryRun *bool) (engine.JobRun, error)
 	CreateTerminal(ctx context.Context, tc config.TerminalConfig) (control.ReloadResponse, error)
 	UpdateTerminal(ctx context.Context, id string, tc config.TerminalConfig) (control.ReloadResponse, error)
 	DeleteTerminal(ctx context.Context, id string) (control.ReloadResponse, error)
@@ -284,6 +289,10 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/audit/terminal-entries", viewer(s.handleAuditTerminalEntries))
 	mux.Handle("GET /api/v1/audit/sql-entries", viewer(s.handleAuditSQLEntries))
 	mux.Handle("GET /api/v1/audit/bridge-entries", viewer(s.handleAuditBridgeEntries))
+	mux.Handle("GET /api/v1/jobs", viewer(s.handleListJobs))
+	mux.Handle("GET /api/v1/jobs/{id}/runs", viewer(s.handleJobRuns))
+	mux.Handle("POST /api/v1/jobs/{id}/config", adminMutation(s.handleSetJobConfig))
+	mux.Handle("POST /api/v1/jobs/{id}/trigger", adminMutation(s.handleTriggerJob))
 	s.registerConfigCRUDRoutes(mux)
 	s.registerBundleRoute(mux)
 	s.registerExportRoute(mux)

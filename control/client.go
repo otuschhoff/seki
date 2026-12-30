@@ -16,6 +16,7 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/audit"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/recorder"
@@ -516,6 +517,38 @@ func (c *Client) UpdateAccessRule(ctx context.Context, id string, rc config.Acce
 func (c *Client) DeleteAccessRule(ctx context.Context, id string) (ReloadResponse, error) {
 	var resp ReloadResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/config/rules/"+url.PathEscape(strings.TrimSpace(id)), nil, &resp)
+	return resp, err
+}
+
+// Jobs returns the live status of all modular TimeEngine components.
+func (c *Client) Jobs(ctx context.Context) ([]engine.JobStatus, error) {
+	var resp []engine.JobStatus
+	err := c.doJSON(ctx, http.MethodGet, "/v1/jobs", nil, &resp)
+	return resp, err
+}
+
+// JobRuns returns the recent run history for a single TimeEngine component.
+func (c *Client) JobRuns(ctx context.Context, id string, limit int) ([]engine.JobRun, error) {
+	q := "/v1/jobs/" + url.PathEscape(strings.TrimSpace(id)) + "/runs"
+	if limit > 0 {
+		q += "?limit=" + strconv.Itoa(limit)
+	}
+	var resp []engine.JobRun
+	err := c.doJSON(ctx, http.MethodGet, q, nil, &resp)
+	return resp, err
+}
+
+// SetJobConfig updates a TimeEngine component's enablement, dry-run mode, schedule, or log level.
+func (c *Client) SetJobConfig(ctx context.Context, id string, upd engine.JobConfigUpdate) (engine.JobStatus, error) {
+	var resp engine.JobStatus
+	err := c.doJSON(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(strings.TrimSpace(id))+"/config", upd, &resp)
+	return resp, err
+}
+
+// TriggerJob manually runs a TimeEngine component on demand.
+func (c *Client) TriggerJob(ctx context.Context, id string, dryRun *bool) (engine.JobRun, error) {
+	var resp engine.JobRun
+	err := c.doJSON(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(strings.TrimSpace(id))+"/trigger", JobTriggerRequest{DryRun: dryRun}, &resp)
 	return resp, err
 }
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 	"github.com/otuschhoff/seki/config"
 	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/internal/fsutil"
@@ -120,6 +121,36 @@ type timeaccessRuntime struct {
 	bridge     *timeaccess.Bridge
 	store      *timeaccess.BufferedStore
 	rawStore   *timeaccess.MSSQLStore
+	accCfg     timeaccess.Config
+	timeEngine *engine.Engine
+}
+
+type bridgeSyncActions struct {
+	bridge *timeaccess.Bridge
+}
+
+func (b bridgeSyncActions) SyncAll(ctx context.Context) error {
+	if b.bridge == nil {
+		return errors.New("timeaccess bridge is read-only / not running")
+	}
+	if err := b.bridge.SyncNow(ctx, nil); err != nil {
+		return fmt.Errorf("bridge SyncNow: %w", err)
+	}
+	return nil
+}
+
+func (b bridgeSyncActions) SyncBadges(ctx context.Context, targets []engine.BadgeTarget) error {
+	if b.bridge == nil {
+		return errors.New("timeaccess bridge is read-only / not running")
+	}
+	items := make([]timeaccess.BadgeQueueItem, 0, len(targets))
+	for _, t := range targets {
+		items = append(items, timeaccess.BadgeQueueItem{CompanyID: t.CompanyID, EmployeeNo: t.EmployeeNo})
+	}
+	if err := b.bridge.SyncNow(ctx, items); err != nil {
+		return fmt.Errorf("bridge SyncNow badges: %w", err)
+	}
+	return nil
 }
 
 func resolveBridgeTerminalMode(cfg config.Config, accCfg *timeaccess.Config, f daemonFlags) (string, error) {
@@ -162,6 +193,7 @@ func openReadOnlyTimeAccessStore(ctx context.Context, accCfg timeaccess.Config, 
 		dbProvider: &timeaccessDBProvider{cfg: accCfg, store: accStore},
 		store:      accStore,
 		rawStore:   rawStore,
+		accCfg:     accCfg,
 	}, nil
 }
 
@@ -238,6 +270,7 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 		bridge:     accBridge,
 		store:      accStore,
 		rawStore:   rawStore,
+		accCfg:     accCfg,
 	}, nil
 }
 
@@ -421,6 +454,9 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	}
 	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
+	if engErr := attachTimeEngine(ctx, &accRT, ctrlSrv, eventHub, logger); engErr != nil {
+		return engErr
+	}
 	if allowed := control.ParseAllowedAccounts(f.controlAllowAccount); len(allowed) > 0 {
 		ctrlSrv.SetAllowedAccounts(allowed)
 	}
@@ -457,6 +493,49 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	<-ctx.Done()
 	logger.InfoContext(ctx, "sekid shutting down")
 	return shutdownDaemon(ctx, ctrlSrv, daemon, accRT, logger)
+}
+
+func attachTimeEngine(ctx context.Context, accRT *timeaccessRuntime, ctrlSrv *control.Server, eventHub *control.EventHub, logger *slog.Logger) error {
+	if accRT.rawStore == nil {
+		return nil
+	}
+	var syncer engine.SyncActions
+	if accRT.bridge != nil {
+		syncer = bridgeSyncActions{bridge: accRT.bridge}
+	}
+	eng, dayCalc, err := engine.NewDefaultEngine(accRT.accCfg.Engine, accRT.rawStore, syncer, logger)
+	if err != nil {
+		return fmt.Errorf("init time engine: %w", err)
+	}
+	eng.SetOnRunComplete(func(run engine.JobRun) {
+		lvl := "INFO"
+		if run.Status == "error" {
+			lvl = "ERROR"
+		}
+		eventHub.Publish(control.Event{
+			Timestamp: time.Now().UTC(),
+			Level:     lvl,
+			Component: "timeengine." + run.Component,
+			Message:   fmt.Sprintf("%s (%d items, %.1fms)", run.Summary, run.Items, run.DurationMs),
+			Attrs: map[string]any{
+				"job":     run.Component,
+				"trigger": run.Trigger,
+				"dry_run": run.DryRun,
+				"status":  run.Status,
+				"items":   run.Items,
+			},
+		})
+	})
+	accRT.rawStore.SetTimeBookingHook(func(hCtx context.Context, finr, penr int, day time.Time) {
+		dayCalc.EnqueueDay(finr, penr, day)
+		eng.NotifyEvent(hCtx, engine.ComponentDayCalc)
+	})
+	if err := eng.Start(ctx); err != nil {
+		return fmt.Errorf("start time engine: %w", err)
+	}
+	accRT.timeEngine = eng
+	ctrlSrv.SetEngineProvider(eng)
+	return nil
 }
 
 func resolveControlEndpoint(flagVal, cfgVal string) string {
@@ -499,6 +578,11 @@ func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.D
 	var errs []error
 	if err := ctrlSrv.Stop(shutCtx); err != nil {
 		errs = append(errs, fmt.Errorf("control IPC stop: %w", err))
+	}
+	if accRT.timeEngine != nil {
+		if err := accRT.timeEngine.Stop(shutCtx); err != nil {
+			errs = append(errs, fmt.Errorf("time engine stop: %w", err))
+		}
 	}
 	if accRT.bridge != nil {
 		if err := accRT.bridge.Stop(shutCtx); err != nil {
