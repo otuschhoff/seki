@@ -92,13 +92,21 @@ func (c *Client) GetTerminal(ctx context.Context, id string) (TerminalInfo, erro
 	return resp, err
 }
 
-// ProbeTerminals sends an active TermProto T8 reachability probe via sekid to
-// one terminal (when id != "") or all configured terminals (when id == "").
+// ProbeTerminals sends an active ICMP + TermProto T8 reachability probe via sekid
+// to one terminal (when id != "") or all configured terminals (when id == "").
 func (c *Client) ProbeTerminals(ctx context.Context, id string) ([]TerminalProbeResult, error) {
-	path := "/v1/terminals/probe"
+	return c.ProbeTerminalsWithOptions(ctx, id, ProbeOptions{ICMP: true, T8: true})
+}
+
+// ProbeTerminalsWithOptions probes terminals using the requested ICMP and/or T8 checks.
+func (c *Client) ProbeTerminalsWithOptions(ctx context.Context, id string, opts ProbeOptions) ([]TerminalProbeResult, error) {
+	q := url.Values{}
 	if id = strings.TrimSpace(id); id != "" {
-		path += "?id=" + url.QueryEscape(id)
+		q.Set("id", id)
 	}
+	q.Set("icmp", strconv.FormatBool(opts.ICMP))
+	q.Set("t8", strconv.FormatBool(opts.T8))
+	path := "/v1/terminals/probe?" + q.Encode()
 	var resp TerminalProbeResponse
 	err := c.doJSON(ctx, http.MethodPost, path, nil, &resp)
 	return resp.Results, err

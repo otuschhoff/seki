@@ -97,8 +97,8 @@ type TerminalsResponse struct {
 	Terminals []TerminalInfo `json:"terminals"`
 }
 
-// TerminalProbeResult holds the outcome of probing one TermProto terminal via T8
-// (or passive status in read-only mode).
+// TerminalProbeResult holds the outcome of probing one TermProto terminal via
+// ICMP echo and/or non-destructive TermProto T8 (or passive status in read-only mode).
 type TerminalProbeResult struct {
 	TerminalID    string    `json:"terminal_id"`
 	Address       string    `json:"address"`
@@ -110,9 +110,18 @@ type TerminalProbeResult struct {
 	Online        bool      `json:"online"`
 	AckStatus     uint16    `json:"ack_status,omitempty"`
 	LatencyMS     float64   `json:"latency_ms"`
+	ICMPReachable *bool     `json:"icmp_reachable,omitempty"`
+	ICMPLatencyMS float64   `json:"icmp_latency_ms,omitempty"`
+	ICMPError     string    `json:"icmp_error,omitempty"`
 	ProgramNumber string    `json:"program_number,omitempty"`
 	LastSeen      time.Time `json:"last_seen,omitzero"`
 	Error         string    `json:"error,omitempty"`
+}
+
+// ProbeOptions selects which reachability checks to run on POST /v1/terminals/probe.
+type ProbeOptions struct {
+	ICMP bool
+	T8   bool
 }
 
 // TerminalProbeResponse is returned by POST /v1/terminals/probe.
@@ -304,6 +313,12 @@ type AuditConfigEntriesResponse struct {
 // non-destructive TermProto T8 probes to terminals over the daemon's UDP socket.
 type TerminalProber interface {
 	ProbeTerminal(ctx context.Context, addr string) (ackStatus uint16, err error)
+}
+
+// TerminalICMPPinger is optionally implemented by DaemonProvider to send IPv4
+// ICMP echo pings to terminal controllers (safe in all modes incl. read-only).
+type TerminalICMPPinger interface {
+	PingTerminalICMP(ctx context.Context, ip string) (time.Duration, error)
 }
 
 // AuditTerminalEntriesResponse is returned by GET /v1/audit/terminal-entries.

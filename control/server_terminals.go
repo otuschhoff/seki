@@ -156,14 +156,34 @@ func (s *Server) handleResetTerminal(w http.ResponseWriter, r *http.Request) {
 	writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
 }
 
-func probeFlightKey(want string, targets []config.TerminalConfig) string {
+func parseOptionalBoolQuery(raw string, defaultVal bool) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return defaultVal
+	}
+	return s == "1" || s == "true" || s == "yes" || s == "on"
+}
+
+func probeFlightKey(want string, targets []config.TerminalConfig, opts ProbeOptions) string {
+	var b strings.Builder
+	if opts.ICMP {
+		b.WriteString("i1:")
+	} else {
+		b.WriteString("i0:")
+	}
+	if opts.T8 {
+		b.WriteString("t1:")
+	} else {
+		b.WriteString("t0:")
+	}
 	if want == "" {
-		return "*"
+		b.WriteByte('*')
+		return b.String()
 	}
 	if len(targets) == 1 {
-		return targets[0].TerminalID()
+		b.WriteString(targets[0].TerminalID())
+		return b.String()
 	}
-	var b strings.Builder
 	for i, tc := range targets {
 		if i > 0 {
 			b.WriteByte(',')
@@ -173,26 +193,37 @@ func probeFlightKey(want string, targets []config.TerminalConfig) string {
 	return b.String()
 }
 
-func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
-	want := strings.TrimSpace(r.URL.Query().Get("id"))
-	cfg := s.daemon.Config()
-
+func filterProbeTargets(all []config.TerminalConfig, want string) []config.TerminalConfig {
 	var targets []config.TerminalConfig
-	for _, tc := range cfg.Terminals {
-		if want != "" && !MatchTerminal(TerminalInfoFromConfig(tc, nil), want) {
-			continue
+	for _, tc := range all {
+		if want == "" || MatchTerminal(TerminalInfoFromConfig(tc, nil), want) {
+			targets = append(targets, tc)
 		}
-		targets = append(targets, tc)
 	}
+	return targets
+}
+
+func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	want := strings.TrimSpace(q.Get("id"))
+	opts := ProbeOptions{
+		ICMP: parseOptionalBoolQuery(q.Get("icmp"), true),
+		T8:   parseOptionalBoolQuery(q.Get("t8"), true),
+	}
+	if !opts.ICMP && !opts.T8 {
+		writeErrorJSON(w, http.StatusBadRequest, "at least one of icmp or t8 must be enabled")
+		return
+	}
+	cfg := s.daemon.Config()
+	targets := filterProbeTargets(cfg.Terminals, want)
 	if want != "" && len(targets) == 0 {
 		writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("terminal %q not found", want))
 		return
 	}
 
-	// Coalesce concurrent probe waves by canonical target TerminalID(s) so
-	// case-sensitive TermProto addresses ('A@' vs 'a@') never collide and
-	// different aliases for the same terminal share one wire probe.
-	key := probeFlightKey(want, targets)
+	// Coalesce concurrent probe waves by canonical target TerminalID(s) and probe
+	// mode so case-sensitive TermProto addresses ('A@' vs 'a@') never collide.
+	key := probeFlightKey(want, targets, opts)
 	s.probeMu.Lock()
 	flight, joined := s.probeFlights[key]
 	if !joined {
@@ -225,7 +256,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 				s.probeMu.Unlock()
 				close(flight.done)
 			}()
-			flight.results = s.executeProbeWave(waveCtx, cfg, targets)
+			flight.results = s.executeProbeWave(waveCtx, cfg, targets, opts)
 		}()
 	}
 
@@ -242,12 +273,13 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, targets []config.TerminalConfig) []TerminalProbeResult {
+func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, targets []config.TerminalConfig, opts ProbeOptions) []TerminalProbeResult {
 	healthByTID := make(map[string]termproto.TerminalHealth, len(cfg.Terminals))
 	for _, h := range s.daemon.Health() {
 		healthByTID[h.TerminalID] = h
 	}
 	prober, canProbe := s.daemon.(TerminalProber)
+	pinger, canICMP := s.daemon.(TerminalICMPPinger)
 
 	results := make([]TerminalProbeResult, len(targets))
 	sem := make(chan struct{}, maxProbeConcurrency)
@@ -258,7 +290,9 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 			results[i] = res
 			continue
 		}
-		if cfg.ReadOnly || !canProbe {
+		runT8 := opts.T8 && !cfg.ReadOnly && canProbe
+		runICMP := opts.ICMP && canICMP
+		if !runT8 && !runICMP {
 			res.Reachable = res.Online
 			if !res.Online {
 				res.Error = "offline (passive check; read-only mode)"
@@ -275,7 +309,7 @@ func (s *Server) executeProbeWave(ctx context.Context, cfg config.Config, target
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			results[i] = s.probeOneTerminal(ctx, prober, tc, res)
+			results[i] = s.probeOneTerminal(ctx, prober, pinger, runICMP, runT8, opts.T8, tc, res)
 		})
 	}
 	wg.Wait()
@@ -300,7 +334,14 @@ func initialProbeResult(tc config.TerminalConfig, h termproto.TerminalHealth, re
 	}
 }
 
-func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc config.TerminalConfig, res TerminalProbeResult) TerminalProbeResult {
+func (s *Server) probeOneTerminal(
+	ctx context.Context,
+	prober TerminalProber,
+	pinger TerminalICMPPinger,
+	runICMP, runT8, wantT8 bool,
+	tc config.TerminalConfig,
+	res TerminalProbeResult,
+) TerminalProbeResult {
 	defer func() {
 		if rec := recover(); rec != nil {
 			s.logger.ErrorContext(ctx, "panic recovered during terminal probe",
@@ -312,11 +353,26 @@ func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc
 			res.Error = fmt.Sprintf("internal probe panic: %v", rec)
 		}
 	}()
+	const microsPerMS = float64(time.Millisecond / time.Microsecond)
+	if runICMP && pinger != nil {
+		iCtx, iCancel := context.WithTimeout(ctx, terminalProbeTimeout)
+		rtt, err := pinger.PingTerminalICMP(iCtx, tc.IP)
+		iCancel()
+		ok := err == nil
+		res.ICMPReachable = &ok
+		res.ICMPLatencyMS = float64(rtt.Microseconds()) / microsPerMS
+		if err != nil {
+			res.ICMPError = err.Error()
+		}
+	}
+	if !runT8 {
+		return finalizeNonT8Probe(res, wantT8)
+	}
 	pCtx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
 	defer cancel()
 	start := time.Now()
 	ack, err := prober.ProbeTerminal(pCtx, tc.TerminalAddress())
-	res.LatencyMS = float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
+	res.LatencyMS = float64(time.Since(start).Microseconds()) / microsPerMS
 	res.AckStatus = ack
 	switch {
 	case err != nil:
@@ -325,6 +381,22 @@ func (s *Server) probeOneTerminal(ctx context.Context, prober TerminalProber, tc
 		res.Error = fmt.Sprintf("terminal NACK (0x%04x)", ack)
 	default:
 		res.Reachable = true
+	}
+	return res
+}
+
+func finalizeNonT8Probe(res TerminalProbeResult, wantT8 bool) TerminalProbeResult {
+	if wantT8 {
+		res.Reachable = res.Online
+		if !res.Online {
+			res.Error = "offline (passive check; read-only mode)"
+		}
+		return res
+	}
+	res.Reachable = res.ICMPReachable != nil && *res.ICMPReachable
+	res.LatencyMS = res.ICMPLatencyMS
+	if !res.Reachable {
+		res.Error = res.ICMPError
 	}
 	return res
 }

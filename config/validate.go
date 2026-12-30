@@ -71,8 +71,30 @@ func (c Config) validateInfluxDB() error {
 	return nil
 }
 
+func (c Config) validateKeepalive() error {
+	if c.Keepalive.Interval < 0 {
+		return errors.New("keepalive.interval must be >= 0")
+	}
+	if c.Keepalive.Timeout < 0 {
+		return errors.New("keepalive.timeout must be >= 0")
+	}
+	if !c.Keepalive.Enabled {
+		return nil
+	}
+	if c.Keepalive.EffectiveInterval() < MinKeepaliveInterval {
+		return fmt.Errorf("keepalive.interval must be >= %s", MinKeepaliveInterval)
+	}
+	if !c.Keepalive.EffectiveICMP() && !c.Keepalive.EffectiveT8Probe() {
+		return errors.New("keepalive requires at least one of icmp or t8_probe to be true")
+	}
+	return nil
+}
+
 func (c Config) validateIntegrations() error {
 	if err := c.validateInfluxDB(); err != nil {
+		return err
+	}
+	if err := c.validateKeepalive(); err != nil {
 		return err
 	}
 	if c.AppPush.Enabled && c.AppPush.TargetAddr != "" {

@@ -150,6 +150,7 @@ type Config struct {
 	InfluxDB      InfluxDBConfig      `json:"influxdb,omitzero"`
 	Recording     RawRecordingConfig  `json:"recording,omitzero"`
 	Audit         AuditConfig         `json:"audit,omitzero"`
+	Keepalive     KeepaliveConfig     `json:"keepalive,omitzero"`
 	AppPush       AppPushConfig       `json:"app_push"`
 	Timings       TimingConfig        `json:"timings"`
 	Terminals     []TerminalConfig    `json:"terminals"`
@@ -224,6 +225,57 @@ type AuditConfig struct {
 	SQLEnabled      bool   `json:"sql_enabled,omitempty"`      // audit SQL queries executed against TimeAccess DB
 	Dir             string `json:"dir,omitempty"`              // default <data_dir>/audit
 	MaxBytes        int64  `json:"max_bytes,omitempty"`        // default 512 MiB (0 = unlimited)
+}
+
+const (
+	// DefaultKeepaliveInterval is the default background keepalive poll interval when enabled.
+	DefaultKeepaliveInterval = 2 * time.Minute
+	// MinKeepaliveInterval prevents tight ping loops against physical controllers.
+	MinKeepaliveInterval = 5 * time.Second
+	// DefaultKeepaliveTimeout is the per-terminal ICMP/T8 probe deadline.
+	DefaultKeepaliveTimeout = 3 * time.Second
+)
+
+// KeepaliveConfig configures optional periodic ICMP and/or non-destructive
+// TermProto T8 keepalive pings to refresh L2/ARP state and wake idle controllers.
+type KeepaliveConfig struct {
+	Enabled         bool     `json:"enabled,omitempty"`
+	Interval        Duration `json:"interval,omitempty"`          // default 2m
+	OnlyWhenOffline *bool    `json:"only_when_offline,omitempty"` // default true (nudge silent terminals only)
+	ICMP            *bool    `json:"icmp,omitempty"`              // default true (safe in all modes incl. read-only)
+	T8Probe         *bool    `json:"t8_probe,omitempty"`          // default true (skipped automatically in read-only mode)
+	Timeout         Duration `json:"timeout,omitempty"`           // default 3s
+}
+
+// EffectiveInterval returns the resolved keepalive tick interval.
+func (k KeepaliveConfig) EffectiveInterval() time.Duration {
+	if d := k.Interval.Std(); d > 0 {
+		return d
+	}
+	return DefaultKeepaliveInterval
+}
+
+// EffectiveTimeout returns the resolved per-probe deadline.
+func (k KeepaliveConfig) EffectiveTimeout() time.Duration {
+	if d := k.Timeout.Std(); d > 0 {
+		return d
+	}
+	return DefaultKeepaliveTimeout
+}
+
+// EffectiveOnlyWhenOffline reports whether keepalive skips currently online terminals (default true).
+func (k KeepaliveConfig) EffectiveOnlyWhenOffline() bool {
+	return k.OnlyWhenOffline == nil || *k.OnlyWhenOffline
+}
+
+// EffectiveICMP reports whether ICMP echo pings are enabled (default true).
+func (k KeepaliveConfig) EffectiveICMP() bool {
+	return k.ICMP == nil || *k.ICMP
+}
+
+// EffectiveT8Probe reports whether non-destructive TermProto T8 probes are enabled (default true).
+func (k KeepaliveConfig) EffectiveT8Probe() bool {
+	return k.T8Probe == nil || *k.T8Probe
 }
 
 // LoggingConfig configures daemon OS logging (systemd/journald or Windows Event Log)

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Pencil, Plus, RefreshCw, RotateCcw, Trash2, Zap } from '@lucide/svelte';
-  import type { DoorInfo, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
+  import type { DoorInfo, ProbeOptions, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
   import { formatDoorLabel } from '../topology';
@@ -19,7 +19,7 @@
     onSelect: (id: string) => void;
     onOpenDoor?: (doorId: string) => void;
     onOpenDoorsForTerminal?: (terminalLabel: string) => void;
-    onProbe: (id?: string) => Promise<TerminalProbeResult[]>;
+    onProbe: (id?: string, opts?: ProbeOptions) => Promise<TerminalProbeResult[]>;
     onReset: (id: string) => Promise<void>;
     onRefresh: () => void;
     onNotify?: (tone: 'ok' | 'error', text: string) => void;
@@ -156,10 +156,10 @@
     { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }
   ];
 
-  async function runProbe(id?: string) {
+  async function runProbe(id?: string, opts?: ProbeOptions) {
     busyProbe = true;
     try {
-      const results = await onProbe(id);
+      const results = await onProbe(id, opts);
       const next = { ...lastProbes };
       for (const r of results) next[r.terminal_id] = r;
       lastProbes = next;
@@ -294,11 +294,30 @@
         <div class="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
-            onclick={() => runProbe(selected.terminal_id)}
+            onclick={() => runProbe(selected.terminal_id, { icmp: true, t8: true })}
             disabled={busyProbe}
+            title="Send ICMP echo ping + non-destructive TermProto T8 probe"
             class="flex flex-1 items-center justify-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
           >
             <Zap class="h-3.5 w-3.5 text-sky-400" /> Probe
+          </button>
+          <button
+            type="button"
+            onclick={() => runProbe(selected.terminal_id, { icmp: true, t8: false })}
+            disabled={busyProbe}
+            title="Send IPv4 ICMP echo ping only (refreshes L2/ARP; safe in read-only mode)"
+            class="inline-flex items-center justify-center rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            ICMP
+          </button>
+          <button
+            type="button"
+            onclick={() => runProbe(selected.terminal_id, { icmp: false, t8: true })}
+            disabled={busyProbe}
+            title="Send non-destructive TermProto T8 probe only"
+            class="inline-flex items-center justify-center rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            T8
           </button>
           {#if isAdmin}
             <button
@@ -337,9 +356,19 @@
             <div class="flex justify-between">
               <span class="text-slate-400">Last Probe</span>
               <span class={selectedProbe.reachable ? 'text-emerald-400' : 'text-rose-400'}>
-                {selectedProbe.reachable ? `OK (${selectedProbe.latency_ms} ms)` : selectedProbe.error || 'Unreachable'}
+                {selectedProbe.reachable ? `OK (${selectedProbe.latency_ms.toFixed(1)} ms)` : selectedProbe.error || 'Unreachable'}
               </span>
             </div>
+            {#if selectedProbe.icmp_reachable !== undefined}
+              <div class="mt-1 flex justify-between">
+                <span class="text-slate-400">ICMP Ping</span>
+                <span class={selectedProbe.icmp_reachable ? 'text-emerald-400' : 'text-rose-400'}>
+                  {selectedProbe.icmp_reachable
+                    ? `OK (${(selectedProbe.icmp_latency_ms ?? 0).toFixed(1)} ms)`
+                    : selectedProbe.icmp_error || 'No reply'}
+                </span>
+              </div>
+            {/if}
             {#if selectedProbe.program_number}
               <div class="mt-1 flex justify-between">
                 <span class="text-slate-400">Program</span>

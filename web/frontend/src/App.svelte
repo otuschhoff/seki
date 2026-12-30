@@ -36,6 +36,7 @@
     NavSection,
     Order,
     PingResponse,
+    ProbeOptions,
     TerminalInfo,
     TerminalMode,
     ToastMessage
@@ -183,12 +184,18 @@
     }
   }
 
-  async function handleProbe(id?: string) {
+  async function handleProbe(id?: string, opts?: ProbeOptions) {
     busyProbe = true;
     try {
-      const results = await api.probeTerminals(id);
+      const results = await api.probeTerminals(id, opts);
       const okCount = results.filter((r) => r.reachable).length;
-      notify('ok', `Probe completed: ${okCount}/${results.length} reachable.`);
+      const modeLabel =
+        opts?.icmp && opts?.t8 === false
+          ? 'ICMP ping'
+          : opts?.t8 && opts?.icmp === false
+            ? 'T8 probe'
+            : 'Probe (ICMP + T8)';
+      notify('ok', `${modeLabel} completed: ${okCount}/${results.length} reachable.`);
       await refreshCore();
       return results;
     } catch (err) {

@@ -132,14 +132,16 @@ type Daemon struct {
 	shutdownTimeout time.Duration
 	helperEnabled   bool
 
-	pushClient   *apppush.Client
-	engine       *termproto.Engine
-	manager      *orders.Manager
-	rec          *recorder.Recorder
-	auditTrail   *audit.Trail
-	pending      *pendingQueue
-	helperSrv    *helperxml.Server
-	influxSender *influx.Sender
+	pushClient      *apppush.Client
+	engine          *termproto.Engine
+	manager         *orders.Manager
+	rec             *recorder.Recorder
+	auditTrail      *audit.Trail
+	pending         *pendingQueue
+	helperSrv       *helperxml.Server
+	influxSender    *influx.Sender
+	keepaliveCancel context.CancelFunc
+	keepaliveWg     sync.WaitGroup
 
 	reloadMu sync.Mutex
 	mu       sync.Mutex
@@ -368,12 +370,18 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if d.influxSender != nil {
 		d.influxSender.Start(ctx)
 	}
+	d.startKeepaliveLocked(ctx)
 	d.started = true
 	return nil
 }
 
 func (d *Daemon) rollbackStartLocked(ctx context.Context) {
 	d.stopped = true
+	if d.keepaliveCancel != nil {
+		d.keepaliveCancel()
+		d.keepaliveCancel = nil
+	}
+	d.keepaliveWg.Wait()
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.shutdownTimeout)
 	defer cancel()
 	if d.influxSender != nil {
@@ -422,6 +430,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 
 	var errs []error
+	d.stopKeepalive()
 	if d.influxSender != nil {
 		d.influxSender.Stop()
 	}
@@ -661,6 +670,9 @@ func cloneBoolPtr(p *bool) *bool {
 func (d *Daemon) Config() config.Config {
 	d.mu.Lock()
 	cfg := d.cfg
+	cfg.Keepalive.OnlyWhenOffline = cloneBoolPtr(d.cfg.Keepalive.OnlyWhenOffline)
+	cfg.Keepalive.ICMP = cloneBoolPtr(d.cfg.Keepalive.ICMP)
+	cfg.Keepalive.T8Probe = cloneBoolPtr(d.cfg.Keepalive.T8Probe)
 	cfg.Terminals = append([]config.TerminalConfig(nil), d.cfg.Terminals...)
 	cfg.Doors = append([]config.DoorConfig(nil), d.cfg.Doors...)
 	for i := range cfg.Doors {

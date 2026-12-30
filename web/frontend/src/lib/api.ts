@@ -17,6 +17,7 @@ import type {
   Order,
   PendingChange,
   PingResponse,
+  ProbeOptions,
   RecorderEntry,
   RecorderFileInfo,
   RecorderStatus,
@@ -123,9 +124,15 @@ export const api = {
     requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/reject`, { note }),
   terminals: () => getJSON<{ terminals: TerminalInfo[] }>('/api/v1/terminals').then((r) => r.terminals ?? []),
   terminal: (id: string) => getJSON<TerminalInfo>(`/api/v1/terminals/${encodeURIComponent(id)}`),
-  probeTerminals: (id?: string) => {
-    const q = id ? `?id=${encodeURIComponent(id)}` : '';
-    return requestJSON<{ results: TerminalProbeResult[] }>('POST', `/api/v1/terminals/probe${q}`).then((r) => r.results ?? []);
+  probeTerminals: (id?: string, opts?: ProbeOptions) => {
+    const q = new URLSearchParams();
+    if (id) q.set('id', id);
+    if (opts?.icmp !== undefined) q.set('icmp', String(opts.icmp));
+    if (opts?.t8 !== undefined) q.set('t8', String(opts.t8));
+    const qs = q.toString();
+    return requestJSON<{ results: TerminalProbeResult[] }>('POST', `/api/v1/terminals/probe${qs ? '?' + qs : ''}`).then(
+      (r) => r.results ?? []
+    );
   },
   resetTerminal: (id: string) => requestJSON<TerminalResetResponse>('POST', `/api/v1/terminals/${encodeURIComponent(id)}/reset`),
   doors: () => getJSON<{ doors: DoorInfo[] }>('/api/v1/doors').then((r) => r.doors ?? []),

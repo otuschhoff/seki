@@ -53,6 +53,10 @@ func (f *fakeControlClient) ProbeTerminals(_ context.Context, _ string) ([]contr
 	return []control.TerminalProbeResult{{TerminalID: "0000", Reachable: true}}, nil
 }
 
+func (f *fakeControlClient) ProbeTerminalsWithOptions(ctx context.Context, id string, _ control.ProbeOptions) ([]control.TerminalProbeResult, error) {
+	return f.ProbeTerminals(ctx, id)
+}
+
 func (f *fakeControlClient) ResetTerminal(_ context.Context, id string) (control.TerminalResetResponse, error) {
 	f.resetCalls++
 	return control.TerminalResetResponse{TerminalID: id, Address: "@@", ResetSent: true}, nil

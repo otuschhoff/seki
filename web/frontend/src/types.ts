@@ -124,9 +124,17 @@ export interface TerminalProbeResult {
   online: boolean;
   ack_status?: number;
   latency_ms: number;
+  icmp_reachable?: boolean;
+  icmp_latency_ms?: number;
+  icmp_error?: string;
   program_number?: string;
   last_seen?: string;
   error?: string;
+}
+
+export interface ProbeOptions {
+  icmp?: boolean;
+  t8?: boolean;
 }
 
 export interface TerminalResetResponse {

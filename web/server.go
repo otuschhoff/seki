@@ -48,6 +48,7 @@ type ControlClient interface {
 	ListTerminals(ctx context.Context) ([]control.TerminalInfo, error)
 	GetTerminal(ctx context.Context, id string) (control.TerminalInfo, error)
 	ProbeTerminals(ctx context.Context, id string) ([]control.TerminalProbeResult, error)
+	ProbeTerminalsWithOptions(ctx context.Context, id string, opts control.ProbeOptions) ([]control.TerminalProbeResult, error)
 	ResetTerminal(ctx context.Context, id string) (control.TerminalResetResponse, error)
 	DBConfig(ctx context.Context) (control.DBConfigResponse, error)
 	DBHealth(ctx context.Context) (control.DBHealthResponse, error)

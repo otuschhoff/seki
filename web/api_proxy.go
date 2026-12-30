@@ -46,9 +46,22 @@ func (s *Server) handleGetTerminal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, term)
 }
 
+func parseProbeBoolParam(raw string, def bool) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return def
+	}
+	return s == "1" || s == "true" || s == "yes" || s == "on"
+}
+
 func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
-	want := strings.TrimSpace(r.URL.Query().Get("id"))
-	results, err := s.control.ProbeTerminals(r.Context(), want)
+	q := r.URL.Query()
+	want := strings.TrimSpace(q.Get("id"))
+	opts := control.ProbeOptions{
+		ICMP: parseProbeBoolParam(q.Get("icmp"), true),
+		T8:   parseProbeBoolParam(q.Get("t8"), true),
+	}
+	results, err := s.control.ProbeTerminalsWithOptions(r.Context(), want, opts)
 	if err != nil {
 		writeUpstreamError(w, err)
 		return

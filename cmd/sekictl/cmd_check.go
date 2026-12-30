@@ -12,6 +12,7 @@ import (
 
 	"github.com/otuschhoff/seki/adapters/timeaccess"
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/control"
 	"github.com/otuschhoff/seki/influx"
 )
 
@@ -78,12 +79,55 @@ func newCheckDaemonCmd(opts *rootOpts) *cobra.Command {
 	return cmd
 }
 
+func formatTerminalProbeRow(r control.TerminalProbeResult, useT8 bool) (tblx.Row, bool) {
+	status := checkStatusOK
+	failed := false
+	switch {
+	case r.Disabled:
+		status = checkStatusDisabled
+	case !r.Reachable:
+		status = checkStatusFail
+		failed = true
+	case r.ReadOnly && useT8:
+		status = checkStatusPassiveOK
+	}
+	ackStr := ""
+	if r.AckStatus != 0 {
+		ackStr = fmt.Sprintf("0x%04x", r.AckStatus)
+	}
+	icmpStr := "-"
+	if r.ICMPReachable != nil {
+		if *r.ICMPReachable {
+			icmpStr = fmt.Sprintf("OK (%.1f ms)", r.ICMPLatencyMS)
+		} else {
+			icmpStr = checkStatusFail
+		}
+	}
+	return tblx.Row{
+		r.TerminalID,
+		r.Address,
+		r.Name,
+		r.IP,
+		status,
+		icmpStr,
+		fmt.Sprintf("%.2f ms", r.LatencyMS),
+		ackStr,
+		r.ProgramNumber,
+		formatTime(r.LastSeen),
+		r.Error,
+	}, failed
+}
+
 func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
-	var tf tableFlags
+	var (
+		tf      tableFlags
+		useICMP bool
+		useT8   bool
+	)
 	cmd := &cobra.Command{
 		Use:     "terminal [id]",
-		Aliases: []string{"term", "t"},
-		Short:   "Probe TermProto terminal reachability via non-destructive T8 command on sekid",
+		Aliases: []string{"term", "t", "ping"},
+		Short:   "Probe terminal reachability via ICMP echo and/or non-destructive TermProto T8 on sekid",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			want := ""
@@ -92,48 +136,28 @@ func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
 			}
 			cl := opts.client()
 			defer cl.Close()
-			results, err := cl.ProbeTerminals(cmd.Context(), want)
+			results, err := cl.ProbeTerminalsWithOptions(cmd.Context(), want, control.ProbeOptions{ICMP: useICMP, T8: useT8})
 			if err != nil {
 				return fmt.Errorf("probe terminals: %w", err)
 			}
 			rows := make([]tblx.Row, 0, len(results))
 			failed := 0
 			for _, r := range results {
-				status := checkStatusOK
-				switch {
-				case r.Disabled:
-					status = checkStatusDisabled
-				case !r.Reachable:
-					status = checkStatusFail
+				row, isFail := formatTerminalProbeRow(r, useT8)
+				if isFail {
 					failed++
-				case r.ReadOnly:
-					status = checkStatusPassiveOK
 				}
-				ackStr := ""
-				if r.AckStatus != 0 {
-					ackStr = fmt.Sprintf("0x%04x", r.AckStatus)
-				}
-				rows = append(rows, tblx.Row{
-					r.TerminalID,
-					r.Address,
-					r.Name,
-					r.IP,
-					status,
-					fmt.Sprintf("%.2f ms", r.LatencyMS),
-					ackStr,
-					r.ProgramNumber,
-					formatTime(r.LastSeen),
-					r.Error,
-				})
+				rows = append(rows, row)
 			}
 			model := tblx.Table{
-				Title: "TermProto Terminal Reachability (T8 Probe)",
+				Title: "TermProto Terminal Reachability",
 				Columns: []tblx.Column{
 					tblx.LeftColumn("ID"),
 					tblx.LeftColumn("Addr"),
 					tblx.LeftColumn("Name"),
 					tblx.LeftColumn("IP"),
 					tblx.LeftColumn("Status"),
+					tblx.LeftColumn("ICMP"),
 					tblx.RightColumn("RTT"),
 					tblx.LeftColumn("ACK"),
 					tblx.LeftColumn("Program"),
@@ -151,6 +175,8 @@ func newCheckTerminalCmd(opts *rootOpts) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&useICMP, "icmp", true, "Send IPv4 ICMP echo ping (refreshes L2/ARP; safe in all modes)")
+	cmd.Flags().BoolVar(&useT8, "t8", true, "Send non-destructive TermProto T8 probe (skipped in read-only mode)")
 	addTableFlags(cmd, &tf, "sekid-check-terminal")
 	return cmd
 }
