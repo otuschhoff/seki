@@ -9,12 +9,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	flagTariffCalc = 7
-	maxDaysInMonth = 31
+	flagTariffCalc     = 7
+	maxDaysInMonth     = 31
+	tariffRuleCacheTTL = 60 * time.Second
 )
 
 // TariffSetting models one row from dbo.TARIFEINSTELLUNGEN.
@@ -215,12 +217,22 @@ type monthAccountRow struct {
 	Dirty     bool
 }
 
+type tariffRuleCache struct {
+	mu               sync.Mutex
+	rulesByTariff    map[int][]TariffRule
+	macroByTariff    map[int]int
+	settingsByTariff map[int][]TariffSetting
+	holidays         map[int]map[string]bool
+	expiresAt        time.Time
+}
+
 // TariffCalcComponent drains dbo.TARIFBEARBEITUNGEN, evaluates TARIFEINSTELLUNGEN
 // and TARIFLOGIK rules, updates dbo.ZEITKONTENWERTE, and refreshes FLAGS FLNR=7.
 type TariffCalcComponent struct {
-	sql SQLProvider
-	cfg TariffCalcConfig
-	loc *time.Location
+	sql   SQLProvider
+	cfg   TariffCalcConfig
+	loc   *time.Location
+	cache tariffRuleCache
 }
 
 // NewTariffCalcComponent constructs a TariffCalcComponent.
@@ -257,15 +269,7 @@ func (c *TariffCalcComponent) Run(ctx context.Context, dryRun bool, logger *slog
 		return RunResult{Items: 0, Summary: "no eligible TARIFBEARBEITUNGEN rows"}, nil
 	}
 
-	rulesByTariff, macroByTariff, err := c.loadTariffLogic(ctx)
-	if err != nil {
-		return RunResult{}, err
-	}
-	settingsByTariff, err := c.loadTariffSettings(ctx)
-	if err != nil {
-		return RunResult{}, err
-	}
-	holidays, err := c.loadHolidays(ctx)
+	rulesByTariff, macroByTariff, settingsByTariff, holidays, err := c.loadCachedTariffMetadata(ctx)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -288,6 +292,45 @@ func (c *TariffCalcComponent) Run(ctx context.Context, dryRun bool, logger *slog
 		Items:   processed,
 		Summary: fmt.Sprintf("%s %d tariff day(s)", verb, processed),
 	}, nil
+}
+
+func (c *TariffCalcComponent) loadCachedTariffMetadata(ctx context.Context) (
+	map[int][]TariffRule,
+	map[int]int,
+	map[int][]TariffSetting,
+	map[int]map[string]bool,
+	error,
+) {
+	now := time.Now()
+	c.cache.mu.Lock()
+	if now.Before(c.cache.expiresAt) && c.cache.rulesByTariff != nil {
+		r, m, s, h := c.cache.rulesByTariff, c.cache.macroByTariff, c.cache.settingsByTariff, c.cache.holidays
+		c.cache.mu.Unlock()
+		return r, m, s, h, nil
+	}
+	c.cache.mu.Unlock()
+
+	rulesByTariff, macroByTariff, err := c.loadTariffLogic(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	settingsByTariff, err := c.loadTariffSettings(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	holidays, err := c.loadHolidays(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+
+	c.cache.mu.Lock()
+	c.cache.rulesByTariff = rulesByTariff
+	c.cache.macroByTariff = macroByTariff
+	c.cache.settingsByTariff = settingsByTariff
+	c.cache.holidays = holidays
+	c.cache.expiresAt = now.Add(tariffRuleCacheTTL)
+	c.cache.mu.Unlock()
+	return rulesByTariff, macroByTariff, settingsByTariff, holidays, nil
 }
 
 func (c *TariffCalcComponent) updateTariffFlag(ctx context.Context, now time.Time) error {
@@ -852,6 +895,9 @@ func (c *TariffCalcComponent) persistMonthAccounts(ctx context.Context, finr, pe
 	firstWD := ISOWeekday(firstDay)
 
 	for _, row := range curRows {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("persist ZEITKONTENWERTE canceled: %w", ctxErr)
+		}
 		if row == nil || (row.Exists && !row.Dirty) {
 			continue
 		}

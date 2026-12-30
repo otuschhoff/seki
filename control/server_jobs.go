@@ -11,7 +11,10 @@ import (
 	"github.com/otuschhoff/seki/audit"
 )
 
-const defaultJobRunsLimit = 25
+const (
+	defaultJobRunsLimit = 25
+	maxJobRunsLimit     = 200
+)
 
 // EngineProvider exposes modular TimeEngine component status, configuration,
 // manual triggering, and per-component run history to the Control IPC server.
@@ -65,9 +68,12 @@ func (s *Server) handleJobRuns(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	limit := defaultJobRunsLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > maxJobRunsLimit {
+			writeErrorJSON(w, http.StatusBadRequest, "limit must be an integer between 1 and 200")
+			return
 		}
+		limit = n
 	}
 	runs, ok := ep.ListRuns(id, limit)
 	if !ok {

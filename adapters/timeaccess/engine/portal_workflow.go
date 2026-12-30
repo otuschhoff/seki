@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -238,11 +239,14 @@ func (c *PortalWorkflowComponent) loadReadyAbsenceRequests(ctx context.Context) 
 	return out, nil
 }
 
-func (c *PortalWorkflowComponent) shouldSkipAbsenceDay(ctx context.Context, r absenceRequest, d time.Time, isCancel bool) bool {
+func (c *PortalWorkflowComponent) shouldSkipAbsenceDay(ctx context.Context, r absenceRequest, d time.Time, isCancel bool) (bool, error) {
 	if (d.Weekday() == time.Saturday && r.SkipSat) || (d.Weekday() == time.Sunday && r.SkipSun) {
-		return true
+		return true, nil
 	}
-	return !isCancel && r.SkipHoliday && c.isCalendarHoliday(ctx, r.CompanyID, r.EmployeeNo, d)
+	if !isCancel && r.SkipHoliday {
+		return c.isCalendarHoliday(ctx, r.CompanyID, r.EmployeeNo, d)
+	}
+	return false, nil
 }
 
 func (c *PortalWorkflowComponent) applyOneAbsenceRequest(ctx context.Context, r absenceRequest, logger *slog.Logger) error {
@@ -254,7 +258,11 @@ func (c *PortalWorkflowComponent) applyOneAbsenceRequest(ctx context.Context, r 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("portal_workflow canceled: %w", ctxErr)
 		}
-		if c.shouldSkipAbsenceDay(ctx, r, d, isCancel) {
+		skip, skipErr := c.shouldSkipAbsenceDay(ctx, r, d, isCancel)
+		if skipErr != nil {
+			return skipErr
+		}
+		if skip {
 			continue
 		}
 		pkKey := r.BookingKey
@@ -284,21 +292,24 @@ func (c *PortalWorkflowComponent) applyOneAbsenceRequest(ctx context.Context, r 
 	return c.insertAbsenceHistory(ctx, r.ID, targetLvl, "Booked")
 }
 
-func (c *PortalWorkflowComponent) isCalendarHoliday(ctx context.Context, finr, penr int, day time.Time) bool {
+func (c *PortalWorkflowComponent) isCalendarHoliday(ctx context.Context, finr, penr int, day time.Time) (bool, error) {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer cancel()
 	const q = `SELECT COALESCE(LTRIM(RTRIM(PKBS1)), '') FROM dbo.PERSONENKALENDER
 		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum`
 	var bs string
-	if err := db.QueryRowContext(qCtx, q,
+	if scanErr := db.QueryRowContext(qCtx, q,
 		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("datum", day.Format(dayDateLayout)),
-	).Scan(&bs); err != nil {
-		return false
+	).Scan(&bs); scanErr != nil {
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("query PERSONENKALENDER holiday: %w", scanErr)
 	}
-	return strings.EqualFold(bs, "FG")
+	return strings.EqualFold(bs, "FG"), nil
 }
 
 func (c *PortalWorkflowComponent) upsertCalendarKey(ctx context.Context, finr, penr int, day time.Time, key string) error {

@@ -110,6 +110,7 @@ type managedJob struct {
 	logger *slog.Logger
 
 	running        bool
+	pendingEvent   bool
 	lastRunAt      time.Time
 	lastDailyStamp string
 	lastDurationMs float64
@@ -239,6 +240,11 @@ func (e *Engine) Stop(ctx context.Context) error {
 }
 
 func (e *Engine) loop(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			e.logger.ErrorContext(ctx, "panic recovered in time engine supervisor loop", "panic", rec, "stack", string(debug.Stack()))
+		}
+	}()
 	ticker := time.NewTicker(supervisorTick)
 	defer ticker.Stop()
 	for {
@@ -293,7 +299,9 @@ func (e *Engine) Trigger(ctx context.Context, id string, dryRunOverride *bool) (
 }
 
 // NotifyEvent runs an enabled component asynchronously in response to a domain
-// event (e.g. a new time booking triggering day_calc). No-op if disabled or busy.
+// event (e.g. a new time booking triggering day_calc). Concurrent notifications
+// arriving while a run is already active are coalesced via pendingEvent into a
+// single follow-up pass, avoiding goroutine churn and missed updates.
 func (e *Engine) NotifyEvent(ctx context.Context, id string) {
 	e.mu.RLock()
 	job := e.jobs[id]
@@ -303,12 +311,18 @@ func (e *Engine) NotifyEvent(ctx context.Context, id string) {
 		return
 	}
 	job.mu.Lock()
-	enabled := job.cfg.Enabled
-	dryRun := job.cfg.DryRun
-	job.mu.Unlock()
-	if !enabled {
+	if !job.cfg.Enabled {
+		job.mu.Unlock()
 		return
 	}
+	if job.running {
+		job.pendingEvent = true
+		job.mu.Unlock()
+		return
+	}
+	dryRun := job.cfg.DryRun
+	job.mu.Unlock()
+
 	e.wg.Go(func() {
 		_, _ = e.executeJob(ctx, job, triggerEvent, dryRun)
 	})
@@ -337,10 +351,34 @@ func runComponentSafe(ctx context.Context, comp Component, dryRun bool, logger *
 
 func (e *Engine) executeJob(ctx context.Context, job *managedJob, trigger string, dryRun bool) (JobRun, error) {
 	if !job.runMu.TryLock() {
+		if trigger == triggerEvent {
+			job.mu.Lock()
+			job.pendingEvent = true
+			job.mu.Unlock()
+		}
 		return JobRun{}, fmt.Errorf("%w: %s", ErrComponentBusy, job.comp.ID())
 	}
 	defer job.runMu.Unlock()
 
+	run, err := e.runJobOnceLocked(ctx, job, trigger, dryRun)
+
+	// Drain at most one coalesced follow-up event pass per loop if new events
+	// arrived while the run was in flight.
+	for ctx.Err() == nil {
+		job.mu.Lock()
+		followUp := job.pendingEvent && job.cfg.Enabled
+		job.pendingEvent = false
+		followDry := job.cfg.DryRun
+		job.mu.Unlock()
+		if !followUp {
+			break
+		}
+		_, _ = e.runJobOnceLocked(ctx, job, triggerEvent, followDry)
+	}
+	return run, err
+}
+
+func (e *Engine) runJobOnceLocked(ctx context.Context, job *managedJob, trigger string, dryRun bool) (JobRun, error) {
 	runCtx := ctx
 	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -375,12 +413,21 @@ func (e *Engine) executeJob(ctx context.Context, job *managedJob, trigger string
 	cb := e.onResult
 	e.mu.RUnlock()
 	if cb != nil && (res.Items > 0 || err != nil || trigger == triggerManual) {
-		cb(run)
+		e.invokeCallbackSafe(ctx, cb, run)
 	}
 	if err != nil {
 		return run, fmt.Errorf("run component %s: %w", job.comp.ID(), err)
 	}
 	return run, nil
+}
+
+func (e *Engine) invokeCallbackSafe(ctx context.Context, cb func(JobRun), run JobRun) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			e.logger.ErrorContext(ctx, "panic recovered in engine onResult callback", "job", run.Component, "panic", rec)
+		}
+	}()
+	cb(run)
 }
 
 func logRunOutcome(ctx context.Context, logger *slog.Logger, run *JobRun, err error) {

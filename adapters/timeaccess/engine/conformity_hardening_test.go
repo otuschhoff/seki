@@ -234,8 +234,8 @@ func TestPCClockAccessZDBValidationAndB0Toggle(t *testing.T) {
 		{"a0", "0;", 0},
 	}
 	for _, tc := range zdbCases {
-		if got := accessZDBFromExtension(tc.code, tc.ext); got != tc.want {
-			t.Errorf("accessZDBFromExtension(%q, %q) = %d, want %d", tc.code, tc.ext, got, tc.want)
+		if got := AccessZDBValue(tc.code, tc.ext); got != tc.want {
+			t.Errorf("AccessZDBValue(%q, %q) = %d, want %d", tc.code, tc.ext, got, tc.want)
 		}
 	}
 
@@ -408,5 +408,147 @@ func TestDigestMailerHeaderSanitizationAndContextCancel(t *testing.T) {
 	comp := NewDigestMailerComponent(newTestSQLProvider(t, h), DigestMailerConfig{SMTPAddr: "127.0.0.1:25"})
 	if _, err := comp.Run(ctx, false, slog.Default()); err == nil {
 		t.Fatal("expected canceled context error from DigestMailer")
+	}
+}
+
+func TestEngineNotifyEventCoalescingAndCallbackPanicRecovery(t *testing.T) {
+	t.Parallel()
+	eng := NewEngine(time.UTC, slog.Default())
+	if err := eng.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
+
+	eng.SetOnRunComplete(func(JobRun) {
+		panic("observer callback panic must be recovered")
+	})
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondDone := make(chan struct{})
+	var runCount atomic.Int32
+
+	comp := &stubComp{
+		id: "coalesce",
+		fn: func(_ context.Context, _ bool) (RunResult, error) {
+			n := runCount.Add(1)
+			if n == 1 {
+				close(firstStarted)
+				<-releaseFirst
+			} else if n == 2 {
+				close(secondDone)
+			}
+			return RunResult{Items: 1, Summary: "tick"}, nil
+		},
+	}
+	if err := eng.Register(comp, ComponentConfig{Enabled: true}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	// Trigger initial event, then blast 5 concurrent events while run #1 is active.
+	eng.NotifyEvent(t.Context(), "coalesce")
+	<-firstStarted
+	for range 5 {
+		eng.NotifyEvent(t.Context(), "coalesce")
+	}
+	close(releaseFirst)
+
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for coalesced follow-up run")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := runCount.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 runs (1 initial + 1 coalesced), got %d", got)
+	}
+}
+
+func TestComputeDaySummaryBusinessTripAutoEnd(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	out := ComputeDaySummary(DayCalcInput{
+		Day:       day,
+		IsPastDay: true,
+		Plan:      DayPlan{TargetMin: 8 * 60, FrameStartMin: -1, FrameEndMin: -1, TripEndHHMM: "16:30"},
+		Intervals: []WorkInterval{
+			{SeqNo: 1, RawIn: "08:00", RawOut: "12:00", BookingKey: "A"},
+			{SeqNo: 2, RawIn: "12:30", RawOut: "", BookingKey: "D"}, // open business trip -> closes at TADG 16:30
+		},
+		ExistingTargetMin: -1,
+	})
+	if out.ErrorCode != 0 || out.ActualMin != 8*60 || out.BalanceMin != 0 {
+		t.Fatalf("expected open D interval closed at TADG 16:30 (8h actual, 0 err), got %+v", out)
+	}
+}
+
+func TestTariffCalcMetadataCacheCoalescing(t *testing.T) {
+	t.Parallel()
+	var logicQueries, settingQueries, holidayQueries atomic.Int32
+	h := &mockSQLHub{
+		onQuery: func(q string) (driver.Rows, error) {
+			switch {
+			case strings.Contains(q, "FROM dbo.TARIFBEARBEITUNGEN"):
+				return &mockSQLRows{
+					cols: []string{"f", "p", "tag", "kz"},
+					data: [][]driver.Value{{int64(1), float64(45), time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC), int64(0)}},
+				}, nil
+			case strings.Contains(q, "FROM dbo.TARIFLOGIK"):
+				logicQueries.Add(1)
+				return &mockSQLRows{cols: []string{"l", "n", "b", "f", "z"}}, nil
+			case strings.Contains(q, "FROM dbo.TARIFEINSTELLUNGEN"):
+				settingQueries.Add(1)
+				return &mockSQLRows{cols: []string{"l", "b", "n", "s", "i", "u", "v", "bi", "z"}}, nil
+			case strings.Contains(q, "FROM dbo.FEIERTAGE"):
+				holidayQueries.Add(1)
+				return &mockSQLRows{cols: []string{"g", "d"}}, nil
+			case strings.Contains(q, "FROM dbo.PERSONAL"):
+				return &mockSQLRows{cols: []string{"t", "h"}, data: [][]driver.Value{{int64(0), int64(0)}}}, nil
+			default:
+				return &mockSQLRows{}, nil
+			}
+		},
+	}
+
+	tc := NewTariffCalcComponent(newTestSQLProvider(t, h), DefaultConfig().TariffCalc, time.UTC)
+	if _, err := tc.Run(t.Context(), true, slog.Default()); err != nil {
+		t.Fatalf("Run #1: %v", err)
+	}
+	if _, err := tc.Run(t.Context(), true, slog.Default()); err != nil {
+		t.Fatalf("Run #2: %v", err)
+	}
+	if logicQueries.Load() != 1 || settingQueries.Load() != 1 || holidayQueries.Load() != 1 {
+		t.Fatalf("expected 1 cached metadata query each (logic=%d settings=%d holidays=%d)",
+			logicQueries.Load(), settingQueries.Load(), holidayQueries.Load())
+	}
+}
+
+func TestTargetCheckBulkHolidayQueryEliminatesNPlusOne(t *testing.T) {
+	t.Parallel()
+	var calSelects atomic.Int32
+	h := &mockSQLHub{
+		onQuery: func(q string) (driver.Rows, error) {
+			if strings.Contains(q, "FROM dbo.PERSONENKALENDER") {
+				calSelects.Add(1)
+				return &mockSQLRows{
+					cols: []string{"datum"},
+					data: [][]driver.Value{{"20261225"}}, // already occupied
+				}, nil
+			}
+			return &mockSQLRows{}, nil
+		},
+	}
+	tc := NewTargetCheckComponent(newTestSQLProvider(t, h), nil, DefaultConfig().TargetCheck, time.UTC)
+	dates := []time.Time{
+		time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC),
+	}
+	synced, err := tc.syncEmployeeHolidays(t.Context(), 1, 45, dates, false)
+	if err != nil || synced != 2 {
+		t.Fatalf("syncEmployeeHolidays = (%d, %v), want (2, nil)", synced, err)
+	}
+	if calSelects.Load() != 1 {
+		t.Fatalf("expected 1 bulk PERSONENKALENDER SELECT for 3 holidays, got %d", calSelects.Load())
 	}
 }

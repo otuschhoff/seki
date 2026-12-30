@@ -5,10 +5,65 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
-const defaultSQLTimeout = 20 * time.Second
+const (
+	defaultSQLTimeout   = 20 * time.Second
+	mssqlErrPKViolation = 2627
+	mssqlErrDupKeyIndex = 2601
+
+	// TermProto access ErrorByte -> dbo.ZUTRITTSDATEN.ZDB codes.
+	zdbGranted = -1
+	zdbErr1    = 1
+	zdbErr3    = 3
+	zdbErr4    = 4
+	zdbErr9    = 9
+	zdbErr10   = 10
+)
+
+// AccessZDBValue maps a TermProto access booking code ("A0"/"a0") and error
+// byte or extension prefix ("0;", "2;", "4;", "5;", "8;", ":;", ">;") to the
+// legacy dbo.ZUTRITTSDATEN.ZDB integer flag.
+func AccessZDBValue(code, errByteOrExt string) int {
+	if code == "a0" {
+		return 0
+	}
+	prefix := strings.TrimSpace(errByteOrExt)
+	if len(prefix) > 0 {
+		prefix = prefix[:1]
+	}
+	switch prefix {
+	case "", "0":
+		return zdbGranted
+	case "2":
+		return zdbErr3
+	case "4", "5":
+		return zdbErr4
+	case "8":
+		return zdbErr1
+	case ":":
+		return zdbErr9
+	case ">":
+		return zdbErr10
+	default:
+		return 0
+	}
+}
+
+func isDuplicateKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqlNumErr interface{ SQLErrorNumber() int32 }
+	if errors.As(err, &sqlNumErr) {
+		n := sqlNumErr.SQLErrorNumber()
+		return n == mssqlErrPKViolation || n == mssqlErrDupKeyIndex
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "PRIMARY KEY") || strings.Contains(msg, "duplicate key")
+}
 
 // SQLProvider supplies the shared SQL Server connection pool and query tracer
 // without coupling the engine subpackage back to the parent timeaccess package.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -180,15 +181,17 @@ func (c *TargetCheckComponent) loadHolidayDates(ctx context.Context, from, to ti
 }
 
 func (c *TargetCheckComponent) syncEmployeeHolidays(ctx context.Context, finr, penr int, dates []time.Time, dryRun bool) (int, error) {
-	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if len(dates) == 0 {
+		return 0, nil
+	}
+	fromStr := dates[0].Format(dayDateLayout)
+	toStr := dates[len(dates)-1].Format(dayDateLayout)
+	existing, err := c.loadOccupiedCalendarDays(ctx, finr, penr, fromStr, toStr)
 	if err != nil {
 		return 0, err
 	}
-	defer cancel()
 
 	synced := 0
-	const checkQ = `SELECT COALESCE(LTRIM(RTRIM(PKBS1)), '') FROM dbo.PERSONENKALENDER
-		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum`
 	const insQ = `UPDATE dbo.PERSONENKALENDER SET PKBS1 = 'FG'
 		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum AND COALESCE(LTRIM(RTRIM(PKBS1)), '') = '';
 		IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.PERSONENKALENDER WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM = @datum)
@@ -196,11 +199,7 @@ func (c *TargetCheckComponent) syncEmployeeHolidays(ctx context.Context, finr, p
 			VALUES (@finr, @penr, @datum, 'FG', '', '', '');`
 	for _, d := range dates {
 		datum := d.Format(dayDateLayout)
-		var existing string
-		scanErr := db.QueryRowContext(qCtx, checkQ,
-			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("datum", datum),
-		).Scan(&existing)
-		if scanErr == nil && existing != "" {
+		if existing[datum] {
 			continue
 		}
 		if dryRun {
@@ -215,6 +214,39 @@ func (c *TargetCheckComponent) syncEmployeeHolidays(ctx context.Context, finr, p
 		synced++
 	}
 	return synced, nil
+}
+
+func (c *TargetCheckComponent) loadOccupiedCalendarDays(ctx context.Context, finr, penr int, fromStr, toStr string) (map[string]bool, error) {
+	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+
+	started := time.Now()
+	const q = `SELECT PKDATUM FROM dbo.PERSONENKALENDER
+		WHERE PKFINR = @finr AND PKPENR = @penr AND PKDATUM >= @from AND PKDATUM <= @to
+		  AND COALESCE(LTRIM(RTRIM(PKBS1)), '') <> ''`
+	rows, err := db.QueryContext(qCtx, q,
+		sql.Named("finr", finr), sql.Named("penr", penr),
+		sql.Named("from", fromStr), sql.Named("to", toStr),
+	)
+	if err != nil {
+		c.sql.TraceSQL("TargetCheck.OccupiedCalDays", q, started, 0, err)
+		return nil, fmt.Errorf("query PERSONENKALENDER range: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]bool)
+	for rows.Next() {
+		var datum string
+		if scanErr := rows.Scan(&datum); scanErr != nil {
+			return nil, fmt.Errorf("scan PKDATUM: %w", scanErr)
+		}
+		out[strings.TrimSpace(datum)] = true
+	}
+	c.sql.TraceSQL("TargetCheck.OccupiedCalDays", q, started, int64(len(out)), rows.Err())
+	return out, rows.Err()
 }
 
 func (c *TargetCheckComponent) backfillEmployeeRange(ctx context.Context, finr, penr int, startDay, endDay time.Time, dryRun bool) (int, error) {

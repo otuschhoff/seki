@@ -175,7 +175,16 @@ func buildDaySpans(in DayCalcInput, out *DayCalcOutput) ([]daySpan, bool) {
 
 func normalizeIntervalSpan(iv WorkInterval, in DayCalcInput, out *DayCalcOutput) (daySpan, bool) {
 	cIn, okIn := ParseHHMM(firstNonEmpty(iv.CalcIn, iv.RawIn))
-	cOut, okOut := ParseHHMM(firstNonEmpty(iv.CalcOut, iv.RawOut))
+	rawOutStr := firstNonEmpty(iv.CalcOut, iv.RawOut)
+	// Business-trip auto-end (TAGESPLAENE.TADG): when an open 'D' interval has
+	// no explicit return punch and the day plan specifies a default trip end
+	// after CalcIn, close it virtually at TADG.
+	if rawOutStr == "" && okIn && strings.EqualFold(iv.BookingKey, "D") && in.Plan.TripEndHHMM != "" {
+		if dgEnd, okDG := ParseHHMM(in.Plan.TripEndHHMM); okDG && dgEnd >= cIn {
+			rawOutStr = in.Plan.TripEndHHMM
+		}
+	}
+	cOut, okOut := ParseHHMM(rawOutStr)
 	if !okIn || !okOut {
 		return daySpan{}, false
 	}
@@ -309,10 +318,13 @@ type dayRuleCache struct {
 	expiresAt  time.Time
 }
 
-const dayRuleCacheTTL = 30 * time.Second
+const (
+	dayRuleCacheTTL        = 30 * time.Second
+	maxDayRuleCacheEntries = 2048
+)
 
 func (dc *dayRuleCache) resetIfExpired(now time.Time) {
-	if now.Before(dc.expiresAt) && dc.plans != nil {
+	if now.Before(dc.expiresAt) && dc.plans != nil && len(dc.plans) < maxDayRuleCacheEntries {
 		return
 	}
 	dc.plans = make(map[string]DayPlan)

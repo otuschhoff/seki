@@ -457,6 +457,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	ctrlSrv := control.NewServer(endpoint, version, daemon, accRT.dbProvider, logger)
 	ctrlSrv.SetEventHub(eventHub)
 	if engErr := attachTimeEngine(ctx, &accRT, ctrlSrv, eventHub, logger); engErr != nil {
+		_ = shutdownDaemon(ctx, ctrlSrv, daemon, accRT, nil, logger)
 		return engErr
 	}
 	if allowed := control.ParseAllowedAccounts(f.controlAllowAccount); len(allowed) > 0 {
@@ -465,10 +466,7 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 	//nolint:contextcheck // ReloadTerminals spawns background actors owned by the daemon lifecycle, not the IPC request ctx
 	registerReloadHandlers(ctrlSrv, daemon, f.cfgPath)
 	if err := ctrlSrv.Start(ctx); err != nil {
-		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
-		_ = daemon.Stop(shutCtx)
-		cancel()
-		cleanupTimeAccess(ctx, accRT.bridge, accRT.store)
+		_ = shutdownDaemon(ctx, ctrlSrv, daemon, accRT, nil, logger)
 		return fmt.Errorf("start control IPC: %w", err)
 	}
 

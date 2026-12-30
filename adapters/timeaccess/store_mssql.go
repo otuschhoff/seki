@@ -15,6 +15,8 @@ import (
 	// Register the pure-Go SQL Server driver ("sqlserver") with database/sql.
 	_ "github.com/microsoft/go-mssqldb"
 	"github.com/otuschhoff/adkit/adclient"
+
+	"github.com/otuschhoff/seki/adapters/timeaccess/engine"
 )
 
 const (
@@ -533,37 +535,13 @@ const (
 	// maxZDLNRRetries bounds per-(ZDFINR, ZDPENR, ZDZEIT) sequence probing on
 	// dbo.ZUTRITTSDATEN primary-key collisions (same employee swiping multiple
 	// times within the same minute) without requiring SELECT permission.
-	maxZDLNRRetries      = 64
-	mssqlErrPKViolation  = 2627
-	mssqlErrDupKeyIndex  = 2601
-	accessGrantedSQLFlag = -1
-	accessCodeErr1       = 1
-	accessCodeErr3       = 3
-	accessCodeErr4       = 4
-	accessCodeErr9       = 9
-	accessCodeErr10      = 10
+	maxZDLNRRetries     = 64
+	mssqlErrPKViolation = 2627
+	mssqlErrDupKeyIndex = 2601
 )
 
 func accessZDBValue(code, errorByte string) int {
-	if code == "a0" {
-		return 0
-	}
-	switch strings.TrimSpace(errorByte) {
-	case "", "0":
-		return accessGrantedSQLFlag
-	case "2":
-		return accessCodeErr3
-	case "4", "5":
-		return accessCodeErr4
-	case "8":
-		return accessCodeErr1
-	case ":":
-		return accessCodeErr9
-	case ">":
-		return accessCodeErr10
-	default:
-		return 0
-	}
+	return engine.AccessZDBValue(code, errorByte)
 }
 
 func isSQLDuplicateKeyError(err error) bool {

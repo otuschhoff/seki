@@ -21,12 +21,7 @@ const (
 	errTerminalMismatch  = 10060
 	errUnknownTerminal   = 10070
 	maxPCClockBatch      = 100
-	zdbGranted           = -1
-	zdbErr1              = 1
-	zdbErr3              = 3
-	zdbErr4              = 4
-	zdbErr9              = 9
-	zdbErr10             = 10
+	maxSeqInsertRetries  = 16
 )
 
 type stagedPunch struct {
@@ -380,60 +375,75 @@ func (c *PCClockComponent) commitPunch(ctx context.Context, emp empMeta, p stage
 	if err := c.upsertBuzeiten(ctx, emp.CompanyID, emp.EmployeeNo, day, hhmm, p.Code, bzbs, p.TerminalIdx); err != nil {
 		return err
 	}
+	if p.Code == "B1" {
+		// Clear expired active absence-reason records when employee clocks back in.
+		const clrQ = `DELETE FROM dbo.FEHLGRUENDEAKTIV
+			WHERE FAFINR = @finr AND FAPENR = @penr AND (FADAT <= @tag OR FADATX <= @tag)`
+		_ = execTraced(ctx, c.sql, "PCClock.ClearActiveReason", clrQ,
+			sql.Named("finr", emp.CompanyID), sql.Named("penr", emp.EmployeeNo), sql.Named("tag", day),
+		)
+	}
 	if c.dayCalc != nil {
 		return c.dayCalc.RecalculateDay(ctx, emp.CompanyID, emp.EmployeeNo, day, false, logger)
 	}
 	return nil
 }
 
-func accessZDBFromExtension(code, ext string) int {
-	if code == "a0" {
-		return 0
+func (c *PCClockComponent) insertAccessRow(ctx context.Context, finr, penr int, p stagedPunch) error {
+	zdb := AccessZDBValue(p.Code, p.Extension)
+	const insQ = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDLNR, ZDTI, ZDB, ZDSUB)
+		VALUES (@finr, @penr, @zeit, @lnr, @ti, @zdb, NULL)`
+	var lastErr error
+	for lnr := 1; lnr <= maxSeqInsertRetries; lnr++ {
+		err := execTraced(ctx, c.sql, "PCClock.InsertZutritt", insQ,
+			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("zeit", p.Timestamp),
+			sql.Named("lnr", lnr), sql.Named("ti", p.TerminalIdx), sql.Named("zdb", zdb),
+		)
+		if err == nil {
+			if zdb == zdbGranted {
+				return c.updateAccessPresence(ctx, finr, penr, p.TerminalIdx, p.Timestamp)
+			}
+			return nil
+		}
+		lastErr = err
+		if !isDuplicateKeyErr(err) {
+			return err
+		}
 	}
-	prefix := strings.TrimSpace(ext)
-	if len(prefix) > 0 {
-		prefix = prefix[:1]
-	}
-	switch prefix {
-	case "", "0":
-		return zdbGranted
-	case "2":
-		return zdbErr3
-	case "4", "5":
-		return zdbErr4
-	case "8":
-		return zdbErr1
-	case ":":
-		return zdbErr9
-	case ">":
-		return zdbErr10
-	default:
-		return 0
-	}
+	return fmt.Errorf("insert ZUTRITTSDATEN after %d retries: %w", maxSeqInsertRetries, lastErr)
 }
 
-func (c *PCClockComponent) insertAccessRow(ctx context.Context, finr, penr int, p stagedPunch) error {
+func (c *PCClockComponent) updateAccessPresence(ctx context.Context, finr, penr, termIdx int, ts time.Time) error {
 	qCtx, cancel, db, err := sqlCtx(ctx, c.sql)
 	if err != nil {
 		return err
 	}
 	defer cancel()
 
-	var nextLnr int
-	const maxQ = `SELECT COALESCE(MAX(ZDLNR), 0) + 1 FROM dbo.ZUTRITTSDATEN
-		WHERE ZDFINR = @finr AND ZDPENR = @penr AND ZDZEIT = @zeit`
-	if err := db.QueryRowContext(qCtx, maxQ,
-		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("zeit", p.Timestamp),
-	).Scan(&nextLnr); err != nil {
-		return fmt.Errorf("next ZDLNR: %w", err)
+	const roleQ = `SELECT COALESCE(LTRIM(RTRIM(TEZAULESER)), '') FROM dbo.TERMINALS WHERE TEINDEX = @idx`
+	var role string
+	if scanErr := db.QueryRowContext(qCtx, roleQ, sql.Named("idx", termIdx)).Scan(&role); scanErr != nil {
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("query TEZAULESER %d: %w", termIdx, scanErr)
 	}
-	zdb := accessZDBFromExtension(p.Code, p.Extension)
-	const insQ = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDLNR, ZDTI, ZDB, ZDSUB)
-		VALUES (@finr, @penr, @zeit, @lnr, @ti, @zdb, NULL)`
-	return execTraced(ctx, c.sql, "PCClock.InsertZutritt", insQ,
-		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("zeit", p.Timestamp),
-		sql.Named("lnr", nextLnr), sql.Named("ti", p.TerminalIdx), sql.Named("zdb", zdb),
-	)
+	switch strings.ToUpper(role) {
+	case "A":
+		return execTraced(ctx, c.sql, "PCClock.PresenceExit",
+			`DELETE FROM dbo.ZKTAUE_ANWESEND WHERE ZSFINR = @finr AND ZSPENR = @penr`,
+			sql.Named("finr", finr), sql.Named("penr", penr),
+		)
+	case "E":
+		const upQ = `UPDATE dbo.ZKTAUE_ANWESEND SET ZSLAE = @ts, ZSTE = @te WHERE ZSFINR = @finr AND ZSPENR = @penr;
+			IF @@ROWCOUNT = 0
+				INSERT INTO dbo.ZKTAUE_ANWESEND (ZSFINR, ZSPENR, ZSLAE, ZSTE) VALUES (@finr, @penr, @ts, @te);`
+		return execTraced(ctx, c.sql, "PCClock.PresenceEntry", upQ,
+			sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("ts", ts), sql.Named("te", termIdx),
+		)
+	default:
+		return nil
+	}
 }
 
 func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, day time.Time, hhmm, code, bzbs string, termIdx int) error {
