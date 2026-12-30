@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,8 @@ import (
 const (
 	sseHeartbeatInterval = 15 * time.Second
 	sseMaxHistory        = 256
+	sseConnectedFrame    = ": connected\n\n"
+	sseKeepaliveFrame    = ": keepalive\n\n"
 )
 
 func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
@@ -50,14 +55,14 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(": connected\n\n"))
+	_, _ = io.WriteString(w, sseConnectedFrame)
 	flusher.Flush()
 
 	streamCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	var writeMu sync.Mutex
-	hbDone := startSSEHeartbeat(streamCtx, cancel, w, flusher, &writeMu)
+	hbDone := startSSEHeartbeat(streamCtx, cancel, s.logger, sseHeartbeatInterval, w, flusher, &writeMu)
 
 	streamErr := s.control.StreamEvents(streamCtx, control.EventStreamOptions{
 		History:   history,
@@ -77,6 +82,8 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 func startSSEHeartbeat(
 	ctx context.Context,
 	cancel context.CancelFunc,
+	logger *slog.Logger,
+	interval time.Duration,
 	w http.ResponseWriter,
 	flusher http.Flusher,
 	mu *sync.Mutex,
@@ -85,11 +92,14 @@ func startSSEHeartbeat(
 	go func() {
 		defer close(done)
 		defer func() {
-			if recover() != nil {
+			if rec := recover(); rec != nil {
+				if logger != nil {
+					logger.ErrorContext(ctx, "panic recovered in SSE heartbeat", "panic", rec, "stack", string(debug.Stack()))
+				}
 				cancel()
 			}
 		}()
-		ticker := time.NewTicker(sseHeartbeatInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -97,7 +107,7 @@ func startSSEHeartbeat(
 				return
 			case <-ticker.C:
 				mu.Lock()
-				_, werr := w.Write([]byte(": keepalive\n\n"))
+				_, werr := io.WriteString(w, sseKeepaliveFrame)
 				if werr == nil {
 					flusher.Flush()
 				}

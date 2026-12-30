@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -103,13 +104,6 @@ func (s *Server) SetConfigMutator(fn ConfigMutator) {
 	s.mu.Unlock()
 }
 
-func (s *Server) getConfigMutator() ConfigMutator {
-	s.mu.Lock()
-	fn := s.configMutator
-	s.mu.Unlock()
-	return fn
-}
-
 func (s *Server) auditAdminAction(r *http.Request, action, target, details string, actionErr error) {
 	actor := SanitizeActor(r.Header.Get(HeaderActor))
 	if actor == "" {
@@ -126,7 +120,9 @@ func (s *Server) applyConfigMutation(
 	action, target string,
 	mutate func(*config.Config) error,
 ) {
-	mut := s.getConfigMutator()
+	s.mu.Lock()
+	mut := s.configMutator
+	s.mu.Unlock()
 	if mut == nil {
 		writeErrorJSON(w, http.StatusNotImplemented, errConfigCRUDMissing)
 		return
@@ -194,6 +190,18 @@ func handleUpdateConfigItem[T any](
 	})
 }
 
+// sameCanonicalIP compares two IP strings by unmapped [netip.Addr] so forms like
+// "192.0.2.10", " 192.0.2.10 ", and "::ffff:192.0.2.10" consistently match
+// Config.Validate()'s canonical IP uniqueness check.
+func sameCanonicalIP(a, b string) bool {
+	pa, errA := netip.ParseAddr(strings.TrimSpace(a))
+	pb, errB := netip.ParseAddr(strings.TrimSpace(b))
+	if errA == nil && errB == nil {
+		return pa.Unmap() == pb.Unmap()
+	}
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 func (s *Server) handleCreateTerminalConfig(w http.ResponseWriter, r *http.Request) {
 	var tc config.TerminalConfig
 	if status, err := decodeStrictJSONBody(w, r, &tc); err != nil {
@@ -202,7 +210,7 @@ func (s *Server) handleCreateTerminalConfig(w http.ResponseWriter, r *http.Reque
 	}
 	s.applyConfigMutation(w, r, "config_terminal_create", tc.TerminalID(), func(cfg *config.Config) error {
 		for _, existing := range cfg.Terminals {
-			if existing.TerminalID() == tc.TerminalID() || strings.EqualFold(existing.IP, tc.IP) {
+			if existing.TerminalID() == tc.TerminalID() || sameCanonicalIP(existing.IP, tc.IP) {
 				return fmt.Errorf("%w: terminal %s (%s) already exists", ErrConfigConflict, tc.TerminalID(), tc.IP)
 			}
 		}
@@ -220,7 +228,7 @@ func (s *Server) handleUpdateTerminalConfig(w http.ResponseWriter, r *http.Reque
 				if i == idx {
 					continue
 				}
-				if existing.TerminalID() == tc.TerminalID() || strings.EqualFold(existing.IP, tc.IP) {
+				if existing.TerminalID() == tc.TerminalID() || sameCanonicalIP(existing.IP, tc.IP) {
 					return fmt.Errorf("%w: terminal %s (%s) conflicts with existing terminal", ErrConfigConflict, tc.TerminalID(), tc.IP)
 				}
 			}

@@ -467,9 +467,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(append(raw, '\n'))
 }
 
+type apiError struct {
+	Error string `json:"error"`
+}
+
 func writeErrorJSON(w http.ResponseWriter, status int, msg string) {
-	clean := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(msg))
-	writeJSON(w, status, map[string]string{"error": clean})
+	clean := strings.TrimSpace(msg)
+	if strings.ContainsAny(clean, "\r\n") {
+		clean = strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' {
+				return ' '
+			}
+			return r
+		}, clean)
+	}
+	writeJSON(w, status, apiError{Error: clean})
 }
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) (int, error) {

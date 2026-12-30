@@ -50,18 +50,9 @@ func launchDBReadFlight[T any](
 	fn func(context.Context) (T, error),
 ) {
 	go func() {
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbReadFlightTimeout)
-		stopDone := make(chan struct{})
-		go func() {
-			select {
-			case <-s.stopCh:
-				cancel()
-			case <-stopDone:
-			}
-		}()
+		fCtx, cleanup := s.withStopTimeout(ctx, dbReadFlightTimeout)
 		defer func() {
-			close(stopDone)
-			cancel()
+			cleanup()
 			if rec := recover(); rec != nil {
 				s.logger.ErrorContext(fCtx, "panic recovered in coalesced DB read", "key", key, "panic", rec, "stack", string(debug.Stack()))
 				flight.err = fmt.Errorf("internal DB read panic: %v", rec)

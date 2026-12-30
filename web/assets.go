@@ -8,13 +8,12 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 )
 
 // rawAssets embeds the production Svelte build output from web/frontend/dist.
 // Only web/frontend/dist/.gitkeep is tracked in git so core Go builds and tests
 // succeed without Node.js; running `npm --prefix web/frontend run build` before
-// building cmd/sekiweb embeds the full SPA.
+// building cmd/seki embeds the full SPA.
 //
 //go:embed all:frontend/dist
 var rawAssets embed.FS
@@ -24,14 +23,15 @@ type webError string
 
 func (e webError) Error() string { return string(e) }
 
-// ErrAssetsNotBuilt reports that sekiweb was compiled without Svelte frontend build output.
-const ErrAssetsNotBuilt webError = "sekiweb frontend assets are not built: run 'npm --prefix web/frontend ci && npm --prefix web/frontend run build' and rebuild cmd/sekiweb"
+// ErrAssetsNotBuilt reports that seki was compiled without Svelte frontend build output.
+const ErrAssetsNotBuilt webError = "seki frontend assets are not built: run 'npm --prefix web/frontend ci && npm --prefix web/frontend run build' and rebuild cmd/seki"
 
 const (
 	spaIndexFile          = "index.html"
 	immutableAssetPrefix  = "assets/"
 	immutableCacheControl = "public, max-age=31536000, immutable"
 	noCacheControl        = "no-cache"
+	maxEmbeddedAssetBytes = 32 << 20 // 32 MiB cap for non-ReadSeeker fs.FS fallback
 )
 
 // Assets returns the embedded frontend assets rooted at frontend/dist.
@@ -139,13 +139,14 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, rel 
 		http.ServeContent(w, r, info.Name(), modTime, rs)
 		return true
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxEmbeddedAssetBytes+1))
 	if err != nil {
 		http.Error(w, "failed reading embedded asset", http.StatusInternalServerError)
 		return true
 	}
-	if modTime.IsZero() {
-		modTime = time.Time{}
+	if len(data) > maxEmbeddedAssetBytes {
+		http.Error(w, "embedded asset exceeds size limit", http.StatusInternalServerError)
+		return true
 	}
 	http.ServeContent(w, r, info.Name(), modTime, bytes.NewReader(data))
 	return true

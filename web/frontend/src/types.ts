@@ -93,6 +93,7 @@ export interface TerminalInfo {
   model: string;
   program_number?: string;
   dst_extended: boolean;
+  dst_extended_override?: boolean;
   color?: string;
   bps: number;
   mode: number;

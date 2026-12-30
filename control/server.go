@@ -56,11 +56,13 @@ type Server struct {
 	engine          EngineProvider
 	allowedAccounts []string
 
-	mu       sync.Mutex
-	ln       net.Listener
-	srv      *http.Server
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	mu            sync.Mutex
+	ln            net.Listener
+	srv           *http.Server
+	flightSeq     uint64
+	flightCancels map[uint64]context.CancelFunc
+	stopCh        chan struct{}
+	stopOnce      sync.Once
 }
 
 // NewServer constructs a local management IPC server.
@@ -82,7 +84,35 @@ func NewServer(endpoint, version string, daemon DaemonProvider, db DBProvider, l
 		probeFlights:  make(map[string]*probeFlight),
 		dbReadFlights: make(map[string]*dbReadFlight),
 		dbReadCache:   make(map[string]dbReadCacheEntry),
+		flightCancels: make(map[uint64]context.CancelFunc),
 		stopCh:        make(chan struct{}),
+	}
+}
+
+// withStopTimeout derives a timeout context detached from the caller's request
+// cancellation (so coalesced flights survive a single client disconnecting)
+// while still cancelling immediately when [Server.Stop] is called — without
+// spawning a watcher goroutine per flight.
+func (s *Server) withStopTimeout(parent context.Context, timeout time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	var id uint64
+	s.mu.Lock()
+	select {
+	case <-s.stopCh:
+		s.mu.Unlock()
+		cancel()
+		return ctx, func() {}
+	default:
+		s.flightSeq++
+		id = s.flightSeq
+		s.flightCancels[id] = cancel
+		s.mu.Unlock()
+	}
+	return ctx, func() {
+		s.mu.Lock()
+		delete(s.flightCancels, id)
+		s.mu.Unlock()
+		cancel()
 	}
 }
 
@@ -223,9 +253,39 @@ func (s *Server) Handler() http.Handler {
 	return s.recoverMiddleware(mux)
 }
 
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (tw *trackingResponseWriter) WriteHeader(code int) {
+	tw.wroteHeader = true
+	tw.ResponseWriter.WriteHeader(code)
+}
+
+func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
+	tw.wroteHeader = true
+	n, err := tw.ResponseWriter.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write control IPC response: %w", err)
+	}
+	return n, nil
+}
+
+func (tw *trackingResponseWriter) Flush() {
+	if fl, ok := tw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return tw.ResponseWriter
+}
+
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqCtx := r.Context()
+		tw := &trackingResponseWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.logger.ErrorContext(reqCtx, "panic recovered in control IPC handler",
@@ -234,10 +294,12 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				writeErrorJSON(w, http.StatusInternalServerError, "internal server error")
+				if !tw.wroteHeader {
+					writeErrorJSON(tw, http.StatusInternalServerError, "internal server error")
+				}
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(tw, r)
 	})
 }
 
@@ -293,7 +355,14 @@ func (s *Server) Start(ctx context.Context) error {
 // removes any Unix socket file.
 func (s *Server) Stop(ctx context.Context) error {
 	s.stopOnce.Do(func() {
+		s.mu.Lock()
 		close(s.stopCh)
+		cancels := s.flightCancels
+		s.flightCancels = nil
+		s.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 	})
 	s.mu.Lock()
 	srv := s.srv
@@ -350,7 +419,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	hub := s.EventHub()
 	replay, ch, unsub, err := hub.Subscribe(history)
 	if err != nil {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		writeErrorJSON(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
 	defer unsub()

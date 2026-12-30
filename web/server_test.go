@@ -1,11 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -539,5 +542,59 @@ func TestServerConfigCRUDRBACActorAndStatusPropagation(t *testing.T) {
 	ctrl.crudErr = nil
 	if rr := send(http.MethodDelete, "/api/v1/config/groups/notanumber", adminTok, ``); rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid group id status = %d, want 400", rr.Code)
+	}
+}
+
+type panickingSSEWriter struct {
+	http.ResponseWriter
+}
+
+func (p panickingSSEWriter) Write([]byte) (int, error) { panic("broken SSE pipe") }
+func (p panickingSSEWriter) Flush()                    {}
+
+func TestWriteErrorJSONSanitizesControlChars(t *testing.T) {
+	t.Parallel()
+	rr := httptest.NewRecorder()
+	writeErrorJSON(rr, http.StatusBadRequest, "  line1\r\nline2\nline3  ")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+	var got apiError
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal error body: %v", err)
+	}
+	if got.Error != "line1  line2 line3" {
+		t.Fatalf("sanitized error = %q, want %q", got.Error, "line1  line2 line3")
+	}
+
+	rrClean := httptest.NewRecorder()
+	writeErrorJSON(rrClean, http.StatusNotFound, "not found")
+	var gotClean apiError
+	if err := json.Unmarshal(rrClean.Body.Bytes(), &gotClean); err != nil || gotClean.Error != "not found" {
+		t.Fatalf("clean error = (%+v, %v), want not found", gotClean, err)
+	}
+}
+
+func TestSSEHeartbeatRecoversAndLogsPanic(t *testing.T) {
+	t.Parallel()
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var mu sync.Mutex
+	pw := panickingSSEWriter{ResponseWriter: httptest.NewRecorder()}
+	done := startSSEHeartbeat(ctx, cancel, logger, 5*time.Millisecond, pw, pw, &mu)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startSSEHeartbeat did not exit after panic")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("expected stream context to be cancelled on heartbeat panic")
+	}
+	if !strings.Contains(logBuf.String(), "panic recovered in SSE heartbeat") || !strings.Contains(logBuf.String(), "broken SSE pipe") {
+		t.Fatalf("expected logged heartbeat panic, got: %q", logBuf.String())
 	}
 }

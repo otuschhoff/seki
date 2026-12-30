@@ -1,11 +1,14 @@
 package web
 
 import (
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestSPAHandlerUnbuiltAssets(t *testing.T) {
@@ -150,5 +153,61 @@ func TestSPAHandlerBuiltAssetsCachingAndSecurity(t *testing.T) {
 				t.Errorf("Allow = %q, want %q", rr.Header().Get("Allow"), tc.wantAllowHdr)
 			}
 		})
+	}
+}
+
+type nonSeekOversizedFS struct {
+	name string
+	size int64
+}
+
+func (f nonSeekOversizedFS) Open(name string) (fs.File, error) {
+	if name != f.name {
+		return nil, fs.ErrNotExist
+	}
+	return &nonSeekOversizedFile{name: name, remaining: f.size, total: f.size}, nil
+}
+
+type nonSeekOversizedFile struct {
+	name      string
+	remaining int64
+	total     int64
+}
+
+func (f *nonSeekOversizedFile) Stat() (fs.FileInfo, error) {
+	return nonSeekFileInfo{name: f.name, size: f.total}, nil
+}
+func (f *nonSeekOversizedFile) Close() error { return nil }
+func (f *nonSeekOversizedFile) Read(p []byte) (int, error) {
+	if f.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := min(int64(len(p)), f.remaining)
+	f.remaining -= n
+	return int(n), nil
+}
+
+type nonSeekFileInfo struct {
+	name string
+	size int64
+}
+
+func (i nonSeekFileInfo) Name() string       { return i.name }
+func (i nonSeekFileInfo) Size() int64        { return i.size }
+func (i nonSeekFileInfo) Mode() fs.FileMode  { return 0o444 }
+func (i nonSeekFileInfo) ModTime() time.Time { return time.Time{} }
+func (i nonSeekFileInfo) IsDir() bool        { return false }
+func (i nonSeekFileInfo) Sys() any           { return nil }
+
+func TestServeStaticAssetRejectsOversizedNonSeekerFS(t *testing.T) {
+	t.Parallel()
+	oversized := nonSeekOversizedFS{name: "index.html", size: maxEmbeddedAssetBytes + 128}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	if !serveStaticAsset(rr, req, oversized, "index.html") {
+		t.Fatal("serveStaticAsset returned false, want true (handled with 500)")
+	}
+	if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "exceeds size limit") {
+		t.Fatalf("status=%d body=%q, want 500 exceeds size limit", rr.Code, rr.Body.String())
 	}
 }

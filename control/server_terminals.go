@@ -43,6 +43,10 @@ func TerminalInfoFromConfig(tc config.TerminalConfig, h *termproto.TerminalHealt
 		Encoding:         string(tc.Encoding),
 		Disabled:         tc.Disabled,
 	}
+	if tc.DSTExtended != nil {
+		v := *tc.DSTExtended
+		ti.DSTExtendedOverride = &v
+	}
 	if h != nil {
 		ti.Configured = h.Configured
 		ti.Online = h.Online
@@ -234,20 +238,11 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 	s.probeMu.Unlock()
 
 	if !joined {
-		parentCtx := context.WithoutCancel(r.Context())
-		go func() {
-			waveCtx, waveCancel := context.WithTimeout(parentCtx, probeWaveTimeout)
-			stopCancel := make(chan struct{})
-			go func() {
-				select {
-				case <-s.stopCh:
-					waveCancel()
-				case <-stopCancel:
-				}
-			}()
+		reqCtx := r.Context()
+		go func(parentCtx context.Context) {
+			waveCtx, cleanup := s.withStopTimeout(parentCtx, probeWaveTimeout)
 			defer func() {
-				close(stopCancel)
-				waveCancel()
+				cleanup()
 				if rec := recover(); rec != nil {
 					s.logger.ErrorContext(waveCtx, "panic recovered in terminal probe wave", "key", key, "panic", rec, "stack", string(debug.Stack()))
 					flight.err = fmt.Errorf("internal probe panic: %v", rec)
@@ -258,7 +253,7 @@ func (s *Server) handleProbeTerminals(w http.ResponseWriter, r *http.Request) {
 				close(flight.done)
 			}()
 			flight.results = s.executeProbeWave(waveCtx, cfg, targets, opts)
-		}()
+		}(reqCtx)
 	}
 
 	select {

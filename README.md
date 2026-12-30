@@ -80,7 +80,8 @@ make build
 ./bin/sekictl monitor --history 20 --level info
 ./bin/sekictl terminal list --output-csv=terminals.csv --output-xlsx=terminals.xlsx
 ./bin/sekictl terminal show 0100
-./bin/sekictl terminal add --name "Side Door" --ip 192.0.2.105 --gid 0 --did 5 --model "TimeTerm-9300"
+./bin/sekictl terminal add --name "Side Door" --ip 192.0.2.105 --gid 0 --did 5 --model "TimeTerm-9300" --color "#34d399"
+./bin/sekictl terminal modify 0005 --color "#fb7185"
 ./bin/sekictl terminal modify 0005 --disable
 ./bin/sekictl terminal delete 0005
 ./bin/sekictl terminal reload

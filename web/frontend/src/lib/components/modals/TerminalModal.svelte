@@ -28,6 +28,7 @@
   let deviceRangeEnd = $state(0);
   let model = $state('');
   let programNumber = $state('');
+  let dstMode = $state<'auto' | 'extended' | 'legacy'>('auto');
   let color = $state('');
   let bps = $state(9600);
   let mode = $state(120);
@@ -59,6 +60,12 @@
       deviceRangeEnd = initial.device_range_end;
       model = initial.model;
       programNumber = initial.program_number ?? '';
+      dstMode =
+        initial.dst_extended_override === true
+          ? 'extended'
+          : initial.dst_extended_override === false
+            ? 'legacy'
+            : 'auto';
       color = initial.color ?? '';
       bps = initial.bps || 9600;
       mode = initial.mode;
@@ -76,6 +83,7 @@
       deviceRangeEnd = 0;
       model = '';
       programNumber = '';
+      dstMode = 'auto';
       color = '';
       bps = 9600;
       mode = 120;
@@ -119,6 +127,7 @@
         device_range_end: deviceRangeEnd,
         model: model.trim(),
         program_number: programNumber.trim() || undefined,
+        dst_extended: dstMode === 'auto' ? undefined : dstMode === 'extended',
         color: color.trim().toLowerCase() || undefined,
         bps,
         mode,
@@ -249,11 +258,22 @@
           </label>
         </div>
 
-        <div class="grid grid-cols-3 gap-3">
+        <div class="grid grid-cols-2 gap-3">
           <label class="space-y-1">
             <span class="text-slate-400">Program Number</span>
             <input type="text" bind:value={programNumber} placeholder="666-00-X-001" class="w-full px-2.5 py-1.5 font-mono" />
           </label>
+          <label class="space-y-1">
+            <span class="text-slate-400">DST Format</span>
+            <select bind:value={dstMode} data-testid="terminal-dst-mode" class="w-full px-2.5 py-1.5">
+              <option value="auto">Auto (from program/model)</option>
+              <option value="extended">Extended (23-byte)</option>
+              <option value="legacy">Legacy (14-byte)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
           <label class="space-y-1">
             <span class="text-slate-400">Encoding</span>
             <select bind:value={encoding} class="w-full px-2.5 py-1.5 font-mono">
