@@ -3,12 +3,14 @@
   import type { DoorInfo, ProbeOptions, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { resolveTerminalColor } from '../terminalColor';
   import { formatDoorLabel } from '../topology';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
   import MultiFilterPicker from './MultiFilterPicker.svelte';
   import StatusBadge from './StatusBadge.svelte';
+  import TerminalSwatch from './TerminalSwatch.svelte';
   import TerminalModal from './modals/TerminalModal.svelte';
 
   interface Props {
@@ -94,7 +96,7 @@
   }
 
   const columns: TableColumn<TerminalInfo>[] = [
-    { key: 'name', label: 'Name', value: (t) => t.name || '-' },
+    { key: 'name', label: 'Name', value: (t) => t.name || '-', swatch: (t) => resolveTerminalColor(t) },
     { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
     { key: 'model', label: 'Model', value: (t) => t.model || '-' },
     {
@@ -282,7 +284,10 @@
         <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <div class="font-mono text-sm font-semibold text-slate-100">{selected.terminal_id} · {selected.address}</div>
-            <div class="text-slate-400">{selected.name || 'Unnamed terminal'}</div>
+            <div class="inline-flex items-center gap-1.5 text-slate-400">
+              <TerminalSwatch color={resolveTerminalColor(selected)} />
+              <span>{selected.name || 'Unnamed terminal'}</span>
+            </div>
           </div>
           <StatusBadge
             tone={selected.disabled ? 'muted' : selected.online ? 'ok' : 'error'}

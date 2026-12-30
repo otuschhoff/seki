@@ -35,6 +35,7 @@ func TerminalInfoFromConfig(tc config.TerminalConfig, h *termproto.TerminalHealt
 		Model:            tc.Model,
 		ProgramNumber:    tc.ProgramNumber,
 		DSTExtended:      tc.IsDSTExtended(),
+		Color:            tc.Color,
 		BPS:              tc.BPS,
 		Mode:             tc.Mode,
 		Type:             tc.Type,

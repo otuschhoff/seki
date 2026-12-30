@@ -1,10 +1,12 @@
 <script lang="ts">
   import { ListFilter } from '@lucide/svelte';
+  import TerminalSwatch from './TerminalSwatch.svelte';
 
   export interface FilterOption {
     value: string;
     label: string;
     meta?: string;
+    swatch?: string | null;
   }
 
   interface Props {
@@ -116,6 +118,7 @@
                   onchange={() => toggle(opt.value)}
                   class="h-3.5 w-3.5 shrink-0"
                 />
+                <TerminalSwatch color={opt.swatch} size="xs" />
                 <span class="truncate">{opt.label}</span>
               </span>
               {#if opt.meta}

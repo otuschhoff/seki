@@ -2,12 +2,15 @@
   import { Search } from '@lucide/svelte';
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary, DoorInfo, NavSection, TerminalInfo } from '../../types';
+  import { resolveTerminalColor } from '../terminalColor';
+  import TerminalSwatch from './TerminalSwatch.svelte';
 
   export interface PaletteItem {
     id: string;
     category: string;
     title: string;
     subtitle: string;
+    swatch?: string | null;
     searchText: string;
     run: () => void;
   }
@@ -78,6 +81,7 @@
         category: 'Terminal',
         title: `${t.terminal_id} · ${t.name || t.address}`,
         subtitle: `${t.address} · ${t.ip}:${t.port} · ${t.model || 'unknown model'} · ${status}`,
+        swatch: resolveTerminalColor(t),
         searchText: [
           'terminal',
           t.terminal_id,
@@ -251,7 +255,10 @@
               }`}
             >
               <div class="min-w-0 pr-3">
-                <div class="truncate font-medium">{item.title}</div>
+                <div class="flex items-center gap-1.5 font-medium">
+                  <TerminalSwatch color={item.swatch} />
+                  <span class="truncate">{item.title}</span>
+                </div>
                 <div class="truncate font-mono text-[11px] text-slate-400">{item.subtitle}</div>
               </div>
               <span class="shrink-0 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">

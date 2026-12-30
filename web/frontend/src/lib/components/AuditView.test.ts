@@ -222,10 +222,12 @@ describe('AuditView terminal stream enrichment', () => {
 
     const termBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('SiteA-AC-0100'));
     const termSpans = termBtn?.querySelectorAll('span') ?? [];
-    expect(termSpans[0]?.className ?? '').not.toContain('font-mono');
-    expect(termSpans[1]?.textContent).toBe('0100');
-    expect(termSpans[1]?.className).toContain('font-mono');
-    expect(termSpans[1]?.className).toContain('text-slate-400');
+    expect(termSpans[0]?.getAttribute('data-testid')).toBe('terminal-swatch');
+    expect(termSpans[1]?.textContent).toBe('SiteA-AC-0100');
+    expect(termSpans[1]?.className ?? '').not.toContain('font-mono');
+    expect(termSpans[2]?.textContent).toBe('0100');
+    expect(termSpans[2]?.className).toContain('font-mono');
+    expect(termSpans[2]?.className).toContain('text-slate-400');
     termBtn?.click();
 
     const badgeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === '00004 — Smith, Alice');

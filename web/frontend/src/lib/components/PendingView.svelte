@@ -1,16 +1,19 @@
 <script lang="ts">
   import { CheckCircle2, Copy, RefreshCw, ShieldAlert, XCircle } from '@lucide/svelte';
-  import type { PendingChange, PendingStatus, TableColumn, TerminalMode } from '../../types';
+  import type { PendingChange, PendingStatus, TableColumn, TerminalInfo, TerminalMode } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { resolveTerminalColor } from '../terminalColor';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
   import StatusBadge from './StatusBadge.svelte';
+  import TerminalSwatch from './TerminalSwatch.svelte';
 
   interface Props {
     isAdmin: boolean;
     terminalMode: TerminalMode;
+    terminals?: TerminalInfo[];
     selectedId?: string | null;
     onSelect?: (id: string) => void;
     onOpenTerminal?: (terminalId: string) => void;
@@ -21,12 +24,15 @@
   let {
     isAdmin,
     terminalMode,
+    terminals = [],
     selectedId = null,
     onSelect,
     onOpenTerminal,
     onChanged,
     onNotify
   }: Props = $props();
+
+  const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
 
   let changes = $state<PendingChange[]>([]);
   let statusFilter = $state<string>('');
@@ -301,12 +307,16 @@
                         <button
                           type="button"
                           onclick={() => onOpenTerminal(batch.terminal_id!)}
-                          class="text-slate-300 underline decoration-slate-600 hover:text-sky-300"
+                          class="inline-flex items-center gap-1.5 text-slate-300 underline decoration-slate-600 hover:text-sky-300"
                         >
-                          {batch.terminal_name || batch.terminal_id}
+                          <TerminalSwatch color={resolveTerminalColor(batch.terminal_id, terminalById)} />
+                          <span>{batch.terminal_name || batch.terminal_id}</span>
                         </button>
                       {:else}
-                        <span class="text-slate-400">{batch.terminal_name || batch.terminal_id}</span>
+                        <span class="inline-flex items-center gap-1.5 text-slate-400">
+                          <TerminalSwatch color={resolveTerminalColor(batch.terminal_id, terminalById)} />
+                          <span>{batch.terminal_name || batch.terminal_id}</span>
+                        </span>
                       {/if}
                     {/if}
                   </div>

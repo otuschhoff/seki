@@ -161,3 +161,44 @@ func TestImportStreamINILongLineExceeding64KiB(t *testing.T) {
 		t.Fatalf("unexpected terminals: %+v", cfg.Terminals)
 	}
 }
+
+func TestTerminalColorValidationAndNormalization(t *testing.T) {
+	t.Parallel()
+	base := func(color string, disabled bool) Config {
+		c := Config{
+			ClientName: "EXAMPLE",
+			StreamName: "STREAM01",
+			Terminals: []TerminalConfig{{
+				Name:     "Gate-01",
+				IP:       "192.0.2.10",
+				Port:     DefaultUDPPort,
+				GID:      0,
+				DID:      0,
+				Color:    color,
+				Disabled: disabled,
+			}},
+		}
+		c.ApplyDefaults()
+		return c
+	}
+
+	c := base("  #38BDF8  ", false)
+	if c.Terminals[0].Color != "#38bdf8" {
+		t.Fatalf("normalized color = %q, want #38bdf8", c.Terminals[0].Color)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate(valid color): %v", err)
+	}
+
+	if err := base("", false).Validate(); err != nil {
+		t.Fatalf("Validate(empty color): %v", err)
+	}
+
+	for _, bad := range []string{"red", "#fff", "38bdf8", "#38bdfg", "#38bdf800"} {
+		for _, disabled := range []bool{false, true} {
+			if err := base(bad, disabled).Validate(); err == nil {
+				t.Fatalf("Validate(color=%q, disabled=%v) succeeded, want error", bad, disabled)
+			}
+		}
+	}
+}

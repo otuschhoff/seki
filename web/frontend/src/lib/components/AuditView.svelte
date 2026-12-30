@@ -17,6 +17,7 @@
   import { evaluateTerminalAccessRule } from '../auditValidation';
   import { createGroupResolver } from '../companies';
   import { formatBytes, formatTimestamp } from '../format';
+  import { resolveTerminalColor } from '../terminalColor';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
@@ -199,6 +200,7 @@
       key: 'term',
       label: 'Terminal',
       value: (e) => formatTerminalLabel(e.terminal_id, e.terminal_name),
+      swatch: (e) => resolveTerminalColor(e.terminal_id, terminalById),
       link: (e) => {
         if (!e.terminal_id || !onOpenTerminal) return null;
         const name = e.terminal_name || terminalById.get(e.terminal_id)?.name;
@@ -253,6 +255,7 @@
       key: 'term',
       label: 'Terminal',
       value: (e) => formatTerminalLabel(e.terminal_id),
+      swatch: (e) => resolveTerminalColor(e.terminal_id, terminalById),
       link: (e) => {
         if (!e.terminal_id || !onOpenTerminal) return null;
         const name = terminalById.get(e.terminal_id)?.name;

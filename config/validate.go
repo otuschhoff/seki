@@ -152,10 +152,29 @@ func (c Config) validateTimingsAndSchedule() error {
 	return nil
 }
 
+// IsValidHexColor reports whether s is a 6-digit CSS hex colour ("#RRGGBB").
+func IsValidHexColor(s string) bool {
+	const hexColorLen = 7
+	if len(s) != hexColorLen || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < hexColorLen; i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
 func (c Config) validateTerminals() error {
 	seenAddr := make(map[string]struct{}, len(c.Terminals))
 	seenIP := make(map[netip.Addr]struct{}, len(c.Terminals))
 	for i, t := range c.Terminals {
+		if color := strings.TrimSpace(t.Color); color != "" && !IsValidHexColor(color) {
+			return fmt.Errorf("terminal[%d] (%s) invalid color %q (want #RRGGBB)", i, t.Name, t.Color)
+		}
 		if t.Disabled {
 			continue
 		}

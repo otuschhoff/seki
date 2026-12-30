@@ -567,6 +567,7 @@
           <PendingView
             {isAdmin}
             {terminalMode}
+            {terminals}
             {selectedId}
             onSelect={updateSelectedId}
             onOpenTerminal={(termId) => navigate('terminals', termId)}

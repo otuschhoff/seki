@@ -1,6 +1,13 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
   import type { TerminalConfigInput, TerminalInfo } from '../../../types';
+  import {
+    TERMINAL_COLOR_PRESETS,
+    defaultTerminalColor,
+    isValidHexColor,
+    resolveTerminalColor
+  } from '../../terminalColor';
+  import TerminalSwatch from '../TerminalSwatch.svelte';
 
   interface Props {
     open: boolean;
@@ -21,6 +28,7 @@
   let deviceRangeEnd = $state(0);
   let model = $state('');
   let programNumber = $state('');
+  let color = $state('');
   let bps = $state(9600);
   let mode = $state(120);
   let ifaceType = $state(0);
@@ -28,6 +36,15 @@
   let encoding = $state('din66003');
   let disabled = $state(false);
   let validationError = $state<string | null>(null);
+
+  const previewTerminalId = $derived(
+    `${String(Math.max(0, Math.min(63, Number.isFinite(gid) ? gid : 0))).padStart(2, '0')}${String(
+      Math.max(0, Math.min(63, Number.isFinite(did) ? did : 0))
+    ).padStart(2, '0')}`
+  );
+  const effectiveColor = $derived(
+    resolveTerminalColor({ terminal_id: previewTerminalId, color }) ?? defaultTerminalColor(previewTerminalId)
+  );
 
   $effect(() => {
     if (!open) return;
@@ -42,6 +59,7 @@
       deviceRangeEnd = initial.device_range_end;
       model = initial.model;
       programNumber = initial.program_number ?? '';
+      color = initial.color ?? '';
       bps = initial.bps || 9600;
       mode = initial.mode;
       ifaceType = initial.type;
@@ -58,6 +76,7 @@
       deviceRangeEnd = 0;
       model = '';
       programNumber = '';
+      color = '';
       bps = 9600;
       mode = 120;
       ifaceType = 0;
@@ -74,6 +93,9 @@
     if (!Number.isInteger(did) || did < 0 || did > 63) return 'DID must be between 0 and 63.';
     if (deviceRangeStart < 0 || deviceRangeEnd < deviceRangeStart || deviceRangeEnd > 63) {
       return 'Device range must satisfy 0 <= start <= end <= 63.';
+    }
+    if (color.trim() && !isValidHexColor(color)) {
+      return 'Colour must be a 6-digit hex code like #38bdf8.';
     }
     return null;
   }
@@ -97,6 +119,7 @@
         device_range_end: deviceRangeEnd,
         model: model.trim(),
         program_number: programNumber.trim() || undefined,
+        color: color.trim().toLowerCase() || undefined,
         bps,
         mode,
         type: ifaceType,
@@ -145,6 +168,55 @@
             <span class="text-slate-400">Model</span>
             <input type="text" bind:value={model} placeholder="TimeTerm-9300" class="w-full px-2.5 py-1.5" />
           </label>
+        </div>
+
+        <div class="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="inline-flex items-center gap-1.5 text-slate-300">
+              <span>Badge Colour</span>
+              <TerminalSwatch color={effectiveColor} size="md" />
+              <span class="font-mono text-[11px] text-slate-400">{name.trim() || previewTerminalId}</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500">
+              {color ? color.toLowerCase() : `auto (${effectiveColor})`}
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#each TERMINAL_COLOR_PRESETS as preset (preset.hex)}
+              <button
+                type="button"
+                onclick={() => (color = preset.hex)}
+                title={`${preset.label} (${preset.hex})`}
+                aria-label={`Set terminal colour ${preset.label}`}
+                data-testid={`color-preset-${preset.label.toLowerCase()}`}
+                class={`h-5 w-5 rounded-[4px] ring-1 ring-inset ring-white/20 transition-transform hover:scale-110 ${
+                  color.toLowerCase() === preset.hex ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900' : ''
+                }`}
+                style:background-color={preset.hex}
+              ></button>
+            {/each}
+            <label class="ml-1 inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-slate-600">
+              <input
+                type="color"
+                aria-label="Custom terminal colour"
+                data-testid="terminal-color-picker"
+                value={effectiveColor}
+                oninput={(e) => (color = (e.currentTarget as HTMLInputElement).value.toLowerCase())}
+                class="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+              />
+              <span>Custom</span>
+            </label>
+            {#if color}
+              <button
+                type="button"
+                onclick={() => (color = '')}
+                data-testid="terminal-color-auto"
+                class="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
+              >
+                Auto
+              </button>
+            {/if}
+          </div>
         </div>
 
         <div class="grid grid-cols-3 gap-3">

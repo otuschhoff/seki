@@ -68,6 +68,7 @@ type terminalEditFlags struct {
 	model         string
 	programNumber string
 	dstExtended   string
+	color         string
 	bps           int
 	mode          int
 	ifaceType     int
@@ -112,6 +113,7 @@ func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {
 				Model:            strings.TrimSpace(f.model),
 				ProgramNumber:    strings.TrimSpace(f.programNumber),
 				DSTExtended:      dstExtendedPtr(dstVal, dstSet),
+				Color:            strings.TrimSpace(f.color),
 				BPS:              f.bps,
 				Mode:             f.mode,
 				Type:             f.ifaceType,
@@ -134,6 +136,7 @@ func newTerminalsAddCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&f.model, "model", "", "Terminal model (e.g. 'AccessCtrl-9290', 'TimeTerm-9300')")
 	cmd.Flags().StringVar(&f.programNumber, "program-number", "", "Terminal program number (e.g. '660-00-X-001')")
 	cmd.Flags().StringVar(&f.dstExtended, "dst-extended", "auto", "Extended DST format: auto, true, or false")
+	cmd.Flags().StringVar(&f.color, "color", "", "Optional UI hex colour (#RRGGBB)")
 	cmd.Flags().IntVar(&f.bps, "bps", 0, "RS-485 baud rate (default 9600)")
 	cmd.Flags().IntVar(&f.mode, "mode", 0, "ConfigData mode bitmask (default 123 / 0x7B for 7E1)")
 	cmd.Flags().IntVar(&f.ifaceType, "type", 0, "ConfigData interface type (0=RS232, 1=RS485-4W, 3=RS485-2W)")
@@ -165,6 +168,7 @@ func applyTerminalStringAndIntFlags(cmd *cobra.Command, tc *config.TerminalConfi
 	setStr("ip", &tc.IP, f.ip)
 	setStr("model", &tc.Model, f.model)
 	setStr("program-number", &tc.ProgramNumber, f.programNumber)
+	setStr("color", &tc.Color, f.color)
 	setInt("port", &tc.Port, f.port)
 	setInt("gid", &tc.GID, f.gid)
 	setInt("did", &tc.DID, f.did)
@@ -250,6 +254,7 @@ func newTerminalsModifyCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&f.model, "model", "", "New terminal model")
 	cmd.Flags().StringVar(&f.programNumber, "program-number", "", "New terminal program number")
 	cmd.Flags().StringVar(&f.dstExtended, "dst-extended", "", "Extended DST format: auto, true, or false")
+	cmd.Flags().StringVar(&f.color, "color", "", "New UI hex colour (#RRGGBB, or empty to reset to auto)")
 	cmd.Flags().IntVar(&f.bps, "bps", 0, "New RS-485 baud rate")
 	cmd.Flags().IntVar(&f.mode, "mode", 0, "New ConfigData mode bitmask")
 	cmd.Flags().IntVar(&f.ifaceType, "type", 0, "New ConfigData interface type")

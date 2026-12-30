@@ -93,6 +93,7 @@ export interface TerminalInfo {
   model: string;
   program_number?: string;
   dst_extended: boolean;
+  color?: string;
   bps: number;
   mode: number;
   type: number;
@@ -470,7 +471,8 @@ export interface TableColumn<Row> {
   timestampValue?: (row: Row) => string | undefined | null;
   sortValue?: (row: Row) => string | number;
   badge?: (row: Row) => { tone: 'ok' | 'warn' | 'error' | 'info' | 'muted'; label: string } | null;
-  link?: (row: Row) => { label: string; secondary?: string; title?: string; onClick: () => void } | null;
+  swatch?: (row: Row) => string | null;
+  link?: (row: Row) => { label: string; secondary?: string; swatch?: string | null; title?: string; onClick: () => void } | null;
 }
 
 export interface ReloadResponse {
@@ -491,6 +493,7 @@ export interface TerminalConfigInput {
   model: string;
   program_number?: string;
   dst_extended?: boolean;
+  color?: string;
   bps: number;
   mode: number;
   type: number;

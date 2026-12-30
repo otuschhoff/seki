@@ -352,6 +352,7 @@ type TerminalConfig struct {
 	Model            string           `json:"model"`
 	ProgramNumber    string           `json:"program_number,omitempty"` // e.g. "660-00-X-001", "666-00-X-001", "751-00-X-001"
 	DSTExtended      *bool            `json:"dst_extended,omitempty"`   // nil = auto from ProgramNumber/Model ([660]=false, [666]/[751]=true)
+	Color            string           `json:"color,omitempty"`          // optional UI hex colour "#rrggbb"
 	BPS              int              `json:"bps"`
 	Mode             int              `json:"mode"`  // ConfigData mode bitmask (default Mode7E1 = 120)
 	Type             int              `json:"type"`  // ConfigData interface type (0=RS232, 1=RS485-4W, 3=RS485-2W)
@@ -468,6 +469,7 @@ func (c *Config) applyTerminalAndRuleDefaults() {
 			c.Terminals[i].DeviceRangeStart = c.Terminals[i].DID
 			c.Terminals[i].DeviceRangeEnd = c.Terminals[i].DID
 		}
+		c.Terminals[i].Color = strings.ToLower(strings.TrimSpace(c.Terminals[i].Color))
 	}
 	for i := range c.AccessRules {
 		if strings.TrimSpace(c.AccessRules[i].FromHHMM) == "" {

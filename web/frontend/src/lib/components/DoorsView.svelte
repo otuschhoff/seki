@@ -2,9 +2,11 @@
   import { ListFilter, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
   import type { AccessGroupInfo, DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
   import { api } from '../api';
+  import { resolveTerminalColor } from '../terminalColor';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
+  import TerminalSwatch from './TerminalSwatch.svelte';
   import DoorModal from './modals/DoorModal.svelte';
 
   interface Props {
@@ -99,14 +101,16 @@
 
   const selected = $derived(doors.find((d) => d.door_id === selectedId) ?? doors[0] ?? null);
   const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
+  const selectedTerminal = $derived(selected ? resolveTerminal(selected) : null);
   const authorizedGroupsForSelected = $derived(selected ? (groupsByDoorId.get(selected.door_id) ?? []) : []);
 
-  function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string } | null {
+  function resolveTerminal(door: DoorInfo): { id: string; label: string; title: string; color: string | null } | null {
     if (!door.controller_id) return null;
     const match = terminalById.get(door.controller_id);
     const label = match?.name || door.controller_name || door.controller_id;
     const title = match ? `${match.terminal_id} (${match.ip})` : door.controller_ip ? `${door.controller_id} (${door.controller_ip})` : door.controller_id;
-    return { id: match?.terminal_id ?? door.controller_id, label, title };
+    const id = match?.terminal_id ?? door.controller_id;
+    return { id, label, title, color: resolveTerminalColor(match ?? id, terminalById) };
   }
 
   async function saveDoor(input: DoorConfigInput, editId: string | null) {
@@ -149,6 +153,7 @@
       key: 'terminal',
       label: 'Terminal',
       value: (d) => resolveTerminal(d)?.label || '-',
+      swatch: (d) => resolveTerminal(d)?.color ?? null,
       link: (d) => {
         const term = resolveTerminal(d);
         if (!term || !onOpenTerminal) return null;
@@ -324,16 +329,24 @@
           <div class="flex justify-between">
             <dt class="text-slate-400">Terminal</dt>
             <dd>
-              {#if resolveTerminal(selected) && onOpenTerminal}
-                <button
-                  type="button"
-                  onclick={() => onOpenTerminal(resolveTerminal(selected)!.id)}
-                  class="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
-                >
-                  {resolveTerminal(selected)!.label}
-                </button>
+              {#if selectedTerminal}
+                {#if onOpenTerminal}
+                  <button
+                    type="button"
+                    onclick={() => onOpenTerminal(selectedTerminal.id)}
+                    class="inline-flex items-center gap-1.5 text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+                  >
+                    <TerminalSwatch color={selectedTerminal.color} />
+                    <span>{selectedTerminal.label}</span>
+                  </button>
+                {:else}
+                  <span class="inline-flex items-center gap-1.5">
+                    <TerminalSwatch color={selectedTerminal.color} />
+                    <span>{selectedTerminal.label}</span>
+                  </span>
+                {/if}
               {:else}
-                {resolveTerminal(selected)?.label || '-'}
+                -
               {/if}
             </dd>
           </div>

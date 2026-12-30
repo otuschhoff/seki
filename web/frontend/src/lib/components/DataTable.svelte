@@ -17,6 +17,7 @@
   import type { TableColumn, TableExportFormat } from '../../types';
   import { api } from '../api';
   import { triggerBlobDownload } from '../format';
+  import TerminalSwatch from './TerminalSwatch.svelte';
 
   interface Props {
     rows: T[];
@@ -233,24 +234,32 @@
 
   type CellRender =
     | { kind: 'badge'; tone: string; label: string }
-    | { kind: 'link'; label: string; secondary?: string; title?: string; onClick: () => void }
+    | { kind: 'link'; label: string; secondary?: string; swatch?: string | null; title?: string; onClick: () => void }
     | { kind: 'zero' }
-    | { kind: 'text'; text: string };
+    | { kind: 'text'; text: string; swatch?: string | null };
 
   function renderCell(col: TableColumn<T>, row: T): CellRender {
     const badge = col.badge?.(row);
     if (badge) {
       return { kind: 'badge', tone: badge.tone, label: badge.label };
     }
+    const swatch = col.swatch?.(row) ?? null;
     const link = col.link?.(row);
     if (link) {
-      return { kind: 'link', label: link.label, secondary: link.secondary, title: link.title, onClick: link.onClick };
+      return {
+        kind: 'link',
+        label: link.label,
+        secondary: link.secondary,
+        swatch: link.swatch !== undefined ? link.swatch : swatch,
+        title: link.title,
+        onClick: link.onClick
+      };
     }
     const raw = col.value(row);
     if (isZeroCountHTML(col, raw)) {
       return { kind: 'zero' };
     }
-    return { kind: 'text', text: raw === null || raw === undefined ? '-' : String(raw) };
+    return { kind: 'text', text: raw === null || raw === undefined ? '-' : String(raw), swatch };
   }
 
   const filtered = $derived.by(() => {
@@ -331,21 +340,26 @@
     scrollEl.scrollTop = scrollEl.scrollHeight;
   });
 
-  function distinctValuesFor(key: string): Array<{ value: string; count: number }> {
+  function distinctValuesFor(key: string): Array<{ value: string; count: number; swatch: string | null }> {
     const col = columns.find((c) => c.key === key);
     if (!col) return [];
     const counts = new Map<string, number>();
+    const swatches = new Map<string, string>();
     for (const row of rows) {
       const uniqueRowVals = new Set(cellFilterValues(col, row));
+      const rowSwatch = col.swatch?.(row) ?? col.link?.(row)?.swatch ?? null;
       for (const txt of uniqueRowVals) {
         counts.set(txt, (counts.get(txt) ?? 0) + 1);
+        if (rowSwatch && !swatches.has(txt)) {
+          swatches.set(txt, rowSwatch);
+        }
       }
     }
     const q = filterSearch.trim().toLowerCase();
     return [...counts.entries()]
       .filter(([v]) => !q || v.toLowerCase().includes(q))
       .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
-      .map(([value, count]) => ({ value, count }));
+      .map(([value, count]) => ({ value, count, swatch: swatches.get(value) ?? null }));
   }
 
   function toggleSort(key: string) {
@@ -784,6 +798,7 @@
                               onchange={() => toggleColFilterValue(col.key, item.value)}
                               class="h-3.5 w-3.5 shrink-0"
                             />
+                            <TerminalSwatch color={item.swatch} size="xs" />
                             <span class="truncate">{item.value}</span>
                           </span>
                           <span class="shrink-0 font-mono text-[10px] text-slate-500">{item.count}</span>
@@ -838,14 +853,16 @@
                         e.stopPropagation();
                         if (item.cell.kind === 'link') item.cell.onClick();
                       }}
-                      class={`inline-flex items-baseline gap-1.5 underline-offset-2 hover:underline ${
+                      class={`inline-flex items-center gap-1.5 underline-offset-2 hover:underline ${
                         entry.muted ? 'text-slate-400 hover:text-sky-300' : 'text-sky-400 hover:text-sky-300'
                       }`}
                     >
-                      <span>{item.cell.label}</span>{#if item.cell.secondary}<span class="font-mono text-[11px] text-slate-400 no-underline">{item.cell.secondary}</span>{/if}
+                      <TerminalSwatch color={item.cell.swatch} /><span>{item.cell.label}</span>{#if item.cell.secondary}<span class="font-mono text-[11px] text-slate-400 no-underline">{item.cell.secondary}</span>{/if}
                     </button>
                   {:else if item.cell.kind === 'zero'}
                     <span class="text-slate-500">-</span>
+                  {:else if item.cell.swatch}
+                    <span class="inline-flex items-center gap-1.5"><TerminalSwatch color={item.cell.swatch} /><span>{item.cell.text}</span></span>
                   {:else}
                     {item.cell.text}
                   {/if}

@@ -2,9 +2,11 @@
   import { ArrowRight, Building2, Cpu, DoorOpen, IdCard, Search, ShieldAlert, User, Users } from '@lucide/svelte';
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
+  import { resolveTerminalColor } from '../terminalColor';
   import { buildUserCandidates, formatSchedule, traceUserAccess } from '../topology';
   import MultiFilterPicker from './MultiFilterPicker.svelte';
   import StatusBadge from './StatusBadge.svelte';
+  import TerminalSwatch from './TerminalSwatch.svelte';
 
   interface Props {
     badges: BadgeDirectoryEntry[];
@@ -72,7 +74,8 @@
     (trace?.terminals ?? []).map((tt) => ({
       value: tt.terminal.terminal_id,
       label: tt.terminal.name || tt.terminal.terminal_id,
-      meta: `${tt.doorIds.length}`
+      meta: `${tt.doorIds.length}`,
+      swatch: resolveTerminalColor(tt.terminal)
     }))
   );
 
@@ -391,13 +394,17 @@
                         <button
                           type="button"
                           onclick={() => onOpenTerminal(td.terminal!.terminal_id)}
-                          class="shrink-0 text-[10px] text-slate-500 underline-offset-2 hover:text-sky-300 hover:underline"
+                          class="inline-flex shrink-0 items-center gap-1 text-[10px] text-slate-500 underline-offset-2 hover:text-sky-300 hover:underline"
                           title={`Terminal ${td.terminal.terminal_id} (${td.terminal.ip})`}
                         >
-                          {td.terminal.name || td.terminal.terminal_id}
+                          <TerminalSwatch color={resolveTerminalColor(td.terminal)} size="xs" />
+                          <span>{td.terminal.name || td.terminal.terminal_id}</span>
                         </button>
                       {:else}
-                        <span class="shrink-0 text-[10px] text-slate-500">{td.terminal.name || td.terminal.terminal_id}</span>
+                        <span class="inline-flex shrink-0 items-center gap-1 text-[10px] text-slate-500">
+                          <TerminalSwatch color={resolveTerminalColor(td.terminal)} size="xs" />
+                          <span>{td.terminal.name || td.terminal.terminal_id}</span>
+                        </span>
                       {/if}
                     {/if}
                   </div>
@@ -462,10 +469,11 @@
                   <button
                     type="button"
                     onclick={() => toggleTerminalFilter(tt.terminal.terminal_id)}
-                    class="min-w-0 flex-1 text-left font-medium text-slate-100 hover:text-amber-300"
+                    class="inline-flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-slate-100 hover:text-amber-300"
                     title="Click to toggle filtering reachable doors by this terminal"
                   >
-                    {tt.terminal.name || tt.terminal.terminal_id}
+                    <TerminalSwatch color={resolveTerminalColor(tt.terminal)} />
+                    <span class="truncate">{tt.terminal.name || tt.terminal.terminal_id}</span>
                   </button>
                   {#if onOpenTerminal}
                     <button

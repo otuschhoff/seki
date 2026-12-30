@@ -71,6 +71,7 @@ type TerminalInfo struct {
 	Model               string    `json:"model"`
 	ProgramNumber       string    `json:"program_number,omitempty"`
 	DSTExtended         bool      `json:"dst_extended"`
+	Color               string    `json:"color,omitempty"`
 	BPS                 int       `json:"bps"`
 	Mode                int       `json:"mode"`
 	Type                int       `json:"type"`
