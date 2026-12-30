@@ -81,7 +81,7 @@ func newMonitorCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&component, "component", "", "Filter by component substring (e.g. termproto, timeaccess-bridge, control-ipc)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit raw NDJSON event lines")
 	_ = cmd.RegisterFlagCompletionFunc("level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{cmdDebug, "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{cmdDebug, "info", "warn", levelError}, cobra.ShellCompDirectiveNoFileComp
 	})
 	return cmd
 }

@@ -1,10 +1,15 @@
-// Command sekictl is the management, inspection, and diagnostic CLI for sekid.
+// Command seki is the unified TermProto access-control & time-attendance
+// daemon, embedded web administration UI, and management CLI.
+// When invoked via a symlink or hardlink named sekid, sekiweb, or sekictl,
+// it automatically dispatches into the matching mode.
 package main
 
 import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 	_ "time/tzdata" // embed IANA timezone database so Europe/Berlin works on Windows without ZONEINFO
 
@@ -33,9 +38,14 @@ const (
 	cmdEdit   = "edit"
 	cmdRemove = "remove"
 	cmdDebug  = "debug"
+	cmdServe  = "serve"
+	cmdWeb    = "web"
+	cmdStatus = "status"
 
 	formatJSON = "json"
 	formatYAML = "yaml"
+	formatText = "text"
+	levelError = "error"
 
 	labelTerminalAddress = "TermProto Address"
 	labelDisabled        = "Disabled"
@@ -74,10 +84,33 @@ func main() {
 	os.Exit(run())
 }
 
+func rewriteMulticallArgs(argv0 string, args []string) []string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv0), ".exe"))
+	first := ""
+	if len(args) > 0 {
+		first = args[0]
+	}
+	isHelp := first == "help" || first == "-h" || first == "--help"
+	switch base {
+	case "sekid":
+		if !isHelp && first != cmdServe && first != groupDaemon && first != "run" {
+			return append([]string{cmdServe}, args...)
+		}
+	case "sekiweb":
+		if !isHelp && first != cmdWeb {
+			return append([]string{cmdWeb}, args...)
+		}
+	}
+	return args
+}
+
 func run() int {
 	opts := &rootOpts{}
 	defer opts.close()
 	root := newRootCmd(opts)
+	if len(os.Args) > 0 {
+		root.SetArgs(rewriteMulticallArgs(os.Args[0], os.Args[1:]))
+	}
 	if err := root.Execute(); err != nil {
 		logger := opts.logger
 		if logger == nil {
@@ -89,14 +122,26 @@ func run() int {
 	return 0
 }
 
+func isServiceCommand(cmd *cobra.Command) bool {
+	for cur := cmd; cur != nil; cur = cur.Parent() {
+		if cur.Name() == cmdServe || cur.Name() == cmdWeb {
+			return true
+		}
+	}
+	return false
+}
+
 func newRootCmd(opts *rootOpts) *cobra.Command {
 	root := &cobra.Command{
-		Use:           "sekictl",
-		Short:         "CLI for managing, inspecting, and monitoring sekid",
+		Use:           "seki",
+		Short:         "Unified TermProto daemon, embedded web UI, and management CLI",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if isServiceCommand(cmd) {
+				return nil
+			}
 			l, _, err := logging.Setup(config.LoggingConfig{
 				Level:  opts.logLevel,
 				Format: opts.logFormat,
@@ -117,12 +162,12 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root.PersistentFlags().StringVar(&opts.timeaccessConfigPath, "bridge-config", "", "Path to bridge.yaml / timeaccess.json (env: SEKI_BRIDGE_CONFIG; auto-discovered when sekid is unreachable)")
 	root.PersistentFlags().BoolVar(&opts.offlineMode, "offline", false, "Inspect local files/config/DB directly without contacting sekid")
 	root.PersistentFlags().StringVar(&opts.logLevel, "log-level", "warn", "Log level: debug, info, warn, error")
-	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", "text", "Log format: json, text")
+	root.PersistentFlags().StringVar(&opts.logFormat, "log-format", formatText, "Log format: json, text")
 	_ = root.RegisterFlagCompletionFunc("log-level", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{cmdDebug, "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{cmdDebug, "info", "warn", levelError}, cobra.ShellCompDirectiveNoFileComp
 	})
 	_ = root.RegisterFlagCompletionFunc("log-format", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		return []string{formatJSON, "text"}, cobra.ShellCompDirectiveNoFileComp
+		return []string{formatJSON, formatText}, cobra.ShellCompDirectiveNoFileComp
 	})
 
 	root.AddGroup(
@@ -136,6 +181,8 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 	root.SetCompletionCommandGroupID(groupMeta)
 
 	root.AddCommand(
+		newServeCmd(),
+		newWebCmd(),
 		newMonitorCmd(opts),
 		newModeCmd(opts),
 		newPendingCmd(opts),
@@ -158,11 +205,11 @@ func newRootCmd(opts *rootOpts) *cobra.Command {
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "version",
-		Short:   "Print sekictl version",
+		Short:   "Print seki version",
 		GroupID: groupMeta,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "sekictl %s\n", version); err != nil {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "seki %s\n", version); err != nil {
 				return fmt.Errorf("write version: %w", err)
 			}
 			return nil

@@ -6,8 +6,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"syscall"
 
@@ -16,18 +19,31 @@ import (
 )
 
 const (
-	windowsServiceName   = "sekid"
-	winServiceErrorEvent = 3001
+	defaultWindowsServiceName = "seki"
+	winServiceErrorEvent      = 3001
 )
 
-type winService struct {
-	run func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error
+func activeWindowsServiceName() string {
+	if len(os.Args) > 0 {
+		switch strings.ToLower(strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")) {
+		case "sekid":
+			return "sekid"
+		case "sekiweb":
+			return "sekiweb"
+		}
+	}
+	return defaultWindowsServiceName
 }
 
-func reportWindowsServiceError(err error) {
-	slog.Error("Windows service fatal error", "service", windowsServiceName, "err", err)
-	if el, openErr := eventlog.Open(windowsServiceName); openErr == nil {
-		_ = el.Error(winServiceErrorEvent, fmt.Sprintf("%s fatal error: %v", windowsServiceName, err))
+type winService struct {
+	name string
+	run  func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error
+}
+
+func reportWindowsServiceError(svcName string, err error) {
+	slog.Error("Windows service fatal error", "service", svcName, "err", err)
+	if el, openErr := eventlog.Open(svcName); openErr == nil {
+		_ = el.Error(winServiceErrorEvent, fmt.Sprintf("%s fatal error: %v", svcName, err))
 		_ = el.Close()
 	}
 }
@@ -44,7 +60,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				errCh <- fmt.Errorf("panic in %s service: %v\n%s", windowsServiceName, rec, string(debug.Stack()))
+				errCh <- fmt.Errorf("panic in %s service: %v\n%s", s.name, rec, string(debug.Stack()))
 			}
 		}()
 		errCh <- s.run(ctx, func(_ string, _ func(context.Context) error) {
@@ -67,7 +83,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 				status <- svc.Status{State: svc.StopPending}
 				cancel()
 				if err := <-errCh; err != nil {
-					reportWindowsServiceError(err)
+					reportWindowsServiceError(s.name, err)
 				}
 				status <- svc.Status{State: svc.Stopped}
 				return false, 0
@@ -75,7 +91,7 @@ func (s *winService) Execute(_ []string, req <-chan svc.ChangeRequest, status ch
 		case err := <-errCh:
 			stopping.Store(true)
 			if err != nil {
-				reportWindowsServiceError(err)
+				reportWindowsServiceError(s.name, err)
 				status <- svc.Status{State: svc.Stopped}
 				return false, 1
 			}
@@ -89,7 +105,8 @@ func runService(foreground bool, run func(ctx context.Context, notifyReady func(
 	if !foreground {
 		isSvc, err := svc.IsWindowsService()
 		if err == nil && isSvc {
-			return svc.Run(windowsServiceName, &winService{run: run})
+			name := activeWindowsServiceName()
+			return svc.Run(name, &winService{name: name, run: run})
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

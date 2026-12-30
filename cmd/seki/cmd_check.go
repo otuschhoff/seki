@@ -43,7 +43,7 @@ func newCheckCmd(opts *rootOpts) *cobra.Command {
 func newCheckDaemonCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
-		Use:     "daemon",
+		Use:     groupDaemon,
 		Aliases: []string{"ping", "d"},
 		Short:   "Ping sekid over its local control socket / named pipe",
 		Args:    cobra.NoArgs,

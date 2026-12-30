@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.6.1)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all test fuzz vet fmt lint lint-diff build build-linux build-windows build-sekiweb build-sekiweb-linux build-sekiweb-windows web-install web-check web-test web-build clean
+.PHONY: all test fuzz vet fmt lint lint-diff build build-linux build-windows web-install web-check web-test web-build clean
 
 all: vet test build
 
@@ -33,20 +33,10 @@ lint-diff:
 build: build-linux build-windows
 
 build-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekid ./cmd/sekid
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekictl ./cmd/sekictl
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/seki ./cmd/seki
 
 build-windows:
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekid.exe ./cmd/sekid
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekictl.exe ./cmd/sekictl
-
-build-sekiweb: build-sekiweb-linux build-sekiweb-windows
-
-build-sekiweb-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekiweb ./cmd/sekiweb
-
-build-sekiweb-windows:
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/sekiweb.exe ./cmd/sekiweb
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/seki.exe ./cmd/seki
 
 web-install:
 	npm --prefix web/frontend ci

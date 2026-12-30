@@ -18,7 +18,7 @@ import (
 func execWebCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	cmd := newRootCmd()
+	cmd := newWebCmd()
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
 	cmd.SetArgs(args)
@@ -31,7 +31,7 @@ func TestSekiwebCLI_VersionInitAndValidateConfig(t *testing.T) {
 
 	// 1. --version prints binary version.
 	out, _, err := execWebCLI(t, "--version")
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(out), "sekiweb ") {
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(out), "seki ") {
 		t.Fatalf("--version = (%q, %v)", out, err)
 	}
 

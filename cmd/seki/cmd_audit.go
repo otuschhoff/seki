@@ -80,7 +80,7 @@ func newStatusCmd[T any](
 ) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
-		Use:   "status",
+		Use:   cmdStatus,
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

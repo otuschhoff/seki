@@ -40,7 +40,7 @@ func newModeGetCmd(opts *rootOpts) *cobra.Command {
 	var tf tableFlags
 	cmd := &cobra.Command{
 		Use:     "get",
-		Aliases: []string{"status", "show"},
+		Aliases: []string{cmdStatus, "show"},
 		Short:   "Show the current outbound terminal operating mode",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

@@ -1,6 +1,3 @@
-// Command sekiweb runs the standalone HTTP/TLS web administration interface
-// for seki, serving the embedded Svelte SPA and communicating with sekid over
-// its local Unix socket or Windows Named Pipe.
 package main
 
 import (
@@ -16,7 +13,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
-	_ "time/tzdata" // embed IANA timezone database for consistent formatting on Windows
 
 	"github.com/spf13/cobra"
 
@@ -26,9 +22,6 @@ import (
 	"github.com/otuschhoff/seki/logging"
 	"github.com/otuschhoff/seki/web"
 )
-
-// version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.6.1"
 
 const (
 	defaultWebConfigFile = "sekiweb.yaml"
@@ -48,24 +41,18 @@ type webFlags struct {
 	showVersion bool
 }
 
-func main() {
-	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "sekiweb fatal: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func newRootCmd() *cobra.Command {
+func newWebCmd() *cobra.Command {
 	var f webFlags
 	cmd := &cobra.Command{
-		Use:           "sekiweb",
-		Short:         "Standalone web administration UI for seki",
+		Use:           cmdWeb,
+		Short:         "Run the web administration UI standalone (or init/validate its config)",
+		GroupID:       groupDaemon,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.showVersion {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "sekiweb %s\n", version)
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "seki %s\n", version)
 				if err != nil {
 					return fmt.Errorf("write version: %w", err)
 				}
@@ -82,7 +69,7 @@ func newRootCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&f.foreground, "foreground", "f", false, "Run directly in foreground without systemd/Windows Service integration")
 	cmd.Flags().StringVar(&f.logLevel, "log-level", "", "Override log level: debug, info, warn, error")
 	cmd.Flags().StringVar(&f.logFormat, "log-format", "", "Override log format: json, text")
-	cmd.Flags().BoolVar(&f.showVersion, "version", false, "Print sekiweb version and exit")
+	cmd.Flags().BoolVar(&f.showVersion, "version", false, "Print seki version and exit")
 
 	cmd.AddCommand(
 		newInitConfigCmd(),
@@ -174,21 +161,11 @@ func writeWebConfig(cmd *cobra.Command, cfg web.Config, format, outPath string) 
 	return nil
 }
 
-func resolveControlEndpoint(flagVal, cfgVal string) string {
-	if ep := strings.TrimSpace(flagVal); ep != "" {
-		return ep
-	}
-	if ep := strings.TrimSpace(cfgVal); ep != "" {
-		return ep
-	}
-	return control.DefaultEndpoint()
-}
-
 func applyLogOverrides(base config.LoggingConfig, f webFlags) config.LoggingConfig {
 	logCfg := base
 	if f.foreground {
 		if f.logFormat == "" && logCfg.Format == "" {
-			logCfg.Format = "text"
+			logCfg.Format = formatText
 		}
 		logCfg.OSLog = false
 	}
@@ -303,6 +280,105 @@ func runWebServer(ctx context.Context, f webFlags, notifyReady func(string, func
 		}
 		return nil
 	}
+}
+
+type embeddedWebServer struct {
+	addr       string
+	httpSrv    *http.Server
+	webSrv     *web.Server
+	ctrlClient *control.Client
+	errCh      chan error
+}
+
+func startEmbeddedWebServer(ctx context.Context, cfgPath, controlEndpoint string, logger *slog.Logger) (*embeddedWebServer, error) {
+	cfg, err := web.LoadConfig(cfgPath)
+	if err != nil {
+		return nil, fmt.Errorf("load web config %q: %w", cfgPath, err)
+	}
+	if cfg.TLS.AllowInsecureHTTP && !cfg.IsLoopbackListenAddr() {
+		logger.WarnContext(ctx, "embedded web UI running with tls.allow_insecure_http=true on non-loopback address", "listen_addr", cfg.ListenAddr)
+	}
+	if !web.AssetsBuilt() {
+		logger.WarnContext(ctx, "embedded web UI started without built frontend assets", "hint", web.ErrAssetsNotBuilt.Error())
+	}
+
+	endpoint := resolveControlEndpoint(controlEndpoint, cfg.ControlSocket)
+	ctrlClient := control.NewClient(endpoint)
+
+	webSrv, err := web.NewServer(ctx, web.ServerOptions{
+		Config:  cfg,
+		Control: ctrlClient,
+		Assets:  web.Assets(),
+		Version: version,
+		Logger:  logger,
+	})
+	if err != nil {
+		ctrlClient.Close()
+		return nil, fmt.Errorf("init embedded web server: %w", err)
+	}
+
+	ln, tlsCfg, err := listenWebListener(ctx, cfg)
+	if err != nil {
+		_ = webSrv.Close(context.WithoutCancel(ctx))
+		ctrlClient.Close()
+		return nil, err
+	}
+
+	httpSrv := &http.Server{
+		Handler:           webSrv.Handler(),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: httpReadHeaderTO,
+		ReadTimeout:       httpReadTO,
+		WriteTimeout:      httpWriteTO,
+		IdleTimeout:       httpIdleTO,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				errCh <- fmt.Errorf("panic in embedded web serve loop: %v\n%s", rec, string(debug.Stack()))
+			}
+		}()
+		serveErr := httpSrv.Serve(ln)
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
+			return
+		}
+		errCh <- nil
+	}()
+
+	boundAddr := ln.Addr().String()
+	logger.InfoContext(ctx, "sekiweb started",
+		"version", version,
+		"embedded", true,
+		"listen_addr", boundAddr,
+		"control_socket", endpoint,
+		"auth_mode", string(cfg.Auth.Mode),
+		"tls", !cfg.TLS.AllowInsecureHTTP,
+		"assets_built", web.AssetsBuilt(),
+	)
+	return &embeddedWebServer{
+		addr:       boundAddr,
+		httpSrv:    httpSrv,
+		webSrv:     webSrv,
+		ctrlClient: ctrlClient,
+		errCh:      errCh,
+	}, nil
+}
+
+func (e *embeddedWebServer) Stop(ctx context.Context) error {
+	var errs []error
+	if err := e.httpSrv.Shutdown(ctx); err != nil {
+		_ = e.httpSrv.Close()
+		errs = append(errs, fmt.Errorf("shutdown embedded HTTP server: %w", err))
+	}
+	if err := e.webSrv.Close(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("close embedded web resources: %w", err))
+	}
+	e.ctrlClient.Close()
+	return errors.Join(errs...)
 }
 
 func listenWebListener(ctx context.Context, cfg web.Config) (net.Listener, *tls.Config, error) {

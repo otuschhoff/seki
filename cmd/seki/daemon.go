@@ -1,12 +1,9 @@
-// Command sekid runs the Seki TermProto access-control & time-attendance daemon
-// with optional integrated TimeAccess SQL bridge and local management IPC.
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,7 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	_ "time/tzdata" // embed IANA timezone database so Europe/Berlin works on Windows without ZONEINFO
+
+	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
@@ -25,12 +23,10 @@ import (
 	"github.com/otuschhoff/seki/logging"
 )
 
-// version is the semantic release version (override via -ldflags "-X main.version=...").
-var version = "0.6.1"
-
 type daemonFlags struct {
 	cfgPath             string
 	bridgeCfgPath       string
+	webCfgPath          string
 	controlSocket       string
 	controlAllowAccount string
 	foreground          bool
@@ -47,16 +43,34 @@ type daemonFlags struct {
 	showVersion         bool
 }
 
-func main() {
+func newServeCmd() *cobra.Command {
 	var f daemonFlags
-	fs := flag.NewFlagSet("sekid", flag.ExitOnError)
-	fs.StringVar(&f.cfgPath, "config", "seki.json", "Path to seki JSON or YAML configuration file")
-	fs.StringVar(&f.cfgPath, "c", "seki.json", "Path to seki JSON or YAML configuration file (shorthand)")
+	cmd := &cobra.Command{
+		Use:     cmdServe,
+		Aliases: []string{groupDaemon, "run"},
+		Short:   "Run the Seki TermProto daemon (with optional embedded web UI and TimeAccess SQL bridge)",
+		GroupID: groupDaemon,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.showVersion {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "seki %s\n", version)
+				if err != nil {
+					return fmt.Errorf("write version: %w", err)
+				}
+				return nil
+			}
+			return runService(f.foreground, func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error {
+				return runDaemon(ctx, f, notifyReady)
+			})
+		},
+	}
+	fs := cmd.Flags()
+	fs.StringVarP(&f.cfgPath, "config", "c", "seki.json", "Path to seki JSON or YAML configuration file")
 	fs.StringVar(&f.bridgeCfgPath, "bridge-config", "", "Optional path to TimeAccess SQL bridge JSON/YAML config")
+	fs.StringVar(&f.webCfgPath, "web-config", "", "Optional path to sekiweb JSON/YAML config to serve the embedded HTTPS web UI in-process")
 	fs.StringVar(&f.controlSocket, "control-socket", "", "Local management IPC path (Unix socket or Windows named pipe)")
-	fs.StringVar(&f.controlAllowAccount, "control-allow-account", "", "Comma-separated Windows account/group names or SIDs granted access to the control named pipe (e.g. CORP\\svc_sekiweb)")
-	fs.BoolVar(&f.foreground, "foreground", false, "Run directly in foreground without systemd/Windows Service integration (for interactive testing)")
-	fs.BoolVar(&f.foreground, "f", false, "Run directly in foreground (shorthand)")
+	fs.StringVar(&f.controlAllowAccount, "control-allow-account", "", "Comma-separated Windows account/group names or SIDs granted access to the control named pipe")
+	fs.BoolVarP(&f.foreground, "foreground", "f", false, "Run directly in foreground without systemd/Windows Service integration")
 	fs.BoolVar(&f.readOnly, "read-only-terminals", false, "Suppress all outbound DataEleven/Offline packets to terminals (shorthand for --terminal-mode read-only)")
 	fs.StringVar(&f.terminalMode, "terminal-mode", "", "Terminal outbound operating mode: active, manual-confirm, or read-only")
 	fs.BoolVar(&f.allowOnlineConflict, "allow-legacy-conflict", false, "Override startup safety check when a conflicting local service or TCP :3005 listener is detected")
@@ -66,28 +80,16 @@ func main() {
 	fs.StringVar(&f.syslogAddr, "syslog-addr", "", "Enable separate syslog sink at address (e.g. 127.0.0.1:514 or /dev/log)")
 	fs.StringVar(&f.syslogNetwork, "syslog-network", "", "Syslog network: udp, tcp, unix")
 	fs.StringVar(&f.syslogFacility, "syslog-facility", "", "Syslog facility: daemon, local0..local7")
-	fs.StringVar(&f.syslogTag, "syslog-tag", "", "Syslog app-name tag (default sekid)")
-	fs.BoolVar(&f.showVersion, "version", false, "Print sekid version and exit")
-	_ = fs.Parse(os.Args[1:])
-
-	if f.showVersion {
-		fmt.Printf("sekid %s\n", version)
-		return
-	}
-
-	if err := runService(f.foreground, func(ctx context.Context, notifyReady func(string, func(context.Context) error)) error {
-		return runDaemon(ctx, f, notifyReady)
-	}); err != nil {
-		fmt.Fprintf(os.Stderr, "sekid fatal: %v\n", err)
-		os.Exit(1)
-	}
+	fs.StringVar(&f.syslogTag, "syslog-tag", "", "Syslog app-name tag (default seki)")
+	fs.BoolVar(&f.showVersion, "version", false, "Print seki version and exit")
+	return cmd
 }
 
 func applyLogFlags(base config.LoggingConfig, f daemonFlags) config.LoggingConfig {
 	logCfg := base
 	if f.foreground {
 		if f.logFormat == "" && logCfg.Format == "" {
-			logCfg.Format = "text"
+			logCfg.Format = formatText
 		}
 		logCfg.OSLog = false
 	} else if f.osLog {
@@ -470,29 +472,68 @@ func runDaemon(ctx context.Context, f daemonFlags, notifyReady func(string, func
 		return fmt.Errorf("start control IPC: %w", err)
 	}
 
+	var embeddedWeb *embeddedWebServer
+	if strings.TrimSpace(f.webCfgPath) != "" {
+		webSrv, webErr := startEmbeddedWebServer(ctx, f.webCfgPath, endpoint, logger)
+		if webErr != nil {
+			_ = shutdownDaemon(ctx, ctrlSrv, daemon, accRT, nil, logger)
+			return fmt.Errorf("start embedded web UI: %w", webErr)
+		}
+		embeddedWeb = webSrv
+	}
+
 	logger.InfoContext(ctx, "sekid started",
 		"version", version,
 		"client", cfg.ClientName,
 		"stream", cfg.StreamName,
 		"control_socket", endpoint,
 		"timeaccess_db", accRT.dbProvider != nil,
+		"embedded_web", embeddedWeb != nil,
 		"terminal_mode", daemon.TerminalMode(),
 		"read_only", daemon.TerminalMode() == config.TerminalModeReadOnly,
 	)
 	if notifyReady != nil {
-		livenessCheck := func(_ context.Context) error {
-			if daemon.UDPAddr() == nil {
-				return errors.New("termproto UDP listener not bound")
-			}
-			_ = daemon.Health()
-			return nil
-		}
-		notifyReady(fmt.Sprintf("serving %s/%s (ipc=%s)", cfg.ClientName, cfg.StreamName, endpoint), livenessCheck)
+		notifyDaemonReady(notifyReady, daemon, cfg, endpoint, embeddedWeb)
 	}
 
-	<-ctx.Done()
+	if err := waitForDaemonStop(ctx, embeddedWeb, logger); err != nil {
+		_ = shutdownDaemon(ctx, ctrlSrv, daemon, accRT, embeddedWeb, logger)
+		return err
+	}
 	logger.InfoContext(ctx, "sekid shutting down")
-	return shutdownDaemon(ctx, ctrlSrv, daemon, accRT, logger)
+	return shutdownDaemon(ctx, ctrlSrv, daemon, accRT, embeddedWeb, logger)
+}
+
+func notifyDaemonReady(notifyReady func(string, func(context.Context) error), daemon *seki.Daemon, cfg config.Config, endpoint string, embeddedWeb *embeddedWebServer) {
+	livenessCheck := func(_ context.Context) error {
+		if daemon.UDPAddr() == nil {
+			return errors.New("termproto UDP listener not bound")
+		}
+		_ = daemon.Health()
+		return nil
+	}
+	readyMsg := fmt.Sprintf("serving %s/%s (ipc=%s)", cfg.ClientName, cfg.StreamName, endpoint)
+	if embeddedWeb != nil {
+		readyMsg = fmt.Sprintf("serving %s/%s (ipc=%s web=%s)", cfg.ClientName, cfg.StreamName, endpoint, embeddedWeb.addr)
+	}
+	notifyReady(readyMsg, livenessCheck)
+}
+
+func waitForDaemonStop(ctx context.Context, embeddedWeb *embeddedWebServer, logger *slog.Logger) error {
+	if embeddedWeb == nil {
+		<-ctx.Done()
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case webErr := <-embeddedWeb.errCh:
+		if webErr != nil {
+			logger.ErrorContext(ctx, "embedded web UI exited unexpectedly", "err", webErr)
+			return fmt.Errorf("embedded web UI: %w", webErr)
+		}
+		return nil
+	}
 }
 
 func attachTimeEngine(ctx context.Context, accRT *timeaccessRuntime, ctrlSrv *control.Server, eventHub *control.EventHub, logger *slog.Logger) error {
@@ -509,7 +550,7 @@ func attachTimeEngine(ctx context.Context, accRT *timeaccessRuntime, ctrlSrv *co
 	}
 	eng.SetOnRunComplete(func(run engine.JobRun) {
 		lvl := "INFO"
-		if run.Status == "error" {
+		if run.Status == levelError {
 			lvl = "ERROR"
 		}
 		eventHub.Publish(control.Event{
@@ -521,7 +562,7 @@ func attachTimeEngine(ctx context.Context, accRT *timeaccessRuntime, ctrlSrv *co
 				"job":     run.Component,
 				"trigger": run.Trigger,
 				"dry_run": run.DryRun,
-				"status":  run.Status,
+				cmdStatus: run.Status,
 				"items":   run.Items,
 			},
 		})
@@ -571,11 +612,16 @@ func ensureDaemonStarted(ctx context.Context, accRT timeaccessRuntime, cfg confi
 	return daemon, nil
 }
 
-func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.Daemon, accRT timeaccessRuntime, logger *slog.Logger) error {
+func shutdownDaemon(ctx context.Context, ctrlSrv *control.Server, daemon *seki.Daemon, accRT timeaccessRuntime, embeddedWeb *embeddedWebServer, logger *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), seki.DefaultShutdownTimeout)
 	defer cancel()
 
 	var errs []error
+	if embeddedWeb != nil {
+		if err := embeddedWeb.Stop(shutCtx); err != nil {
+			errs = append(errs, fmt.Errorf("embedded web UI stop: %w", err))
+		}
+	}
 	if err := ctrlSrv.Stop(shutCtx); err != nil {
 		errs = append(errs, fmt.Errorf("control IPC stop: %w", err))
 	}
@@ -646,9 +692,6 @@ func (p *timeaccessDBProvider) DBConfig() control.DBConfigResponse {
 		SendDST:       p.cfg.SendDST,
 	}
 }
-
-// defaultDBPingTimeout caps SQL health probes when the caller context has no deadline.
-const defaultDBPingTimeout = 10 * time.Second
 
 func (p *timeaccessDBProvider) DBHealth(ctx context.Context) control.DBHealthResponse {
 	pingCtx := ctx
