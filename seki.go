@@ -290,7 +290,8 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 
 func (d *Daemon) initOptionalServers(cfg config.Config, logger *slog.Logger, helperEnabled, influxEnabled bool) error {
 	if helperEnabled {
-		d.helperSrv = helperxml.NewServer(cfg.HelperListen, d.manager, d.manager, logger)
+		ha := helperAdapter{d: d}
+		d.helperSrv = helperxml.NewServer(cfg.HelperListen, ha, ha, logger)
 	}
 	if influxEnabled {
 		var pushMetrics influx.PushMetrics

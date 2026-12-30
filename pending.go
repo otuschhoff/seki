@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/orders"
 	"github.com/otuschhoff/seki/termproto"
 )
 
@@ -457,4 +458,94 @@ func (d *Daemon) RejectPendingChange(id, actor, note string) (PendingChange, err
 		d.auditTrail.RecordConfigChange("daemon", "sekid", "--", rec, "REJECTED", nil)
 	}
 	return res, nil
+}
+
+// helperAdapter wraps orders.Manager for helperxml.Server so ReadClients,
+// ReadStreams, and StartStream work normally while WriteOrder* and
+// SendDataRecord stage into PendingStore when terminal_mode is manual-confirm.
+type helperAdapter struct {
+	d *Daemon
+}
+
+func (h helperAdapter) Clients() []string { return h.d.manager.Clients() }
+
+func (h helperAdapter) Streams(client string) []string { return h.d.manager.Streams(client) }
+
+func (h helperAdapter) StartStream(ctx context.Context, client, stream string) error {
+	if err := h.d.manager.StartStream(ctx, client, stream); err != nil {
+		return fmt.Errorf("helper start stream: %w", err)
+	}
+	return nil
+}
+
+func (h helperAdapter) SendDataRecord(ctx context.Context, client, stream string, gid, did int, record string) error {
+	if h.d.TerminalMode() == config.TerminalModeManualConfirm {
+		return h.d.SendRecord(ctx, gid, did, record)
+	}
+	if err := h.d.manager.SendDataRecord(ctx, client, stream, gid, did, record); err != nil {
+		return fmt.Errorf("helper send data record: %w", err)
+	}
+	return nil
+}
+
+func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest) (orders.Order, error) {
+	if h.d.TerminalMode() != config.TerminalModeManualConfirm {
+		ord, err := h.d.manager.SubmitOrder(ctx, req)
+		if err != nil {
+			return orders.Order{}, fmt.Errorf("helper submit order: %w", err)
+		}
+		return ord, nil
+	}
+	preview := []string{fmt.Sprintf("ORDER %s sub=%s file=%s gid=%d did=%d", req.OrderType, req.Subcommand, req.File, req.GID, req.DID)}
+	if len(req.Data) > 0 {
+		preview = append(preview, fmt.Sprintf("(%d bytes inline payload)", len(req.Data)))
+	}
+	reqCopy := req
+	reqCopy.Data = append([]byte(nil), req.Data...)
+	batches := []PendingBatch{{
+		Address:      "--",
+		TerminalName: "helperxml",
+		Records:      preview,
+	}}
+	ch, err := h.d.StagePendingAction(
+		"helperxml",
+		strings.ToLower(strings.TrimSpace(req.OrderType)),
+		fmt.Sprintf("HelperXML %s (file=%s, GID=%d, DID=%d)", req.OrderType, req.File, req.GID, req.DID),
+		batches,
+		func(applyCtx context.Context) error {
+			if _, submitErr := h.d.manager.SubmitOrder(applyCtx, reqCopy); submitErr != nil {
+				return fmt.Errorf("apply staged helper order: %w", submitErr)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return orders.Order{}, err
+	}
+	return orders.Order{
+		ID:        ch.ID,
+		Client:    req.Client,
+		Stream:    req.Stream,
+		OrderType: req.OrderType,
+		File:      req.File,
+		GID:       req.GID,
+		DID:       req.DID,
+		State:     orders.StateFinishedOK,
+		CreatedAt: ch.CreatedAt,
+	}, nil
+}
+
+func (h helperAdapter) ReadOrderStatus(client, stream, orderID string) (orders.Order, bool) {
+	return h.d.manager.ReadOrderStatus(client, stream, orderID)
+}
+
+func (h helperAdapter) ListOrders(client, stream string) []orders.Order {
+	return h.d.manager.ListOrders(client, stream)
+}
+
+func (h helperAdapter) DeleteOrderFile(client, stream string) error {
+	if err := h.d.manager.DeleteOrderFile(client, stream); err != nil {
+		return fmt.Errorf("helper delete order file: %w", err)
+	}
+	return nil
 }
