@@ -500,7 +500,25 @@ const (
 	mssqlErrPKViolation  = 2627
 	mssqlErrDupKeyIndex  = 2601
 	accessGrantedSQLFlag = -1
+	accessCodeErr3       = 3
+	accessCodeErr4       = 4
 )
+
+func accessZDBValue(code, errorByte string) int {
+	if code == "a0" {
+		return 0
+	}
+	switch strings.TrimSpace(errorByte) {
+	case "", "0":
+		return accessGrantedSQLFlag
+	case "3":
+		return accessCodeErr3
+	case "4":
+		return accessCodeErr4
+	default:
+		return 0
+	}
+}
 
 func isSQLDuplicateKeyError(err error) bool {
 	if err == nil {
@@ -519,11 +537,8 @@ func (s *MSSQLStore) insertAccessBooking(ctx context.Context, finr, penr int, b 
 	const q = `INSERT INTO dbo.ZUTRITTSDATEN (ZDFINR, ZDPENR, ZDZEIT, ZDLNR, ZDTI, ZDB, ZDSUB)
 			VALUES (@finr, @penr, @zeit, @lnr, @ti, @zdb, NULL)`
 	// TimeAccess stores VB6/Access booleans in ZDB: -1 indicates access granted,
-	// while lowercase "a0" or non-'0' ErrorByte (e.g. '9' denied) sets ZDB=0.
-	zdb := accessGrantedSQLFlag
-	if b.Code == "a0" || (b.ErrorByte != "" && b.ErrorByte != "0") {
-		zdb = 0
-	}
+	// errorByte '3'/'4' pass through as 3/4, and 'a0' or other non-'0' bytes set 0.
+	zdb := accessZDBValue(b.Code, b.ErrorByte)
 	var lastErr error
 	for lnr := 1; lnr <= maxZDLNRRetries; lnr++ {
 		started := time.Now()

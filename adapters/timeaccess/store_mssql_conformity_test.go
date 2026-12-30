@@ -204,6 +204,18 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 		t.Fatalf("expected BDTEXT='9;' for ErrorByte='9', got %+v", h.execs[3].args)
 	}
 
+	// 2a. ErrorByte='4' passes through as ZDB=4 and BDTEXT="4;" matching legacy bridge output.
+	beforeErr4 := len(h.execs)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindAccess, Code: "A0", ErrorByte: "4",
+		CompanyID: "1", BadgeID: "00113", TerminalIdx: 269, Timestamp: ts,
+	}); err != nil {
+		t.Fatalf("InsertBooking ErrorByte=4: %v", err)
+	}
+	if h.execs[beforeErr4].args["zdb"] != int64(4) || h.execs[beforeErr4+1].args["text"] != "4;" {
+		t.Fatalf("expected ZDB=4 and BDTEXT='4;', got zdb=%v text=%v", h.execs[beforeErr4].args["zdb"], h.execs[beforeErr4+1].args["text"])
+	}
+
 	// 2b. Primary-key collision on ZDLNR=1 automatically retries with ZDLNR=2 (no SELECT required).
 	h.onExec = func(query string, args []driver.NamedValue) (driver.Result, error) {
 		if strings.Contains(query, "INTO dbo.ZUTRITTSDATEN") {
