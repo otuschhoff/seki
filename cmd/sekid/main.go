@@ -145,6 +145,26 @@ func resolveBridgeTerminalMode(cfg config.Config, accCfg *timeaccess.Config, f d
 	return accCfg.Seki.EffectiveTerminalMode(), nil
 }
 
+func openReadOnlyTimeAccessStore(ctx context.Context, accCfg timeaccess.Config, cfg config.Config, logger *slog.Logger) (timeaccessRuntime, error) {
+	rawStore, err := timeaccess.OpenMSSQLStoreLazy(accCfg.SQLDSN)
+	if err != nil {
+		return timeaccessRuntime{}, fmt.Errorf("init read-only timeaccess sql store: %w", err)
+	}
+	bufPath := resolveBridgeBufferPath(accCfg, cfg)
+	accStore, err := timeaccess.NewBufferedStore(rawStore, bufPath, accCfg.BufferReplayInterval.Std(), logger)
+	if err != nil {
+		_ = rawStore.Close()
+		return timeaccessRuntime{}, fmt.Errorf("init read-only timeaccess buffer metadata: %w", err)
+	}
+	logger.InfoContext(ctx, "app_push enabled: forwarding live bookings to LegacyBridge TCP receiver; SQL store mounted read-only for inventory/health",
+		"app_push_target", cfg.AppPush.TargetAddr)
+	return timeaccessRuntime{
+		dbProvider: &timeaccessDBProvider{cfg: accCfg, store: accStore},
+		store:      accStore,
+		rawStore:   rawStore,
+	}, nil
+}
+
 func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags, logger *slog.Logger) (timeaccessRuntime, error) {
 	if strings.TrimSpace(f.bridgeCfgPath) == "" {
 		return timeaccessRuntime{}, nil
@@ -158,6 +178,12 @@ func startTimeAccessBridge(ctx context.Context, cfg config.Config, f daemonFlags
 			return timeaccessRuntime{}, conflictErr
 		}
 		logger.WarnContext(ctx, "starting despite detected local LegacyBridge conflict (--allow-legacy-conflict)", "err", conflictErr)
+	}
+	// Option B (app_push -> LegacyBridge TCP :3005): keep SQL strictly read-only
+	// for sekiweb/sekictl inventory & health views while LegacyBridge owns SQL
+	// booking persistence, FLAGS/queue polling, and tariff calculation.
+	if cfg.AppPush.Enabled && f.allowOnlineConflict {
+		return openReadOnlyTimeAccessStore(ctx, accCfg, cfg, logger)
 	}
 	if accCfg.Mode == timeaccess.ModeInMemory && accCfg.Seki == nil {
 		cfgCopy := cfg
@@ -447,7 +473,10 @@ func ensureDaemonStarted(ctx context.Context, accRT timeaccessRuntime, cfg confi
 	if accRT.daemon != nil {
 		return accRT.daemon, nil
 	}
-	dOpts := []seki.Option{seki.WithLogger(logger)}
+	dOpts := []seki.Option{
+		seki.WithLogger(logger),
+		seki.WithTerminalMode(cfg.EffectiveTerminalMode()),
+	}
 	if readOnly {
 		dOpts = append(dOpts, seki.WithReadOnly(true))
 	}
@@ -548,7 +577,10 @@ func (p *timeaccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 	pingErr := p.store.Ping(pingCtx)
 	latMS := float64(time.Since(start).Microseconds()) / float64(time.Millisecond/time.Microsecond)
 	st := p.store.Stats()
-	recv, stored, syncOK, syncErr := p.bridge.Metrics()
+	var recv, stored, syncOK, syncErr uint64
+	if p.bridge != nil {
+		recv, stored, syncOK, syncErr = p.bridge.Metrics()
+	}
 
 	resp := control.DBHealthResponse{
 		Configured:       true,
@@ -572,6 +604,9 @@ func (p *timeaccessDBProvider) DBHealth(ctx context.Context) control.DBHealthRes
 }
 
 func (p *timeaccessDBProvider) TriggerSync(ctx context.Context) error {
+	if p.bridge == nil {
+		return errors.New("direct SQL bridge sync is disabled while app_push forwarding to LegacyBridge is active")
+	}
 	if err := p.bridge.SyncNow(ctx, nil); err != nil {
 		return fmt.Errorf("trigger timeaccess sync: %w", err)
 	}
