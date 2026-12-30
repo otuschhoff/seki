@@ -95,15 +95,17 @@ type PortalWorkflowConfig struct {
 }
 
 // DigestMailerConfig configures periodic SMTP workflow digest emails.
+// Prefer PasswordEnv over inline Password so secrets stay out of YAML files.
 type DigestMailerConfig struct {
 	ComponentConfig
 
-	SMTPAddr string `json:"smtp_addr,omitempty"`
-	From     string `json:"from,omitempty"`
-	Subject  string `json:"subject,omitempty"`
-	UseTLS   bool   `json:"use_tls,omitempty"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+	SMTPAddr    string `json:"smtp_addr,omitempty"`
+	From        string `json:"from,omitempty"`
+	Subject     string `json:"subject,omitempty"`
+	UseTLS      bool   `json:"use_tls,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	PasswordEnv string `json:"password_env,omitempty"`
 }
 
 // BadgeExportConfig configures periodic CSV badge export to a target path.

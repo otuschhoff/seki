@@ -531,21 +531,28 @@ func (c *PortalWorkflowComponent) applyTagEdit(ctx context.Context, r bookingCor
 		return err
 	}
 	defer cancel()
-	var nextLnr int
 	const nextQ = `SELECT COALESCE(MAX(BZLNR), 0) + 1 FROM dbo.BUZEITEN WHERE BZFINR = @finr AND BZPENR = @penr AND BZTAG = @tag`
-	if err := db.QueryRowContext(qCtx, nextQ,
-		sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day),
-	).Scan(&nextLnr); err != nil {
-		return fmt.Errorf("next BZLNR for workflow: %w", err)
-	}
 	const insQ = `INSERT INTO dbo.BUZEITEN
 		(BZFINR, BZPENR, BZTAG, BZLNR, BZUK, BZUG, BZAK, BZAG, BZIST, BZBS, BZLKZ, BZTP2, BZPAUSE, BZNV, BZM, BZFT, BZBEM, BZAEND, BZDGE, BZAGP, BZGAZ, BZPRO, BZTERMINAL)
 		VALUES (@finr, @penr, @tag, @lnr, '', '', @ak, @ag, '', @bs, @lkz, 0, '00:00', '00:00', @m, @ft, @bem, @aend, 0, 0, 0, 0, 0)`
-	return execTraced(ctx, c.sql, "Workflow.InsertBuzeiten", insQ,
-		sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day), sql.Named("lnr", nextLnr),
-		sql.Named("ak", te.CalcIn), sql.Named("ag", te.CalcOut), sql.Named("bs", te.BookingKey),
-		sql.Named("lkz", lkz), sql.Named("m", te.ManualFlag), sql.Named("ft", ft),
-		sql.Named("bem", te.Note), sql.Named("aend", stamp),
+	return retrySeqInsert(ctx, "Workflow.InsertBuzeiten",
+		func() (int, error) {
+			var nextLnr int
+			if scanErr := db.QueryRowContext(qCtx, nextQ,
+				sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day),
+			).Scan(&nextLnr); scanErr != nil {
+				return 0, fmt.Errorf("next BZLNR for workflow: %w", scanErr)
+			}
+			return nextLnr, nil
+		},
+		func(seq int) error {
+			return execTraced(ctx, c.sql, "Workflow.InsertBuzeiten", insQ,
+				sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day), sql.Named("lnr", seq),
+				sql.Named("ak", te.CalcIn), sql.Named("ag", te.CalcOut), sql.Named("bs", te.BookingKey),
+				sql.Named("lkz", lkz), sql.Named("m", te.ManualFlag), sql.Named("ft", ft),
+				sql.Named("bem", te.Note), sql.Named("aend", stamp),
+			)
+		},
 	)
 }
 
@@ -575,19 +582,26 @@ func (c *PortalWorkflowComponent) applyPauseEdit(ctx context.Context, r bookingC
 		return err
 	}
 	defer cancel()
-	var nextLnr int
 	const nextQ = `SELECT COALESCE(MAX(BPLNR), 0) + 1 FROM dbo.BUPAUSEN WHERE BPFINR = @finr AND BPPENR = @penr AND BPTAG = @tag`
-	if err := db.QueryRowContext(qCtx, nextQ,
-		sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day),
-	).Scan(&nextLnr); err != nil {
-		return fmt.Errorf("next BPLNR for workflow: %w", err)
-	}
 	const insQ = `INSERT INTO dbo.BUPAUSEN
 		(BPFINR, BPPENR, BPTAG, BPLNR, BPVON, BPBIS, BPZEIT, BPTP2, BPM, BPBEM, BPAEND, BPLKZ, BPBZID, BPZUS)
 		VALUES (@finr, @penr, @tag, @lnr, @von, @bis, @zeit, 0, @m, @bem, @aend, @lkz, 0, 0)`
-	return execTraced(ctx, c.sql, "Workflow.InsertBupausen", insQ,
-		sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day), sql.Named("lnr", nextLnr),
-		sql.Named("von", pe.FromHHMM), sql.Named("bis", pe.ToHHMM), sql.Named("zeit", dur),
-		sql.Named("m", pe.ManualFlag), sql.Named("bem", pe.Note), sql.Named("aend", stamp), sql.Named("lkz", lkz),
+	return retrySeqInsert(ctx, "Workflow.InsertBupausen",
+		func() (int, error) {
+			var nextLnr int
+			if scanErr := db.QueryRowContext(qCtx, nextQ,
+				sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day),
+			).Scan(&nextLnr); scanErr != nil {
+				return 0, fmt.Errorf("next BPLNR for workflow: %w", scanErr)
+			}
+			return nextLnr, nil
+		},
+		func(seq int) error {
+			return execTraced(ctx, c.sql, "Workflow.InsertBupausen", insQ,
+				sql.Named("finr", r.CompanyID), sql.Named("penr", r.EmployeeNo), sql.Named("tag", r.Day), sql.Named("lnr", seq),
+				sql.Named("von", pe.FromHHMM), sql.Named("bis", pe.ToHHMM), sql.Named("zeit", dur),
+				sql.Named("m", pe.ManualFlag), sql.Named("bem", pe.Note), sql.Named("aend", stamp), sql.Named("lkz", lkz),
+			)
+		},
 	)
 }

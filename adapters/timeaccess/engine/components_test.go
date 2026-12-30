@@ -41,6 +41,7 @@ type mockSQLHub struct {
 	mu      sync.Mutex
 	execs   []string
 	onQuery func(q string) (driver.Rows, error)
+	onExec  func(q string) (driver.Result, error)
 }
 
 type mockConnector struct{ h *mockSQLHub }
@@ -63,7 +64,11 @@ func (c mockConn) QueryContext(_ context.Context, q string, _ []driver.NamedValu
 func (c mockConn) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
 	c.h.mu.Lock()
 	c.h.execs = append(c.h.execs, q)
+	fn := c.h.onExec
 	c.h.mu.Unlock()
+	if fn != nil {
+		return fn(q)
+	}
 	return mockSQLRes{n: 1}, nil
 }
 

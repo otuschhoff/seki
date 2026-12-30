@@ -21,7 +21,6 @@ const (
 	errTerminalMismatch  = 10060
 	errUnknownTerminal   = 10070
 	maxPCClockBatch      = 100
-	maxSeqInsertRetries  = 16
 )
 
 type stagedPunch struct {
@@ -497,12 +496,6 @@ func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, d
 	}
 
 	const nextQ = `SELECT COALESCE(MAX(BZLNR), 0) + 1 FROM dbo.BUZEITEN WHERE BZFINR = @finr AND BZPENR = @penr AND BZTAG = @tag`
-	var nextLnr int
-	if scanErr := db.QueryRowContext(qCtx, nextQ,
-		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day),
-	).Scan(&nextLnr); scanErr != nil {
-		return fmt.Errorf("next BZLNR: %w", scanErr)
-	}
 	inStr, outStr := hhmm, ""
 	if code == "B2" {
 		inStr, outStr = "", hhmm
@@ -510,10 +503,23 @@ func (c *PCClockComponent) upsertBuzeiten(ctx context.Context, finr, penr int, d
 	const insQ = `INSERT INTO dbo.BUZEITEN
 		(BZFINR, BZPENR, BZTAG, BZLNR, BZUK, BZUG, BZAK, BZAG, BZIST, BZBS, BZLKZ, BZTP2, BZPAUSE, BZNV, BZM, BZFT, BZBEM, BZAEND, BZDGE, BZAGP, BZGAZ, BZPRO, BZTERMINAL)
 		VALUES (@finr, @penr, @tag, @lnr, @uk, @ug, @ak, @ag, '', @bs, 0, 0, '00:00', '00:00', 'A', 0, '', '', 0, 0, 0, 0, @term)`
-	return execTraced(ctx, c.sql, "PCClock.InsertBuzeiten", insQ,
-		sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day), sql.Named("lnr", nextLnr),
-		sql.Named("uk", inStr), sql.Named("ug", outStr), sql.Named("ak", inStr), sql.Named("ag", outStr),
-		sql.Named("bs", bzbs), sql.Named("term", termIdx),
+	return retrySeqInsert(ctx, "PCClock.InsertBuzeiten",
+		func() (int, error) {
+			var nextLnr int
+			if scanErr := db.QueryRowContext(qCtx, nextQ,
+				sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day),
+			).Scan(&nextLnr); scanErr != nil {
+				return 0, fmt.Errorf("next BZLNR: %w", scanErr)
+			}
+			return nextLnr, nil
+		},
+		func(seq int) error {
+			return execTraced(ctx, c.sql, "PCClock.InsertBuzeiten", insQ,
+				sql.Named("finr", finr), sql.Named("penr", penr), sql.Named("tag", day), sql.Named("lnr", seq),
+				sql.Named("uk", inStr), sql.Named("ug", outStr), sql.Named("ak", inStr), sql.Named("ag", outStr),
+				sql.Named("bs", bzbs), sql.Named("term", termIdx),
+			)
+		},
 	)
 }
 
@@ -521,10 +527,23 @@ func (c *PCClockComponent) writeErrorAndDelete(ctx context.Context, p stagedPunc
 	const insQ = `INSERT INTO dbo.STEMPELFEHLER
 		(SFOK, SFFK, SFAUS, SFFO, SFZEIT, SFLNR, SFTI, SFKZ, SFKST, SFFENR, SFSZ)
 		VALUES (0, @fk, @aus, @fo, @zeit, @lnr, @ti, @kz, @kst, @fenr, @sz)`
-	if err := execTraced(ctx, c.sql, "PCClock.InsertStempelfehler", insQ,
-		sql.Named("fk", p.CompanyKey), sql.Named("aus", p.Badge), sql.Named("fo", p.SeqNo),
-		sql.Named("zeit", p.Timestamp), sql.Named("lnr", p.LineNo), sql.Named("ti", p.TerminalIdx),
-		sql.Named("kz", p.Code), sql.Named("kst", p.Extension), sql.Named("fenr", errCode), sql.Named("sz", p.DST),
+	seq := p.LineNo
+	if seq <= 0 {
+		seq = 1
+	}
+	if err := retrySeqInsert(ctx, "PCClock.InsertStempelfehler",
+		func() (int, error) {
+			cur := seq
+			seq++
+			return cur, nil
+		},
+		func(lnr int) error {
+			return execTraced(ctx, c.sql, "PCClock.InsertStempelfehler", insQ,
+				sql.Named("fk", p.CompanyKey), sql.Named("aus", p.Badge), sql.Named("fo", p.SeqNo),
+				sql.Named("zeit", p.Timestamp), sql.Named("lnr", lnr), sql.Named("ti", p.TerminalIdx),
+				sql.Named("kz", p.Code), sql.Named("kst", p.Extension), sql.Named("fenr", errCode), sql.Named("sz", p.DST),
+			)
+		},
 	); err != nil {
 		return err
 	}

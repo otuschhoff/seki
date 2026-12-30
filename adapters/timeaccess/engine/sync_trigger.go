@@ -72,6 +72,9 @@ func (c *SyncTriggerComponent) processSyncFlags(ctx context.Context, dryRun bool
 	triggered := 0
 	var actions []string
 	for _, flagNr := range []int{flagRegenerate, flagSendStaged} {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return triggered, actions, fmt.Errorf("sync_trigger canceled: %w", ctxErr)
+		}
 		active, err := c.checkFlag(ctx, flagNr)
 		if err != nil {
 			return triggered, actions, err
@@ -192,6 +195,9 @@ func (c *SyncTriggerComponent) loadBadgeQueue(ctx context.Context) ([]BadgeTarge
 func (c *SyncTriggerComponent) clearBadgeQueue(ctx context.Context, targets []BadgeTarget) error {
 	const q = `DELETE FROM dbo.AUSWEISWARTESCHLANGE WHERE AWFINR = @finr AND AWPENR = @penr`
 	for _, t := range targets {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("clear badge queue canceled: %w", ctxErr)
+		}
 		if err := execTraced(ctx, c.sql, "SyncTrigger.DeleteBadgeQueue", q,
 			sql.Named("finr", t.CompanyID), sql.Named("penr", t.EmployeeNo),
 		); err != nil {

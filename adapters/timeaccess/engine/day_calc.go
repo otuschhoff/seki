@@ -550,6 +550,11 @@ func (c *DayCalcComponent) EnsureBookingDay(ctx context.Context, finr, penr int,
 		sql.Named("soll", sollHHMM),
 		sql.Named("saldo", saldoHHMM),
 	); err != nil {
+		// Benign race: another concurrent worker created the day row between
+		// our check and INSERT. Treat as already existing (inserted=false).
+		if isDuplicateKeyErr(err) {
+			return planID, targetMin, false, nil
+		}
 		return 0, 0, false, err
 	}
 	return planID, targetMin, true, nil

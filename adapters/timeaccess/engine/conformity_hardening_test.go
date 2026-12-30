@@ -552,3 +552,97 @@ func TestTargetCheckBulkHolidayQueryEliminatesNPlusOne(t *testing.T) {
 		t.Fatalf("expected 1 bulk PERSONENKALENDER SELECT for 3 holidays, got %d", calSelects.Load())
 	}
 }
+
+func TestRetrySeqInsertCollisionAndCancel(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := retrySeqInsert(t.Context(), "test-op",
+		func() (int, error) {
+			attempts++
+			return attempts, nil
+		},
+		func(seq int) error {
+			if seq < 3 {
+				return errors.New("mssql: Violation of PRIMARY KEY constraint 'PK_TEST'")
+			}
+			return nil
+		},
+	)
+	if err != nil || attempts != 3 {
+		t.Fatalf("retrySeqInsert = (%v, attempts=%d), want (nil, 3)", err, attempts)
+	}
+
+	// Non-PK error fails immediately on attempt 1 without retrying.
+	attempts = 0
+	err = retrySeqInsert(t.Context(), "test-op",
+		func() (int, error) { attempts++; return attempts, nil },
+		func(int) error { return errors.New("connection reset") },
+	)
+	if err == nil || attempts != 1 {
+		t.Fatalf("non-PK error should not retry: err=%v attempts=%d", err, attempts)
+	}
+
+	// Canceled context fails immediately.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := retrySeqInsert(ctx, "test-op", func() (int, error) { return 1, nil }, func(int) error { return nil }); err == nil {
+		t.Fatal("expected canceled context error")
+	}
+}
+
+func TestEnsureBookingDayConcurrentPKIdempotent(t *testing.T) {
+	t.Parallel()
+	h := &mockSQLHub{
+		onQuery: func(q string) (driver.Rows, error) {
+			switch {
+			case strings.Contains(q, "FROM dbo.BUCHUNGEN"):
+				return &mockSQLRows{cols: []string{"tp", "soll"}}, nil // ErrNoRows
+			case strings.Contains(q, "FROM dbo.PERSONAL"):
+				return &mockSQLRows{cols: []string{"w", "a"}, data: [][]driver.Value{{int64(1), int64(0)}}}, nil
+			case strings.Contains(q, "FROM dbo.WOCHENPLAENE"):
+				return &mockSQLRows{cols: []string{"tp"}, data: [][]driver.Value{{int64(2)}}}, nil
+			case strings.Contains(q, "FROM dbo.TAGESPLAENE"):
+				return &mockSQLRows{
+					cols: []string{"id", "sz", "rv", "rb", "brk", "rnd", "dga", "dg"},
+					data: [][]driver.Value{{int64(2), "08:00", "", "", int64(0), int64(0), "", ""}},
+				}, nil
+			default:
+				return &mockSQLRows{}, nil
+			}
+		},
+		onExec: func(q string) (driver.Result, error) {
+			if strings.Contains(q, "INSERT INTO dbo.BUCHUNGEN") {
+				return nil, errors.New("Violation of PRIMARY KEY constraint 'BUCHUNGEN_PK'")
+			}
+			return mockSQLRes{n: 1}, nil
+		},
+	}
+
+	dc := NewDayCalcComponent(newTestSQLProvider(t, h), DayCalcConfig{}, time.UTC)
+	planID, targetMin, inserted, err := dc.EnsureBookingDay(t.Context(), 1, 45, time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), false)
+	if err != nil || inserted || planID != 2 || targetMin != 8*60 {
+		t.Fatalf("concurrent EnsureBookingDay = (plan=%d target=%d ins=%v err=%v), want (2, 480, false, nil)", planID, targetMin, inserted, err)
+	}
+}
+
+func TestDigestMailerPasswordEnvResolution(t *testing.T) {
+	t.Setenv("SEKI_TEST_SMTP_PASS", "s3cr3t-from-env")
+	c := NewDigestMailerComponent(nil, DigestMailerConfig{PasswordEnv: "SEKI_TEST_SMTP_PASS"})
+	if got := c.resolveSMTPPassword(); got != "s3cr3t-from-env" {
+		t.Fatalf("resolveSMTPPassword = %q, want env value", got)
+	}
+	c2 := NewDigestMailerComponent(nil, DigestMailerConfig{Password: "inline", PasswordEnv: "SEKI_TEST_SMTP_PASS"})
+	if got := c2.resolveSMTPPassword(); got != "inline" {
+		t.Fatalf("inline password should take precedence, got %q", got)
+	}
+}
+
+func TestSyncTriggerContextCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	comp := NewSyncTriggerComponent(newTestSQLProvider(t, &mockSQLHub{}), &stubSyncer{}, SyncTriggerConfig{})
+	if _, err := comp.Run(ctx, false, slog.Default()); err == nil {
+		t.Fatal("expected canceled context error from SyncTrigger")
+	}
+}

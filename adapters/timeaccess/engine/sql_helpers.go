@@ -13,6 +13,7 @@ const (
 	defaultSQLTimeout   = 20 * time.Second
 	mssqlErrPKViolation = 2627
 	mssqlErrDupKeyIndex = 2601
+	maxSeqInsertRetries = 16
 
 	// TermProto access ErrorByte -> dbo.ZUTRITTSDATEN.ZDB codes.
 	zdbGranted = -1
@@ -119,4 +120,29 @@ func execTracedCount(ctx context.Context, sp SQLProvider, op, query string, args
 		return 0, fmt.Errorf("%s: %w", op, err)
 	}
 	return n, nil
+}
+
+// retrySeqInsert repeatedly queries nextSeq (typically MAX(lnr)+1) and invokes
+// insert(seq) up to maxSeqInsertRetries times when SQL Server returns a
+// primary-key / unique-index collision (2627/2601) from concurrent writers.
+func retrySeqInsert(ctx context.Context, op string, nextSeq func() (int, error), insert func(seq int) error) error {
+	var lastErr error
+	for range maxSeqInsertRetries {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("%s canceled: %w", op, ctxErr)
+		}
+		seq, err := nextSeq()
+		if err != nil {
+			return err
+		}
+		err = insert(seq)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isDuplicateKeyErr(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("%s after %d sequence collision retries: %w", op, maxSeqInsertRetries, lastErr)
 }

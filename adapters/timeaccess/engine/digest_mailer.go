@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/smtp"
+	"os"
 	"strings"
 	"time"
 )
@@ -251,6 +252,16 @@ func (c *DigestMailerComponent) dialSMTPClient(ctx context.Context, addr string)
 	return cl, host, nil
 }
 
+func (c *DigestMailerComponent) resolveSMTPPassword() string {
+	if c.cfg.Password != "" {
+		return c.cfg.Password
+	}
+	if envName := strings.TrimSpace(c.cfg.PasswordEnv); envName != "" {
+		return os.Getenv(envName)
+	}
+	return ""
+}
+
 func (c *DigestMailerComponent) defaultSendMail(ctx context.Context, addr, from, to, subject, body string) error {
 	cl, host, err := c.dialSMTPClient(ctx, addr)
 	if err != nil {
@@ -266,7 +277,7 @@ func (c *DigestMailerComponent) defaultSendMail(ctx context.Context, addr, from,
 		}
 	}
 	if strings.TrimSpace(c.cfg.Username) != "" {
-		auth := smtp.PlainAuth("", c.cfg.Username, c.cfg.Password, host)
+		auth := smtp.PlainAuth("", c.cfg.Username, c.resolveSMTPPassword(), host)
 		if authErr := cl.Auth(auth); authErr != nil {
 			return fmt.Errorf("smtp auth: %w", authErr)
 		}

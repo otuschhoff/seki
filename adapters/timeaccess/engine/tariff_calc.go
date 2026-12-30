@@ -16,6 +16,8 @@ import (
 const (
 	flagTariffCalc     = 7
 	maxDaysInMonth     = 31
+	zkwHeaderArgCount  = 16
+	zkwTotalArgCount   = zkwHeaderArgCount + maxDaysInMonth // 47 exact named args (avoids slice realloc)
 	tariffRuleCacheTTL = 60 * time.Second
 )
 
@@ -916,7 +918,7 @@ func (c *TariffCalcComponent) upsertOneAccountRow(ctx context.Context, finr, pen
 		weeks[slot] += row.Days[d]
 	}
 
-	args := make([]any, 0, 46)
+	args := make([]any, 0, zkwTotalArgCount)
 	args = append(args,
 		sql.Named("finr", finr), sql.Named("penr", penr),
 		sql.Named("y", year), sql.Named("m", month), sql.Named("zkt", row.AccountID),
