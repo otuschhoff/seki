@@ -35,6 +35,7 @@ const (
 
 	maxPendingItems = 256
 	auditStatusErr  = "ERR"
+	sourceHelperXML = "helperxml"
 )
 
 var (
@@ -553,7 +554,7 @@ func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest)
 		}
 		batches = []PendingBatch{{
 			Address:      "--",
-			TerminalName: "helperxml",
+			TerminalName: sourceHelperXML,
 			Records:      preview,
 		}}
 	}
@@ -564,7 +565,7 @@ func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest)
 		summary = fmt.Sprintf("HelperXML %s: %d record(s) across %d target(s) from %s", req.OrderType, parsedCount, len(batches), req.File)
 	}
 	ch, err := h.d.StagePendingAction(
-		"helperxml",
+		sourceHelperXML,
 		strings.ToLower(strings.TrimSpace(req.OrderType)),
 		summary,
 		batches,
@@ -591,8 +592,38 @@ func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest)
 	}, nil
 }
 
+func pendingToHelperOrder(client, stream string, ch PendingChange) orders.Order {
+	state := orders.StateFinishedOK
+	if ch.Status == PendingStatusFailed {
+		state = orders.StateFinishedError
+	}
+	return orders.Order{
+		ID:           ch.ID,
+		Client:       client,
+		Stream:       stream,
+		OrderType:    ch.Kind,
+		State:        state,
+		ErrorMessage: ch.Error,
+		CreatedAt:    ch.CreatedAt,
+	}
+}
+
 func (h helperAdapter) ReadOrderStatus(client, stream, orderID string) (orders.Order, bool) {
-	return h.d.manager.ReadOrderStatus(client, stream, orderID)
+	if ord, ok := h.d.manager.ReadOrderStatus(client, stream, orderID); ok {
+		return ord, true
+	}
+	if orderID != "" {
+		if ch, ok := h.d.GetPendingChange(orderID); ok && ch.Source == sourceHelperXML {
+			return pendingToHelperOrder(client, stream, ch), true
+		}
+		return orders.Order{}, false
+	}
+	for _, ch := range h.d.ListPendingChanges("") {
+		if ch.Source == sourceHelperXML {
+			return pendingToHelperOrder(client, stream, ch), true
+		}
+	}
+	return orders.Order{}, false
 }
 
 func (h helperAdapter) ListOrders(client, stream string) []orders.Order {

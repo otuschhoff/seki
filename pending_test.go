@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/seki/config"
+	"github.com/otuschhoff/seki/orders"
 )
 
 func newTestManualConfirmDaemon(t *testing.T, mode string) *Daemon {
@@ -142,5 +143,20 @@ func TestManualConfirmStagingApproveRejectAndModeSwitch(t *testing.T) {
 	}
 	if len(cfgAudit) < 4 {
 		t.Fatalf("expected >=4 config audit entries (reject, 2x mode change, approve), got %d", len(cfgAudit))
+	}
+
+	// Verify helperAdapter stages orders in manual-confirm mode and resolves ReadOrderStatus for both explicit ID and empty Section="".
+	ha := helperAdapter{d: d}
+	ord, err := ha.SubmitOrder(t.Context(), orders.OrderRequest{
+		Client: "test", Stream: "stream0", OrderType: "DateTimeWrite", GID: -1, DID: -1,
+	})
+	if err != nil {
+		t.Fatalf("helperAdapter.SubmitOrder: %v", err)
+	}
+	if got, ok := ha.ReadOrderStatus("test", "stream0", ord.ID); !ok || got.ID != ord.ID || got.State != orders.StateFinishedOK {
+		t.Fatalf("ReadOrderStatus(id): got=(%+v, %v)", got, ok)
+	}
+	if got, ok := ha.ReadOrderStatus("test", "stream0", ""); !ok || got.ID != ord.ID || got.State != orders.StateFinishedOK {
+		t.Fatalf("ReadOrderStatus(latest): got=(%+v, %v)", got, ok)
 	}
 }
