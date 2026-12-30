@@ -217,6 +217,10 @@ func (f *fakeControlClient) RejectPendingChange(_ context.Context, id, _ string)
 	return seki.PendingChange{ID: id, Status: seki.PendingStatusRejected}, nil
 }
 
+func (f *fakeControlClient) AcceptPendingBaseline(_ context.Context, id, _ string) (seki.PendingChange, error) {
+	return seki.PendingChange{ID: id, Status: seki.PendingStatusBaselined}, nil
+}
+
 func (f *fakeControlClient) recordCRUD(ctx context.Context) (control.ReloadResponse, error) {
 	f.lastActor = control.ActorFromContext(ctx)
 	if f.crudErr != nil {

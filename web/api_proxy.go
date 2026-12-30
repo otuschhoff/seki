@@ -489,6 +489,10 @@ func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
 	s.handlePendingDecision(w, r, "admin rejected pending terminal change", s.control.RejectPendingChange)
 }
 
+func (s *Server) handleBaselinePending(w http.ResponseWriter, r *http.Request) {
+	s.handlePendingDecision(w, r, "admin accepted pending terminal change as baseline", s.control.AcceptPendingBaseline)
+}
+
 func actorFromRequest(r *http.Request) string {
 	if id, ok := auth.IdentityFromContext(r.Context()); ok {
 		return id.ActorLabel()

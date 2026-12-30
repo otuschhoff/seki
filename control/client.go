@@ -436,6 +436,14 @@ func (c *Client) RejectPendingChange(ctx context.Context, id, note string) (seki
 	return resp, err
 }
 
+// AcceptPendingBaseline marks a staged manual-confirm change as the persistent
+// terminal baseline without transmitting any UDP packets.
+func (c *Client) AcceptPendingBaseline(ctx context.Context, id, note string) (seki.PendingChange, error) {
+	var resp seki.PendingChange
+	err := c.doJSON(ctx, http.MethodPost, "/v1/pending/"+url.PathEscape(strings.TrimSpace(id))+"/baseline", PendingDecisionRequest{Note: note}, &resp)
+	return resp, err
+}
+
 // CreateTerminal appends a terminal config entry, validates/persists seki.yaml, and hot-reloads sekid.
 func (c *Client) CreateTerminal(ctx context.Context, tc config.TerminalConfig) (ReloadResponse, error) {
 	var resp ReloadResponse

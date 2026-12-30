@@ -356,6 +356,13 @@ type PendingChangeProvider interface {
 	RejectPendingChange(id, actor, note string) (seki.PendingChange, error)
 }
 
+// PendingBaselineProvider is optionally implemented by DaemonProvider to accept
+// a staged manual-confirm change as the persistent terminal baseline without
+// transmitting any UDP packets.
+type PendingBaselineProvider interface {
+	AcceptPendingBaseline(id, actor, note string) (seki.PendingChange, error)
+}
+
 // DaemonProvider exposes live seki.Daemon state to the control server.
 type DaemonProvider interface {
 	Config() config.Config

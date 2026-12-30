@@ -208,6 +208,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/pending/{id}", s.handleGetPending)
 	mux.HandleFunc("POST /v1/pending/{id}/approve", s.handleApprovePending)
 	mux.HandleFunc("POST /v1/pending/{id}/reject", s.handleRejectPending)
+	mux.HandleFunc("POST /v1/pending/{id}/baseline", s.handleBaselinePending)
 	mux.HandleFunc("GET /v1/terminals", s.handleListTerminals)
 	mux.HandleFunc("POST /v1/terminals/probe", s.handleProbeTerminals)
 	mux.HandleFunc("POST /v1/terminals/{id}/reset", s.handleResetTerminal)

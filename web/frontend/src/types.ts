@@ -63,7 +63,20 @@ export interface PendingBatch {
   records: string[];
 }
 
-export type PendingStatus = 'pending' | 'applying' | 'applied' | 'rejected' | 'failed';
+export type PendingStatus = 'pending' | 'applying' | 'applied' | 'rejected' | 'baselined' | 'failed';
+
+export interface PendingDiff {
+  category?: string;
+  added?: number;
+  modified?: number;
+  revoked?: number;
+  balance_only?: number;
+  unchanged?: number;
+  dropped_unconfigured?: number;
+  initial_baseline?: boolean;
+  delta_only?: boolean;
+  details?: string;
+}
 
 export interface PendingChange {
   id: string;
@@ -72,6 +85,8 @@ export interface PendingChange {
   kind: string;
   summary: string;
   record_count: number;
+  wave_count?: number;
+  diff?: PendingDiff;
   batches?: PendingBatch[];
   status: PendingStatus;
   decided_at?: string;

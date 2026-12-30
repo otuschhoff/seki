@@ -126,6 +126,8 @@ export const api = {
     requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/approve`, { note }),
   rejectPendingChange: (id: string, note = '') =>
     requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/reject`, { note }),
+  acceptPendingBaseline: (id: string, note = '') =>
+    requestJSON<PendingChange>('POST', `/api/v1/pending/${encodeURIComponent(id)}/baseline`, { note }),
   terminals: () => getJSON<{ terminals: TerminalInfo[] }>('/api/v1/terminals').then((r) => r.terminals ?? []),
   terminal: (id: string) => getJSON<TerminalInfo>(`/api/v1/terminals/${encodeURIComponent(id)}`),
   probeTerminals: (id?: string, opts?: ProbeOptions) => {

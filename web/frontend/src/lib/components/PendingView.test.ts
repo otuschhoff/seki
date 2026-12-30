@@ -11,6 +11,15 @@ const samplePending = [
     kind: 'badge_sync',
     summary: 'Partial badge sync: 1 employee(s) across 1 address(es)',
     record_count: 2,
+    wave_count: 2,
+    diff: {
+      category: 'access',
+      added: 1,
+      unchanged: 150,
+      dropped_unconfigured: 800,
+      delta_only: true,
+      details: '+1 added, 150 unchanged skipped [+0001234(@@)]'
+    },
     status: 'pending' as const,
     batches: [
       {
@@ -51,7 +60,11 @@ describe('PendingView', () => {
     });
     await flushMicrotasks();
     expect(viewerHost.textContent).toContain('@@ Y0 0000001234');
+    expect(viewerHost.textContent).toContain('Delta Assessment');
+    expect(viewerHost.textContent).toContain('150 unchanged skipped');
+    expect(viewerHost.textContent).toContain('2 waves coalesced');
     expect(viewerHost.textContent).not.toContain('Approve & Send');
+    expect(viewerHost.textContent).not.toContain('Accept as Baseline');
     await unmount(viewerInst);
 
     const adminHost = document.createElement('div');
@@ -67,6 +80,7 @@ describe('PendingView', () => {
     });
     await flushMicrotasks();
     expect(adminHost.textContent).toContain('Approve & Send');
+    expect(adminHost.textContent).toContain('Accept as Baseline');
     expect(adminHost.textContent).toContain('Reject');
     await unmount(adminInst);
   });

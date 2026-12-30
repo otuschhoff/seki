@@ -99,6 +99,23 @@ func TestControlModePendingAndSQLAuditEndpoints(t *testing.T) {
 		t.Fatalf("POST second approve status=%d, want 409", res2.StatusCode)
 	}
 
+	// Stage a second change and verify POST /v1/pending/{id}/baseline marks it baselined without transmitting.
+	chBase, err := d.StagePendingBatches("test", "master", "seed", map[string][]string{"@@": {"@@ Y0 0000999"}}, func(context.Context) error {
+		t.Error("AcceptPendingBaseline must never invoke applyFn")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StagePendingBatches baseline: %v", err)
+	}
+	bRes := postJSON(ts.URL+"/v1/pending/"+chBase.ID+"/baseline", `{"note":"already on terminal"}`, "admin@example.com")
+	_ = bRes.Body.Close()
+	if bRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST baseline status=%d, want 200", bRes.StatusCode)
+	}
+	if got, ok := d.GetPendingChange(chBase.ID); !ok || got.Status != seki.PendingStatusBaselined {
+		t.Fatalf("baselined status = (%+v, %v), want baselined", got, ok)
+	}
+
 	// Verify POST /v1/mode transitions cleanly and rejects invalid mode with 400.
 	mRes := postJSON(ts.URL+"/v1/mode", `{"terminal_mode":"read-only"}`, "")
 	_ = mRes.Body.Close()

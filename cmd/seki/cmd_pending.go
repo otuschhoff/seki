@@ -23,6 +23,7 @@ func newPendingCmd(opts *rootOpts) *cobra.Command {
 		newPendingListCmd(opts),
 		newPendingShowCmd(opts),
 		newPendingApproveCmd(opts),
+		newPendingBaselineCmd(opts),
 		newPendingRejectCmd(opts),
 	)
 	return parent
@@ -211,6 +212,17 @@ func newPendingApproveCmd(opts *rootOpts) *cobra.Command {
 		verb:     "approve",
 		noteHelp: "Optional operator verification note stored in the audit trail",
 		execute:  (*control.Client).ApprovePendingChange,
+	})
+}
+
+func newPendingBaselineCmd(opts *rootOpts) *cobra.Command {
+	return newPendingDecisionCmd(opts, pendingDecisionSpec{
+		use:      "baseline <change-id>",
+		aliases:  []string{"seed", "synced"},
+		short:    "Accept a staged change as the persistent terminal baseline without transmitting anything",
+		verb:     "baseline",
+		noteHelp: "Optional note recorded in the audit trail (e.g. hardware already synced)",
+		execute:  (*control.Client).AcceptPendingBaseline,
 	})
 }
 

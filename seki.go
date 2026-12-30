@@ -139,6 +139,7 @@ type Daemon struct {
 	rec             *recorder.Recorder
 	auditTrail      *audit.Trail
 	pending         *pendingQueue
+	baseline        *baselineStore
 	helperSrv       *helperxml.Server
 	influxSender    *influx.Sender
 	keepaliveCancel context.CancelFunc
@@ -292,6 +293,10 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 	store, err := orders.NewStore(cfg.OrdersPath())
 	if err != nil {
 		return fmt.Errorf("init order store: %w", err)
+	}
+	d.baseline, err = newBaselineStore(cfg.BaselinePath(), o.logger)
+	if err != nil {
+		return fmt.Errorf("init terminal baseline: %w", err)
 	}
 	d.manager = orders.NewManager(cfg, store, d.engine, o.logger)
 	return nil
@@ -570,7 +575,11 @@ func (d *Daemon) ResetTerminal(ctx context.Context, addr string) error {
 			fmt.Sprintf("Reset terminal %s (%s)", addr, meta.name),
 			batches,
 			func(applyCtx context.Context) error {
-				return d.engine.ResetTerminal(applyCtx, addr)
+				if rerr := d.engine.ResetTerminal(applyCtx, addr); rerr != nil {
+					return fmt.Errorf("reset terminal %q: %w", addr, rerr)
+				}
+				d.baseline.InvalidateAddress(addr)
+				return nil
 			},
 		)
 		return err
@@ -578,6 +587,7 @@ func (d *Daemon) ResetTerminal(ctx context.Context, addr string) error {
 	if err := d.engine.ResetTerminal(ctx, addr); err != nil {
 		return fmt.Errorf("reset terminal %q: %w", addr, err)
 	}
+	d.baseline.InvalidateAddress(addr)
 	return nil
 }
 
@@ -598,6 +608,7 @@ func (d *Daemon) SendBatches(ctx context.Context, byAddr map[string][]string) er
 	if err := d.engine.SendBatches(ctx, byAddr); err != nil {
 		return fmt.Errorf("send batches: %w", err)
 	}
+	d.baseline.RecordMixedBatches(byAddr)
 	return nil
 }
 
@@ -678,6 +689,7 @@ func (d *Daemon) SyncDST(ctx context.Context, now time.Time) error {
 	if err := d.engine.SyncDST(ctx, now); err != nil {
 		return fmt.Errorf("sync DST: %w", err)
 	}
+	d.baseline.RecordDSTYear(d.engine.Addresses(), now.In(d.Config().Location()).Year())
 	return nil
 }
 

@@ -132,12 +132,11 @@ func (s *Server) handleApprovePending(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ch)
 }
 
-func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
-	pp, ok := s.daemon.(PendingChangeProvider)
-	if !ok {
-		writeErrorJSON(w, http.StatusNotImplemented, errPendingProviderMissing)
-		return
-	}
+func (s *Server) handlePendingSimpleDecision(
+	w http.ResponseWriter,
+	r *http.Request,
+	decide func(id, actor, note string) (seki.PendingChange, error),
+) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		writeErrorJSON(w, http.StatusBadRequest, "pending change id is required")
@@ -150,7 +149,7 @@ func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ch, err := pp.RejectPendingChange(id, requestIPCActor(r), req.Note)
+	ch, err := decide(id, requestIPCActor(r), req.Note)
 	if err != nil {
 		switch {
 		case errors.Is(err, seki.ErrPendingNotFound):
@@ -163,4 +162,22 @@ func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleRejectPending(w http.ResponseWriter, r *http.Request) {
+	pp, ok := s.daemon.(PendingChangeProvider)
+	if !ok {
+		writeErrorJSON(w, http.StatusNotImplemented, errPendingProviderMissing)
+		return
+	}
+	s.handlePendingSimpleDecision(w, r, pp.RejectPendingChange)
+}
+
+func (s *Server) handleBaselinePending(w http.ResponseWriter, r *http.Request) {
+	bp, ok := s.daemon.(PendingBaselineProvider)
+	if !ok {
+		writeErrorJSON(w, http.StatusNotImplemented, errPendingProviderMissing)
+		return
+	}
+	s.handlePendingSimpleDecision(w, r, bp.AcceptPendingBaseline)
 }

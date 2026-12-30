@@ -19,16 +19,17 @@ const (
 	MaxTermProtoID    = 63
 	BackupTimeLayout  = "15:04"
 
-	DefaultUDPPort         = 30464
-	DefaultBPS             = 9600
-	DefaultPollTimeoutMS   = 500
-	DefaultOrdersFileName  = "orders.json"
-	DefaultRecordingsDir   = "recordings"
-	DefaultAuditDir        = "audit"
-	DefaultTimezone        = "Europe/Berlin"
-	ShutdownModeOnline     = "Online"
-	ShutdownModeOffline    = "Offline"
-	ShutdownModeAutonomous = "Autonomous"
+	DefaultUDPPort          = 30464
+	DefaultBPS              = 9600
+	DefaultPollTimeoutMS    = 500
+	DefaultOrdersFileName   = "orders.json"
+	DefaultBaselineFileName = "terminal_baseline.json"
+	DefaultRecordingsDir    = "recordings"
+	DefaultAuditDir         = "audit"
+	DefaultTimezone         = "Europe/Berlin"
+	ShutdownModeOnline      = "Online"
+	ShutdownModeOffline     = "Offline"
+	ShutdownModeAutonomous  = "Autonomous"
 
 	ModeBase       = 3 // mandatory base bits (0x03) set in ConfigData wire mode field
 	ModeDataBits7  = 8
@@ -145,6 +146,7 @@ type Config struct {
 	StagingDir       string              `json:"staging_dir"`
 	ReadOnly         bool                `json:"read_only_terminals"`
 	TerminalMode     string              `json:"terminal_mode,omitempty"` // "active" (default), "manual-confirm", or "read-only"
+	PendingFilter    PendingFilterConfig `json:"pending_filter,omitzero"` // optional suppression policies for manual-confirm delta filtering
 	ShutdownMode     string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
 	BackupTime       string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
 	Logging          LoggingConfig       `json:"logging,omitzero"`
@@ -193,6 +195,23 @@ func (c Config) AuditDir() string {
 // OrdersPath returns the path to the persistent orders store JSON file.
 func (c Config) OrdersPath() string {
 	return filepath.Join(c.DataDir, DefaultOrdersFileName)
+}
+
+// BaselinePath returns the path to the persistent per-terminal baseline state JSON file.
+func (c Config) BaselinePath() string {
+	return filepath.Join(c.DataDir, DefaultBaselineFileName)
+}
+
+// PendingFilterConfig controls optional suppression rules when assessing
+// incoming outbound terminal changes in manual-confirm mode.
+type PendingFilterConfig struct {
+	// IgnoreBalanceOnly auto-skips MasterRecordDownload waves when the only
+	// differences vs. baseline are employee on-screen flextime/vacation balances
+	// (no badge adds, revokes, access-group, tariff, or name changes).
+	IgnoreBalanceOnly bool `json:"ignore_balance_only,omitempty"`
+	// IgnoreClockSync auto-skips routine DateTimeWrite clock-sync orders in
+	// manual-confirm mode so only access, parameter, and DST changes queue.
+	IgnoreClockSync bool `json:"ignore_clock_sync,omitempty"`
 }
 
 // InfluxDBConfig configures an optional InfluxDB v2 Line Protocol HTTP sender
