@@ -351,7 +351,10 @@ func TestWorkerSurvivesPanicAndTimeout(t *testing.T) {
 		},
 	}
 	mgr, _ := newTestManager(t, sender)
-	mgr.SetOrderTimeout(80 * time.Millisecond)
+	// Use a generous timeout for the panic and recovery steps so Windows CI
+	// scheduler pauses cannot expire the context before the injected panic runs;
+	// tighten the timeout specifically for the hang step below.
+	mgr.SetOrderTimeout(2 * time.Second)
 	ctx := t.Context()
 	mgr.Start(ctx)
 	defer mgr.Stop()
@@ -367,6 +370,7 @@ func TestWorkerSurvivesPanicAndTimeout(t *testing.T) {
 	}
 
 	// 2. Hung order hits per-order timeout and finishes FinishedError.
+	mgr.SetOrderTimeout(100 * time.Millisecond)
 	mode.Store(2)
 	oHang, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "DateTimeWrite", GID: 0, DID: 0})
 	if err != nil {
@@ -377,6 +381,7 @@ func TestWorkerSurvivesPanicAndTimeout(t *testing.T) {
 	}
 
 	// 3. Subsequent healthy order still executes and succeeds.
+	mgr.SetOrderTimeout(2 * time.Second)
 	mode.Store(0)
 	oOK, err := mgr.SubmitOrder(ctx, OrderRequest{OrderType: "DateTimeWrite", GID: 0, DID: 0})
 	if err != nil {
