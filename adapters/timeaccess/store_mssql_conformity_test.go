@@ -167,14 +167,14 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	store := newMockMSSQLStore(t, h)
 	ts := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
 
-	// 1. Access granted booking -> ZDB=-1, ZDLNR=1 and populates badge cache.
+	// 1. Access granted booking -> ZUTRITTSDATEN (ZDB=-1, ZDLNR=1) + BUCHUNGSDATEI (BDTEXT="0;") and populates badge cache.
 	if err := store.InsertBooking(t.Context(), ParsedBooking{
 		Kind: BookingKindAccess, Code: "A0", ErrorByte: "0",
 		CompanyID: "1", BadgeID: "00113", TerminalIdx: 257, Timestamp: ts,
 	}); err != nil {
 		t.Fatalf("InsertBooking granted: %v", err)
 	}
-	// 2. Access denied booking (non-'0' ErrorByte) for same badge -> hits cache (no 2nd SQL lookup) & sets ZDB=0!
+	// 2. Access denied booking (non-'0' ErrorByte) for same badge -> hits cache (no 2nd SQL lookup), ZDB=0 & BDTEXT="9;".
 	if err := store.InsertBooking(t.Context(), ParsedBooking{
 		Kind: BookingKindAccess, Code: "A0", ErrorByte: "9",
 		CompanyID: "1", BadgeID: "113", TerminalIdx: 257, Timestamp: ts,
@@ -187,8 +187,14 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	if h.execs[0].args["zdb"] != int64(-1) || h.execs[0].args["lnr"] != int64(1) || h.execs[0].args["penr"] != int64(1042) {
 		t.Fatalf("unexpected granted ZUTRITTSDATEN args: %+v", h.execs[0].args)
 	}
-	if h.execs[1].args["zdb"] != int64(0) {
-		t.Fatalf("expected ZDB=0 for ErrorByte='9', got %+v", h.execs[1].args)
+	if h.execs[1].args["kz"] != "A0" || h.execs[1].args["text"] != "0;" || h.execs[1].args["aus"] != int64(113) {
+		t.Fatalf("unexpected granted BUCHUNGSDATEI args: %+v", h.execs[1].args)
+	}
+	if h.execs[2].args["zdb"] != int64(0) {
+		t.Fatalf("expected ZDB=0 for ErrorByte='9', got %+v", h.execs[2].args)
+	}
+	if h.execs[3].args["kz"] != "A0" || h.execs[3].args["text"] != "9;" {
+		t.Fatalf("expected BDTEXT='9;' for ErrorByte='9', got %+v", h.execs[3].args)
 	}
 
 	// 2b. Primary-key collision on ZDLNR=1 automatically retries with ZDLNR=2 (no SELECT required).
@@ -208,7 +214,8 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertBooking ZDLNR collision retry: %v", err)
 	}
-	if got := h.execs[len(h.execs)-1].args["lnr"]; got != int64(2) {
+	// Second-to-last exec is the retried ZUTRITTSDATEN insert (last is the dual-written BUCHUNGSDATEI insert).
+	if got := h.execs[len(h.execs)-2].args["lnr"]; got != int64(2) {
 		t.Fatalf("expected retried ZDLNR=2, got %v", got)
 	}
 	h.onExec = nil
@@ -240,6 +247,9 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	lastExec := h.execs[len(h.execs)-1]
 	if got, ok := lastExec.args["aus"].(int64); !ok || got != largeBadge {
 		t.Fatalf("BUCHUNGSDATEI BDAUS arg = %#v (%T), want exact int64(%d)", lastExec.args["aus"], lastExec.args["aus"], largeBadge)
+	}
+	if got := lastExec.args["text"]; got != "" {
+		t.Fatalf("BUCHUNGSDATEI BDTEXT for time booking = %#v, want empty string", got)
 	}
 	for _, badBadge := range []string{"NaN", "Inf", "-1", "12.5", "1e5", "abc"} {
 		if err := store.InsertBooking(t.Context(), ParsedBooking{

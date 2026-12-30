@@ -430,11 +430,20 @@ func (s *MSSQLStore) PollAndClearFlag(ctx context.Context, flnr int) (bool, erro
 	return n > 0, nil
 }
 
-// InsertBooking persists a parsed time or access booking into BUCHUNGSDATEI or ZUTRITTSDATEN.
+// InsertBooking persists a parsed time or access booking into BUCHUNGSDATEI
+// (and ZUTRITTSDATEN for access swipes), matching TimeAccess legacy bridge output.
 func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	if b.Kind == BookingKindStatus {
 		return nil
 	}
+	// Parse badge ID as an exact non-negative base-10 int64 rather than float64
+	// so badge IDs > 2^53 never lose precision and NaN/Inf/scientific/negative
+	// inputs fail closed; SQL Server implicitly converts bigint to numeric/float.
+	badgeNum, err := strconv.ParseInt(strings.TrimSpace(b.BadgeID), 10, 64)
+	if err != nil || badgeNum < 0 {
+		return fmt.Errorf("parse numeric badge ID %q for BUCHUNGSDATEI: expected non-negative integer", b.BadgeID)
+	}
+
 	qCtx, cancel, err := s.queryCtx(ctx)
 	if err != nil {
 		return err
@@ -447,29 +456,33 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 	}
 
 	if b.Kind == BookingKindAccess {
-		return s.insertAccessBooking(qCtx, finr, penr, b)
+		if err := s.insertAccessBooking(qCtx, finr, penr, b); err != nil {
+			return err
+		}
+		errByte := strings.TrimSpace(b.ErrorByte)
+		if errByte == "" {
+			errByte = "0"
+		}
+		return s.insertBuchungsdatei(qCtx, finr, penr, badgeNum, b, errByte+";", "InsertBooking.AccessLog")
 	}
 
-	// Parse badge ID as an exact non-negative base-10 int64 rather than float64
-	// so badge IDs > 2^53 never lose precision and NaN/Inf/scientific/negative
-	// inputs fail closed; SQL Server implicitly converts bigint to numeric/float.
-	badgeNum, err := strconv.ParseInt(strings.TrimSpace(b.BadgeID), 10, 64)
-	if err != nil || badgeNum < 0 {
-		return fmt.Errorf("parse numeric badge ID %q for BUCHUNGSDATEI: expected non-negative integer", b.BadgeID)
-	}
+	return s.insertBuchungsdatei(qCtx, finr, penr, badgeNum, b, "", "InsertBooking.Time")
+}
+
+func (s *MSSQLStore) insertBuchungsdatei(ctx context.Context, finr, penr int, badgeNum int64, b ParsedBooking, bdText, traceOp string) error {
 	started := time.Now()
 	const q = `INSERT INTO dbo.BUCHUNGSDATEI (BDFINR, BDAUS, BDPENR, BDDATUM, BDKZ, BDTERMINAL, BDTEXT)
 		VALUES (@finr, @aus, @penr, @datum, @kz, @term, @text)`
-	_, err = s.db.ExecContext(qCtx, q,
+	_, err := s.db.ExecContext(ctx, q,
 		sql.Named("finr", finr),
 		sql.Named("aus", badgeNum),
 		sql.Named("penr", penr),
 		sql.Named("datum", b.Timestamp),
 		sql.Named("kz", b.Code),
 		sql.Named("term", b.TerminalIdx),
-		sql.Named("text", b.Raw),
+		sql.Named("text", bdText),
 	)
-	s.traceSQL("InsertBooking.Time", q, started, 1, err)
+	s.traceSQL(traceOp, q, started, 1, err)
 	if err != nil {
 		return fmt.Errorf("insert BUCHUNGSDATEI: %w", err)
 	}
