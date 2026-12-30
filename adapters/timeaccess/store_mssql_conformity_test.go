@@ -151,7 +151,8 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 	var lookupErr error
 	h := &stubSQLHandler{
 		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
-			if strings.Contains(query, "FROM dbo.PERSONAL") {
+			switch {
+			case strings.Contains(query, "FROM dbo.PERSONAL"):
 				lookupCalls++
 				if lookupErr != nil {
 					return nil, lookupErr
@@ -160,8 +161,14 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 					cols: []string{"PEFINR", "PENR"},
 					data: [][]driver.Value{{int64(2), float64(1042)}},
 				}, nil
+			case strings.Contains(query, "COALESCE(MAX(BZLNR)"):
+				return &stubSQLRows{
+					cols: []string{"next_lnr"},
+					data: [][]driver.Value{{int64(1)}},
+				}, nil
+			default:
+				return &stubSQLRows{}, nil
 			}
-			return &stubSQLRows{}, nil
 		},
 	}
 	store := newMockMSSQLStore(t, h)
@@ -234,22 +241,26 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 		t.Fatalf("status booking should be no-op, got %v", err)
 	}
 
-	// 5. Time booking preserves exact >53-bit int64 badge IDs without float64 rounding
-	//    and rejects NaN/Inf/scientific/float/negative badge values fail-closed.
+	// 5. Time booking preserves exact >53-bit int64 badge IDs without float64 rounding,
+	//    writes empty BDTEXT, inserts BUZEITEN, and queues TARIFBEARBEITUNGEN.
 	lookupErr = nil
 	const largeBadge int64 = 9007199254740993 // 2^53 + 1 (float64 would round to 9007199254740992)
+	beforeExecs := len(h.execs)
 	if err := store.InsertBooking(t.Context(), ParsedBooking{
 		Kind: BookingKindTime, Code: "B1",
 		CompanyID: "1", BadgeID: "9007199254740993", TerminalIdx: 1, Timestamp: ts, Raw: "@@0B1...",
 	}); err != nil {
 		t.Fatalf("InsertBooking large 64-bit badge: %v", err)
 	}
-	lastExec := h.execs[len(h.execs)-1]
-	if got, ok := lastExec.args["aus"].(int64); !ok || got != largeBadge {
-		t.Fatalf("BUCHUNGSDATEI BDAUS arg = %#v (%T), want exact int64(%d)", lastExec.args["aus"], lastExec.args["aus"], largeBadge)
+	buchExec := h.execs[beforeExecs]
+	if got, ok := buchExec.args["aus"].(int64); !ok || got != largeBadge {
+		t.Fatalf("BUCHUNGSDATEI BDAUS arg = %#v (%T), want exact int64(%d)", buchExec.args["aus"], buchExec.args["aus"], largeBadge)
 	}
-	if got := lastExec.args["text"]; got != "" {
+	if got := buchExec.args["text"]; got != "" {
 		t.Fatalf("BUCHUNGSDATEI BDTEXT for time booking = %#v, want empty string", got)
+	}
+	if len(h.execs)-beforeExecs != 3 {
+		t.Fatalf("expected 3 SQL execs for B1 (BUCHUNGSDATEI + BUZEITEN + TARIFBEARBEITUNGEN), got %d", len(h.execs)-beforeExecs)
 	}
 	for _, badBadge := range []string{"NaN", "Inf", "-1", "12.5", "1e5", "abc"} {
 		if err := store.InsertBooking(t.Context(), ParsedBooking{
@@ -258,6 +269,116 @@ func TestMSSQLStoreInsertBookingErrorPropagationAndCache(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("expected invalid badge %q to fail closed", badBadge)
 		}
+	}
+}
+
+func TestMSSQLStoreBuzeitenPairingAndTarifQueue(t *testing.T) {
+	t.Parallel()
+	openRow := false
+	openLnr := int64(0)
+	openAK := ""
+	nextLnr := int64(0)
+
+	h := &stubSQLHandler{
+		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+			switch {
+			case strings.Contains(query, "FROM dbo.PERSONAL"):
+				return &stubSQLRows{
+					cols: []string{"PEFINR", "PENR"},
+					data: [][]driver.Value{{int64(2), float64(509)}},
+				}, nil
+			case strings.Contains(query, "COALESCE(BZAK"):
+				if !openRow {
+					return &stubSQLRows{cols: []string{"BZLNR", "BZAK"}}, nil
+				}
+				return &stubSQLRows{
+					cols: []string{"BZLNR", "BZAK"},
+					data: [][]driver.Value{{openLnr, openAK}},
+				}, nil
+			case strings.Contains(query, "COALESCE(MAX(BZLNR)"):
+				nextLnr++
+				return &stubSQLRows{
+					cols: []string{"next_lnr"},
+					data: [][]driver.Value{{nextLnr}},
+				}, nil
+			default:
+				return &stubSQLRows{}, nil
+			}
+		},
+		onExec: func(query string, args []driver.NamedValue) (driver.Result, error) {
+			switch {
+			case strings.Contains(query, "INSERT INTO dbo.BUZEITEN"):
+				var ug, uk string
+				var lnr int64
+				for _, a := range args {
+					switch a.Name {
+					case "lnr":
+						lnr, _ = a.Value.(int64)
+					case "uk":
+						uk, _ = a.Value.(string)
+					case "ug":
+						ug, _ = a.Value.(string)
+					}
+				}
+				openRow = ug == ""
+				if openRow {
+					openLnr = lnr
+					openAK = uk
+				}
+			case strings.Contains(query, "UPDATE dbo.BUZEITEN"):
+				openRow = false
+			}
+			return driver.RowsAffected(1), nil
+		},
+	}
+	store := newMockMSSQLStore(t, h)
+
+	// 1. B1 clock-in at 07:38 -> opens BUZEITEN row 1 (BZUK="07:38", BZUG="", BZBS="A") + queues TARIFBEARBEITUNGEN.
+	t1 := time.Date(2026, 12, 30, 7, 38, 0, 0, time.UTC)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B1", CompanyID: "2", BadgeID: "00658", TerminalIdx: 769, Timestamp: t1,
+	}); err != nil {
+		t.Fatalf("B1 clock-in: %v", err)
+	}
+	if !openRow || openLnr != 1 || openAK != "07:38" {
+		t.Fatalf("expected open BUZEITEN row 1 at 07:38, got open=%v lnr=%d ak=%q", openRow, openLnr, openAK)
+	}
+
+	// 2. B2 clock-out at 12:07 -> closes row 1 with BZUG="12:07", BZIST="04:29" + queues TARIFBEARBEITUNGEN.
+	t2 := time.Date(2026, 12, 30, 12, 7, 0, 0, time.UTC)
+	beforeB2 := len(h.execs)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B2", CompanyID: "2", BadgeID: "00658", TerminalIdx: 769, Timestamp: t2,
+	}); err != nil {
+		t.Fatalf("B2 clock-out: %v", err)
+	}
+	closeExec := h.execs[beforeB2+1]
+	if closeExec.args["out"] != "12:07" || closeExec.args["ist"] != "04:29" {
+		t.Fatalf("unexpected BUZEITEN close args: %+v", closeExec.args)
+	}
+
+	// 3. B0 auto toggle opens row 2 at 12:40; B4 at 13:15 writes BDTEXT="B4", closes row 2, and opens BZBS="D".
+	t3 := time.Date(2026, 12, 30, 12, 40, 0, 0, time.UTC)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B0", CompanyID: "2", BadgeID: "00658", TerminalIdx: 769, Timestamp: t3,
+	}); err != nil {
+		t.Fatalf("B0 auto clock-in: %v", err)
+	}
+	t4 := time.Date(2026, 12, 30, 13, 15, 0, 0, time.UTC)
+	beforeB4 := len(h.execs)
+	if err := store.InsertBooking(t.Context(), ParsedBooking{
+		Kind: BookingKindTime, Code: "B4", CompanyID: "2", BadgeID: "00658", TerminalIdx: 769, Timestamp: t4,
+	}); err != nil {
+		t.Fatalf("B4 Dienstgang: %v", err)
+	}
+	if h.execs[beforeB4].args["text"] != "B4" {
+		t.Fatalf("expected BDTEXT='B4' on B4 booking, got %+v", h.execs[beforeB4].args)
+	}
+	if h.execs[beforeB4+1].args["ist"] != "00:35" {
+		t.Fatalf("expected closed row 2 ist='00:35', got %+v", h.execs[beforeB4+1].args)
+	}
+	if h.execs[beforeB4+2].args["bs"] != "D" || h.execs[beforeB4+2].args["uk"] != "13:15" {
+		t.Fatalf("expected opened Dienstgang row bs='D' uk='13:15', got %+v", h.execs[beforeB4+2].args)
 	}
 }
 

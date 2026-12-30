@@ -466,7 +466,10 @@ func (s *MSSQLStore) InsertBooking(ctx context.Context, b ParsedBooking) error {
 		return s.insertBuchungsdatei(qCtx, finr, penr, badgeNum, b, errByte+";", "InsertBooking.AccessLog")
 	}
 
-	return s.insertBuchungsdatei(qCtx, finr, penr, badgeNum, b, "", "InsertBooking.Time")
+	if err := s.insertBuchungsdatei(qCtx, finr, penr, badgeNum, b, timeBookingText(b.Code), "InsertBooking.Time"); err != nil {
+		return err
+	}
+	return s.recordTimeBookingInBuzeiten(qCtx, finr, penr, b)
 }
 
 func (s *MSSQLStore) insertBuchungsdatei(ctx context.Context, finr, penr int, badgeNum int64, b ParsedBooking, bdText, traceOp string) error {
