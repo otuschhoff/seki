@@ -30,6 +30,7 @@
     searchPlaceholder?: string;
     exportName?: string;
     emptyText?: string;
+    autoScrollBottom?: boolean;
   }
 
   let {
@@ -43,7 +44,8 @@
     initialColumnFilters,
     searchPlaceholder = 'Filter rows...',
     exportName = 'seki-export',
-    emptyText = 'No matching records.'
+    emptyText = 'No matching records.',
+    autoScrollBottom = false
   }: Props = $props();
 
   let search = $state('');
@@ -61,6 +63,7 @@
   let exportError = $state<string | null>(null);
   let draggingColKey = $state<string | null>(null);
   let containerEl = $state<HTMLElement | null>(null);
+  let scrollEl = $state<HTMLElement | null>(null);
 
   $effect(() => {
     if (!columnsOpen && !exportOpen && activeFilterKey === null) return;
@@ -317,6 +320,16 @@
       };
     })
   );
+
+  $effect(() => {
+    if (!autoScrollBottom || !scrollEl) return;
+    void rows;
+    const count = renderedRows.length;
+    const tailKey = count > 0 ? renderedRows[count - 1].key : '';
+    void tailKey;
+    if (sortKey !== null && sortDir === 'desc') return;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  });
 
   function distinctValuesFor(key: string): Array<{ value: string; count: number }> {
     const col = columns.find((c) => c.key === key);
@@ -607,7 +620,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-auto">
+  <div bind:this={scrollEl} data-testid="table-scroll" class="min-h-0 flex-1 overflow-auto">
     <table class="w-full border-collapse text-left text-xs">
       <thead class="sticky top-0 z-10 bg-slate-900/95 text-[11px] uppercase tracking-wider text-slate-400">
         <tr class="border-b border-slate-800">

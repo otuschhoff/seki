@@ -591,6 +591,7 @@
       searchPlaceholder="Filter config audit by actor, terminal, badge, change..."
       exportName="seki-audit-config"
       emptyText="No config audit entries in this segment."
+      autoScrollBottom
     />
   {:else if stream === 'terminal'}
     <DataTable
@@ -600,15 +601,17 @@
       searchPlaceholder="Filter terminal audit by terminal, event, badge, code..."
       exportName="seki-audit-terminal"
       emptyText="No terminal audit entries in this segment."
+      autoScrollBottom
     />
   {:else if stream === 'bridge'}
     <DataTable
       rows={bridgeEntries}
       columns={bridgeCols}
-      rowKey={(e) => `${e.ts_utc}-${e.channel}-${e.command}-${e.peer ?? ''}-${e.file ?? ''}`}
+      rowKey={(e) => `${e.ts_utc}-${e.channel}-${e.dir}-${e.command}-${e.status}-${e.peer ?? ''}-${e.file ?? ''}`}
       searchPlaceholder="Filter bridge audit by channel (helper_xml, booking_push, file_parse), command, file, peer..."
       exportName="seki-audit-bridge"
       emptyText="No LegacyBridge audit entries in this segment (enable Bridge Audit to record Helper XML, booking pushes, and file parses)."
+      autoScrollBottom
     />
   {:else}
     <DataTable
@@ -618,6 +621,7 @@
       searchPlaceholder="Filter SQL audit by operation, query, or error..."
       exportName="seki-audit-sql"
       emptyText="No SQL audit entries in this segment (enable SQL Audit to record queries)."
+      autoScrollBottom
     />
   {/if}
 </div>

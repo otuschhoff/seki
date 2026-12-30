@@ -142,4 +142,43 @@ describe('DataTable', () => {
 
     unmount(comp);
   });
+
+  it('auto-scrolls to the bottom when autoScrollBottom is enabled unless sorted descending', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const comp = mount(DataTable<SampleRow>, {
+      target,
+      props: {
+        rows,
+        columns,
+        rowKey: (r) => r.id,
+        exportName: 'test-autoscroll',
+        autoScrollBottom: true
+      }
+    });
+    const scrollEl = target.querySelector('[data-testid="table-scroll"]') as HTMLElement;
+    Object.defineProperty(scrollEl, 'scrollHeight', { value: 1200, configurable: true });
+
+    // Re-trigger via search filter change -> scrolls to bottom.
+    const input = target.querySelector('input[type="text"]') as HTMLInputElement;
+    input.value = 'door';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(scrollEl.scrollTop).toBe(1200);
+
+    // Sort ID asc then desc -> descending keeps user's scroll position instead of jumping to oldest row.
+    const idSortBtn = Array.from(target.querySelectorAll('thead button')).find((b) => b.textContent?.includes('ID')) as HTMLButtonElement;
+    scrollEl.scrollTop = 0;
+    idSortBtn.click(); // asc
+    flushSync();
+    expect(scrollEl.scrollTop).toBe(1200);
+
+    scrollEl.scrollTop = 42;
+    idSortBtn.click(); // desc
+    flushSync();
+    expect(scrollEl.scrollTop).toBe(42);
+
+    unmount(comp);
+  });
 });
