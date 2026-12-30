@@ -296,6 +296,7 @@ type AuditConfigRequest struct {
 	ConfigEnabled   *bool  `json:"config_enabled,omitempty"`
 	TerminalEnabled *bool  `json:"terminal_enabled,omitempty"`
 	SQLEnabled      *bool  `json:"sql_enabled,omitempty"`
+	BridgeEnabled   *bool  `json:"bridge_enabled,omitempty"`
 	MaxBytes        *int64 `json:"max_bytes,omitempty"`
 }
 
@@ -329,6 +330,11 @@ type AuditTerminalEntriesResponse struct {
 // AuditSQLEntriesResponse is returned by GET /v1/audit/sql-entries.
 type AuditSQLEntriesResponse struct {
 	Entries []audit.SQLEntry `json:"entries"`
+}
+
+// AuditBridgeEntriesResponse is returned by GET /v1/audit/bridge-entries.
+type AuditBridgeEntriesResponse struct {
+	Entries []audit.BridgeEntry `json:"entries"`
 }
 
 // TerminalModeProvider is optionally implemented by DaemonProvider to inspect

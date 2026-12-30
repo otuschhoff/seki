@@ -353,8 +353,7 @@ func (c *Client) AuditTerminalEntries(ctx context.Context, fileName string, limi
 	return resp.Entries, err
 }
 
-// AuditSQLEntries fetches SQL query execution audit entries.
-func (c *Client) AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error) {
+func buildStreamAuditPath(basePath, fileName string, limit int, filterKey, filterVal string, errorsOnly bool) string {
 	q := url.Values{}
 	if fileName != "" {
 		q.Set("file", fileName)
@@ -362,17 +361,30 @@ func (c *Client) AuditSQLEntries(ctx context.Context, fileName string, limit int
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	if opFilter != "" {
-		q.Set("op", opFilter)
+	if filterVal != "" {
+		q.Set(filterKey, filterVal)
 	}
 	if errorsOnly {
 		q.Set("errors_only", "true")
 	}
-	path := "/v1/audit/sql-entries"
 	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
+		return basePath + "?" + enc
 	}
+	return basePath
+}
+
+// AuditSQLEntries fetches SQL query execution audit entries.
+func (c *Client) AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error) {
+	path := buildStreamAuditPath("/v1/audit/sql-entries", fileName, limit, "op", opFilter, errorsOnly)
 	var resp AuditSQLEntriesResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Entries, err
+}
+
+// AuditBridgeEntries fetches LegacyBridge interaction audit entries.
+func (c *Client) AuditBridgeEntries(ctx context.Context, fileName string, limit int, channelFilter string, errorsOnly bool) ([]audit.BridgeEntry, error) {
+	path := buildStreamAuditPath("/v1/audit/bridge-entries", fileName, limit, "channel", channelFilter, errorsOnly)
+	var resp AuditBridgeEntriesResponse
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &resp)
 	return resp.Entries, err
 }

@@ -32,16 +32,20 @@ const (
 	StreamTerminal = "terminal"
 	// StreamSQL identifies the SQL query trace audit trail (sql-YYYY-MM-DD.ndjson).
 	StreamSQL = "sql"
+	// StreamBridge identifies the LegacyBridge interaction audit trail (bridge-YYYY-MM-DD.ndjson).
+	StreamBridge = "bridge"
 
 	// DefaultMaxBytes is the default combined audit storage cap (512 MiB; 0 = unlimited).
 	DefaultMaxBytes int64 = 512 << 20
 
-	configPrefix    = "config-"
-	terminalPrefix  = "terminal-"
-	sqlPrefix       = "sql-"
-	fileSuffix      = ".ndjson"
-	dayLayout       = "2006-01-02"
-	scanMaxLineSize = 256 * 1024
+	configPrefix     = "config-"
+	terminalPrefix   = "terminal-"
+	sqlPrefix        = "sql-"
+	bridgePrefix     = "bridge-"
+	fileSuffix       = ".ndjson"
+	dayLayout        = "2006-01-02"
+	scanMaxLineSize  = 256 * 1024
+	maxBridgePayload = 2048
 )
 
 // ConfigEntry records one authorization or configuration change sent to a terminal
@@ -82,6 +86,22 @@ type SQLEntry struct {
 	Error      string    `json:"error,omitempty"`
 }
 
+// BridgeEntry records one interaction with an external LegacyBridge service
+// (Helper XML TCP :3001 command, TCP :3005 booking push/ACK, or local staging file parse).
+type BridgeEntry struct {
+	Timestamp  time.Time `json:"ts_utc"`
+	Channel    string    `json:"channel"`
+	Direction  string    `json:"dir"`
+	Peer       string    `json:"peer,omitempty"`
+	Command    string    `json:"command"`
+	Status     string    `json:"status"`
+	DurationMs float64   `json:"duration_ms,omitempty"`
+	File       string    `json:"file,omitempty"`
+	Records    int       `json:"records,omitempty"`
+	Payload    string    `json:"payload,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
 // FileInfo describes one daily audit NDJSON file on disk.
 type FileInfo struct {
 	Stream     string    `json:"stream"`
@@ -95,15 +115,18 @@ type Status struct {
 	ConfigEnabled   bool   `json:"config_enabled"`
 	TerminalEnabled bool   `json:"terminal_enabled"`
 	SQLEnabled      bool   `json:"sql_enabled"`
+	BridgeEnabled   bool   `json:"bridge_enabled"`
 	Dir             string `json:"dir"`
 	MaxBytes        int64  `json:"max_bytes"`
 	CurrentBytes    int64  `json:"current_bytes"`
 	ConfigFiles     int    `json:"config_files"`
 	TerminalFiles   int    `json:"terminal_files"`
 	SQLFiles        int    `json:"sql_files"`
+	BridgeFiles     int    `json:"bridge_files"`
 	ConfigEntries   uint64 `json:"config_entries"`
 	TerminalEntries uint64 `json:"terminal_entries"`
 	SQLEntries      uint64 `json:"sql_entries"`
+	BridgeEntries   uint64 `json:"bridge_entries"`
 	RetiredFiles    uint64 `json:"retired_files"`
 }
 
@@ -135,7 +158,7 @@ func (dw *dailyWriter) activeFileName() string {
 	return dw.prefix + dw.day + fileSuffix
 }
 
-func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, bool, error) {
+func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (bool, error) {
 	dw.mu.Lock()
 	defer dw.mu.Unlock()
 	day := ts.UTC().Format(dayLayout)
@@ -146,13 +169,13 @@ func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, boo
 			dw.file = nil
 		}
 		if err := os.MkdirAll(dir, fsutil.DirPerm); err != nil {
-			return "", false, fmt.Errorf("create audit dir %q: %w", dir, err)
+			return false, fmt.Errorf("create audit dir %q: %w", dir, err)
 		}
 		fname := dw.prefix + day + fileSuffix
 		//nolint:gosec // G302: fsutil.FilePerm (0640) allows group-readable operational access for sekictl
 		f, err := os.OpenFile(filepath.Join(dir, fname), os.O_CREATE|os.O_WRONLY|os.O_APPEND, fsutil.FilePerm)
 		if err != nil {
-			return "", false, fmt.Errorf("open audit file %q: %w", fname, err)
+			return false, fmt.Errorf("open audit file %q: %w", fname, err)
 		}
 		dw.file = f
 		dw.day = day
@@ -162,12 +185,12 @@ func (dw *dailyWriter) write(dir string, ts time.Time, line []byte) (string, boo
 		_ = dw.file.Close()
 		dw.file = nil
 		dw.day = ""
-		return "", rotated, fmt.Errorf("write audit line: %w", err)
+		return rotated, fmt.Errorf("write audit line: %w", err)
 	}
-	return dw.prefix + day + fileSuffix, rotated, nil
+	return rotated, nil
 }
 
-// Trail manages the persistent config-change, terminal-event, and SQL query audit streams.
+// Trail manages the persistent config-change, terminal-event, SQL query, and bridge audit streams.
 type Trail struct {
 	dir    string
 	logger *slog.Logger
@@ -175,22 +198,26 @@ type Trail struct {
 	configEnabled   atomic.Bool
 	terminalEnabled atomic.Bool
 	sqlEnabled      atomic.Bool
+	bridgeEnabled   atomic.Bool
 	configCount     atomic.Uint64
 	terminalCount   atomic.Uint64
 	sqlCount        atomic.Uint64
+	bridgeCount     atomic.Uint64
 	retiredFiles    atomic.Uint64
 
-	cfgWriter  dailyWriter
-	termWriter dailyWriter
-	sqlWriter  dailyWriter
-	bufPool    sync.Pool
+	cfgWriter    dailyWriter
+	termWriter   dailyWriter
+	sqlWriter    dailyWriter
+	bridgeWriter dailyWriter
+	bufPool      sync.Pool
 
-	retMu         sync.Mutex
-	maxBytes      int64
-	currentBytes  int64
-	cfgFileCount  int
-	termFileCount int
-	sqlFileCount  int
+	retMu           sync.Mutex
+	maxBytes        int64
+	currentBytes    int64
+	cfgFileCount    int
+	termFileCount   int
+	sqlFileCount    int
+	bridgeFileCount int
 }
 
 // New creates an audit Trail storing daily NDJSON files in dir.
@@ -205,11 +232,12 @@ func New(dir string, configEnabled, terminalEnabled bool, maxBytes int64, logger
 		logger = slog.Default()
 	}
 	t := &Trail{
-		dir:        dir,
-		logger:     logger.With("component", "audit-trail"),
-		cfgWriter:  dailyWriter{prefix: configPrefix},
-		termWriter: dailyWriter{prefix: terminalPrefix},
-		sqlWriter:  dailyWriter{prefix: sqlPrefix},
+		dir:          dir,
+		logger:       logger.With("component", "audit-trail"),
+		cfgWriter:    dailyWriter{prefix: configPrefix},
+		termWriter:   dailyWriter{prefix: terminalPrefix},
+		sqlWriter:    dailyWriter{prefix: sqlPrefix},
+		bridgeWriter: dailyWriter{prefix: bridgePrefix},
 		bufPool: sync.Pool{
 			New: func() any {
 				return bytes.NewBuffer(make([]byte, 0, initAuditBufCap))
@@ -248,6 +276,16 @@ func (t *Trail) SQLEnabled() bool {
 	return t != nil && t.sqlEnabled.Load()
 }
 
+// SetBridgeEnabled toggles LegacyBridge interaction auditing (bridge-YYYY-MM-DD.ndjson) at runtime.
+func (t *Trail) SetBridgeEnabled(on bool) error {
+	return t.setStreamEnabled(StreamBridge, &t.bridgeEnabled, &t.bridgeWriter, "bridge-interaction", on)
+}
+
+// BridgeEnabled reports whether persistent LegacyBridge interaction auditing is currently active.
+func (t *Trail) BridgeEnabled() bool {
+	return t != nil && t.bridgeEnabled.Load()
+}
+
 func (t *Trail) setStreamEnabled(stream string, flag *atomic.Bool, writer *dailyWriter, label string, on bool) error {
 	if on {
 		if err := os.MkdirAll(t.dir, fsutil.DirPerm); err != nil {
@@ -273,7 +311,7 @@ func (t *Trail) SetMaxBytes(maxBytes int64) error {
 	}
 	t.retMu.Lock()
 	t.maxBytes = maxBytes
-	t.enforceRetentionLocked(t.cfgWriter.activeFileName(), t.termWriter.activeFileName(), t.sqlWriter.activeFileName())
+	t.enforceRetentionLocked(t.activeFiles())
 	t.retMu.Unlock()
 	t.logger.Info("audit trail max storage updated", "max_bytes", maxBytes)
 	return nil
@@ -281,7 +319,16 @@ func (t *Trail) SetMaxBytes(maxBytes int64) error {
 
 // Close closes open audit file handles.
 func (t *Trail) Close() error {
-	return errors.Join(t.cfgWriter.close(), t.termWriter.close(), t.sqlWriter.close())
+	return errors.Join(t.cfgWriter.close(), t.termWriter.close(), t.sqlWriter.close(), t.bridgeWriter.close())
+}
+
+func (t *Trail) activeFiles() [4]string {
+	return [4]string{
+		t.cfgWriter.activeFileName(),
+		t.termWriter.activeFileName(),
+		t.sqlWriter.activeFileName(),
+		t.bridgeWriter.activeFileName(),
+	}
 }
 
 const (
@@ -363,14 +410,58 @@ func (t *Trail) writeConfigEntry(ev ConfigEntry) {
 		return
 	}
 	defer release()
-	activeFile, rotated, err := t.cfgWriter.write(t.dir, ev.Timestamp, raw)
+	rotated, err := t.cfgWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing config audit entry", "err", err)
 		return
 	}
 	t.configCount.Add(1)
 	if rotated {
-		t.onRotate(activeFile, t.termWriter.activeFileName(), t.sqlWriter.activeFileName())
+		t.onRotate()
+	} else {
+		t.addBytes(int64(len(raw)))
+	}
+}
+
+// RecordBridgeEvent persists one LegacyBridge interaction (Helper XML :3001 command,
+// TCP :3005 booking push/ACK, or local staging file parse) to bridge-YYYY-MM-DD.ndjson
+// when bridge auditing is enabled. Fast-path returns immediately when disabled.
+func (t *Trail) RecordBridgeEvent(channel, dir, peer, command, status string, dur time.Duration, file string, records int, payload string, opErr error) {
+	if t == nil || !t.bridgeEnabled.Load() {
+		return
+	}
+	cleanPayload := collapseWhitespace(payload)
+	if len(cleanPayload) > maxBridgePayload {
+		cleanPayload = cleanPayload[:maxBridgePayload] + "..."
+	}
+	ev := BridgeEntry{
+		Timestamp:  time.Now().UTC(),
+		Channel:    strings.TrimSpace(channel),
+		Direction:  strings.TrimSpace(dir),
+		Peer:       strings.TrimSpace(peer),
+		Command:    strings.TrimSpace(command),
+		Status:     strings.TrimSpace(status),
+		DurationMs: float64(dur.Microseconds()) / microsPerMilli,
+		File:       strings.TrimSpace(file),
+		Records:    records,
+		Payload:    cleanPayload,
+	}
+	if opErr != nil {
+		ev.Error = strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(opErr.Error()))
+	}
+	raw, release, err := t.encodeAuditLine(ev)
+	if err != nil {
+		return
+	}
+	defer release()
+	rotated, err := t.bridgeWriter.write(t.dir, ev.Timestamp, raw)
+	if err != nil {
+		t.logger.Warn("failed writing bridge audit entry", "err", err)
+		return
+	}
+	t.bridgeCount.Add(1)
+	if rotated {
+		t.onRotate()
 	} else {
 		t.addBytes(int64(len(raw)))
 	}
@@ -397,14 +488,14 @@ func (t *Trail) RecordSQLQuery(op, query string, dur time.Duration, rows int64, 
 		return
 	}
 	defer release()
-	activeFile, rotated, err := t.sqlWriter.write(t.dir, ev.Timestamp, raw)
+	rotated, err := t.sqlWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing SQL audit entry", "err", err)
 		return
 	}
 	t.sqlCount.Add(1)
 	if rotated {
-		t.onRotate(t.cfgWriter.activeFileName(), t.termWriter.activeFileName(), activeFile)
+		t.onRotate()
 	} else {
 		t.addBytes(int64(len(raw)))
 	}
@@ -442,14 +533,14 @@ func (t *Trail) RecordTerminalEvent(ts time.Time, terminalID, terminalIP string,
 		return
 	}
 	defer release()
-	activeFile, rotated, err := t.termWriter.write(t.dir, ev.Timestamp, raw)
+	rotated, err := t.termWriter.write(t.dir, ev.Timestamp, raw)
 	if err != nil {
 		t.logger.Warn("failed writing terminal audit entry", "err", err)
 		return
 	}
 	t.terminalCount.Add(1)
 	if rotated {
-		t.onRotate(t.cfgWriter.activeFileName(), activeFile, t.sqlWriter.activeFileName())
+		t.onRotate()
 	} else {
 		t.addBytes(int64(len(raw)))
 	}
@@ -463,20 +554,24 @@ func (t *Trail) Status() Status {
 	cfgFiles := t.cfgFileCount
 	termFiles := t.termFileCount
 	sqlFiles := t.sqlFileCount
+	bridgeFiles := t.bridgeFileCount
 	t.retMu.Unlock()
 	return Status{
 		ConfigEnabled:   t.configEnabled.Load(),
 		TerminalEnabled: t.terminalEnabled.Load(),
 		SQLEnabled:      t.sqlEnabled.Load(),
+		BridgeEnabled:   t.bridgeEnabled.Load(),
 		Dir:             t.dir,
 		MaxBytes:        maxB,
 		CurrentBytes:    totalBytes,
 		ConfigFiles:     cfgFiles,
 		TerminalFiles:   termFiles,
 		SQLFiles:        sqlFiles,
+		BridgeFiles:     bridgeFiles,
 		ConfigEntries:   t.configCount.Load(),
 		TerminalEntries: t.terminalCount.Load(),
 		SQLEntries:      t.sqlCount.Load(),
+		BridgeEntries:   t.bridgeCount.Load(),
 		RetiredFiles:    t.retiredFiles.Load(),
 	}
 }
@@ -487,11 +582,12 @@ func (t *Trail) addBytes(n int64) {
 	t.retMu.Unlock()
 }
 
-func (t *Trail) onRotate(activeCfg, activeTerm, activeSQL string) {
+func (t *Trail) onRotate() {
+	active := t.activeFiles()
 	t.retMu.Lock()
 	defer t.retMu.Unlock()
 	if t.maxBytes > 0 {
-		t.enforceRetentionLocked(activeCfg, activeTerm, activeSQL)
+		t.enforceRetentionLocked(active)
 		return
 	}
 	t.syncUsageLocked()
@@ -502,12 +598,12 @@ func (t *Trail) syncUsageLocked() {
 	if err != nil {
 		return
 	}
-	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = tallyAuditFiles(files)
+	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount, t.bridgeFileCount = tallyAuditFiles(files)
 }
 
-func tallyAuditFiles(files []FileInfo) (int64, int, int, int) {
+func tallyAuditFiles(files []FileInfo) (int64, int, int, int, int) {
 	var total int64
-	var cfgFiles, termFiles, sqlFiles int
+	var cfgFiles, termFiles, sqlFiles, bridgeFiles int
 	for _, f := range files {
 		total += f.SizeBytes
 		switch f.Stream {
@@ -517,12 +613,23 @@ func tallyAuditFiles(files []FileInfo) (int64, int, int, int) {
 			termFiles++
 		case StreamSQL:
 			sqlFiles++
+		case StreamBridge:
+			bridgeFiles++
 		}
 	}
-	return total, cfgFiles, termFiles, sqlFiles
+	return total, cfgFiles, termFiles, sqlFiles, bridgeFiles
 }
 
-func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm, activeSQL string) {
+func isActiveAuditFile(name string, active [4]string) bool {
+	for _, a := range active {
+		if a != "" && name == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Trail) enforceRetentionLocked(active [4]string) {
 	files, err := ListFilesInDir(t.dir, "")
 	if err != nil {
 		return
@@ -534,16 +641,16 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm, activeSQL string) 
 		}
 		return files[i].Name < files[j].Name
 	})
-	total, cfgFiles, termFiles, sqlFiles := tallyAuditFiles(files)
+	total, cfgFiles, termFiles, sqlFiles, bridgeFiles := tallyAuditFiles(files)
 	if t.maxBytes <= 0 || len(files) <= 1 {
-		t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = total, cfgFiles, termFiles, sqlFiles
+		t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount, t.bridgeFileCount = total, cfgFiles, termFiles, sqlFiles, bridgeFiles
 		return
 	}
 	for _, f := range files {
 		if total <= t.maxBytes {
 			break
 		}
-		if f.Name == activeCfg || f.Name == activeTerm || f.Name == activeSQL {
+		if isActiveAuditFile(f.Name, active) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(t.dir, f.Name)); err != nil {
@@ -557,8 +664,10 @@ func (t *Trail) enforceRetentionLocked(activeCfg, activeTerm, activeSQL string) 
 			termFiles--
 		case StreamSQL:
 			sqlFiles--
+		case StreamBridge:
+			bridgeFiles--
 		}
 		t.retiredFiles.Add(1)
 	}
-	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount = total, cfgFiles, termFiles, sqlFiles
+	t.currentBytes, t.cfgFileCount, t.termFileCount, t.sqlFileCount, t.bridgeFileCount = total, cfgFiles, termFiles, sqlFiles, bridgeFiles
 }

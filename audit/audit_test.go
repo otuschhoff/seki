@@ -201,4 +201,20 @@ func TestTrailSQLStreamToggleAndFilter(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0].Stream != StreamSQL {
 		t.Fatalf("ListFiles(sql): got=%+v err=%v", files, err)
 	}
+
+	if err := tr.SetBridgeEnabled(true); err != nil {
+		t.Fatalf("SetBridgeEnabled(true): %v", err)
+	}
+	tr.RecordBridgeEvent("helper_xml", "rx", "127.0.0.1:41234", "ReadClients", "ACK", 2*time.Millisecond, "", 0, "<HelperCommand .../>", nil)
+	tr.RecordBridgeEvent("file_parse", "local", "", "MasterRecordDownload", "OK", 4*time.Millisecond, "SEND.REC", 12, "bytes=1024 targets=2 records=12", nil)
+	tr.RecordBridgeEvent("helper_xml", "rx", "192.0.2.99:5555", "connect", "REJECTED", 0, "", 0, "", os.ErrPermission)
+
+	bAll, err := tr.ReadBridgeEntries("", 50, "", false)
+	if err != nil || len(bAll) != 3 {
+		t.Fatalf("ReadBridgeEntries all: len=%d err=%v", len(bAll), err)
+	}
+	bErrs, err := tr.ReadBridgeEntries("", 50, "helper_xml", true)
+	if err != nil || len(bErrs) != 1 || bErrs[0].Status != "REJECTED" {
+		t.Fatalf("ReadBridgeEntries errorsOnly: got=%+v err=%v", bErrs, err)
+	}
 }

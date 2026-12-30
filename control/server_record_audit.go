@@ -184,8 +184,14 @@ func (s *Server) handleAuditConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.BridgeEnabled != nil {
+		if err := tr.SetBridgeEnabled(*req.BridgeEnabled); err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	st := tr.Status()
-	s.auditAdminAction(r, "audit_config", "audit", fmt.Sprintf("config=%t terminal=%t sql=%t max_bytes=%d", st.ConfigEnabled, st.TerminalEnabled, st.SQLEnabled, st.MaxBytes), nil)
+	s.auditAdminAction(r, "audit_config", "audit", fmt.Sprintf("config=%t terminal=%t sql=%t bridge=%t max_bytes=%d", st.ConfigEnabled, st.TerminalEnabled, st.SQLEnabled, st.BridgeEnabled, st.MaxBytes), nil)
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -264,7 +270,12 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveFilteredStreamAudit(
+	w http.ResponseWriter,
+	r *http.Request,
+	filterKey string,
+	load func(tr *audit.Trail, file string, limit int, filterVal string, errorsOnly bool) (any, error),
+) {
 	tr := s.getAuditTrail()
 	if tr == nil {
 		writeErrorJSON(w, http.StatusNotImplemented, errAuditNotConfigured)
@@ -276,12 +287,32 @@ func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	opFilter := strings.TrimSpace(q.Get("op"))
+	filterVal := strings.TrimSpace(q.Get(filterKey))
 	errorsOnly := strings.EqualFold(strings.TrimSpace(q.Get("errors_only")), "true") || strings.TrimSpace(q.Get("errors_only")) == "1"
-	entries, err := tr.ReadSQLEntries(strings.TrimSpace(q.Get("file")), limit, opFilter, errorsOnly)
+	resp, err := load(tr, strings.TrimSpace(q.Get("file")), limit, filterVal, errorsOnly)
 	if err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditSQLEntriesResponse{Entries: entries})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+	s.serveFilteredStreamAudit(w, r, "op", func(tr *audit.Trail, file string, limit int, op string, errorsOnly bool) (any, error) {
+		entries, err := tr.ReadSQLEntries(file, limit, op, errorsOnly)
+		if err != nil {
+			return nil, fmt.Errorf("read sql audit entries: %w", err)
+		}
+		return AuditSQLEntriesResponse{Entries: entries}, nil
+	})
+}
+
+func (s *Server) handleAuditBridgeEntries(w http.ResponseWriter, r *http.Request) {
+	s.serveFilteredStreamAudit(w, r, "channel", func(tr *audit.Trail, file string, limit int, ch string, errorsOnly bool) (any, error) {
+		entries, err := tr.ReadBridgeEntries(file, limit, ch, errorsOnly)
+		if err != nil {
+			return nil, fmt.Errorf("read bridge audit entries: %w", err)
+		}
+		return AuditBridgeEntriesResponse{Entries: entries}, nil
+	})
 }

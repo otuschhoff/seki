@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -32,6 +34,7 @@ const (
 	PendingStatusFailed PendingStatus = "failed"
 
 	maxPendingItems = 256
+	auditStatusErr  = "ERR"
 )
 
 var (
@@ -403,7 +406,7 @@ func (d *Daemon) ApprovePendingChange(ctx context.Context, id, actor, note strin
 		rec := fmt.Sprintf("PENDING_APPROVE %s kind=%s records=%d actor=%s", id, res.Kind, res.RecordCount, strings.TrimSpace(actor))
 		ack := "OK"
 		if applyErr != nil {
-			ack = "ERR"
+			ack = auditStatusErr
 		}
 		d.auditTrail.RecordConfigChange("daemon", "sekid", "--", rec, ack, applyErr)
 	}
@@ -488,7 +491,54 @@ func (h helperAdapter) SendDataRecord(ctx context.Context, client, stream string
 	return nil
 }
 
+func (h helperAdapter) inspectOrderFile(req orders.OrderRequest) ([]PendingBatch, int) {
+	started := time.Now()
+	var (
+		raw []byte
+		err error
+	)
+	if len(req.Data) > 0 {
+		raw = req.Data
+	} else if name := strings.TrimSpace(req.File); name != "" {
+		cfg := h.d.Config()
+		fullPath := name
+		if !filepath.IsAbs(fullPath) && strings.TrimSpace(cfg.StagingDir) != "" {
+			fullPath = filepath.Join(cfg.StagingDir, filepath.Base(name))
+		}
+		//nolint:gosec // G304: path is resolved within configured StagingDir or explicit LegacyBridge staging path
+		raw, err = os.ReadFile(fullPath)
+	}
+	if err != nil || len(raw) == 0 {
+		if h.d.auditTrail != nil && strings.TrimSpace(req.File) != "" {
+			status := "OK"
+			if err != nil {
+				status = auditStatusErr
+			}
+			h.d.auditTrail.RecordBridgeEvent("file_parse", "local", "", req.OrderType, status, time.Since(started), req.File, 0, "", err)
+		}
+		return nil, 0
+	}
+	split, parseErr := orders.SplitBytes(raw)
+	total := 0
+	for _, recs := range split.ByAddress {
+		total += len(recs)
+	}
+	if h.d.auditTrail != nil {
+		status := "OK"
+		if parseErr != nil {
+			status = auditStatusErr
+		}
+		summary := fmt.Sprintf("bytes=%d targets=%d records=%d", len(raw), len(split.ByAddress), total)
+		h.d.auditTrail.RecordBridgeEvent("file_parse", "local", "", req.OrderType, status, time.Since(started), req.File, total, summary, parseErr)
+	}
+	if parseErr != nil || total == 0 {
+		return nil, 0
+	}
+	return h.d.batchesForMap(split.ByAddress), total
+}
+
 func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest) (orders.Order, error) {
+	batches, parsedCount := h.inspectOrderFile(req)
 	if h.d.TerminalMode() != config.TerminalModeManualConfirm {
 		ord, err := h.d.manager.SubmitOrder(ctx, req)
 		if err != nil {
@@ -496,21 +546,27 @@ func (h helperAdapter) SubmitOrder(ctx context.Context, req orders.OrderRequest)
 		}
 		return ord, nil
 	}
-	preview := []string{fmt.Sprintf("ORDER %s sub=%s file=%s gid=%d did=%d", req.OrderType, req.Subcommand, req.File, req.GID, req.DID)}
-	if len(req.Data) > 0 {
-		preview = append(preview, fmt.Sprintf("(%d bytes inline payload)", len(req.Data)))
+	if len(batches) == 0 {
+		preview := []string{fmt.Sprintf("ORDER %s sub=%s file=%s gid=%d did=%d", req.OrderType, req.Subcommand, req.File, req.GID, req.DID)}
+		if len(req.Data) > 0 {
+			preview = append(preview, fmt.Sprintf("(%d bytes inline payload)", len(req.Data)))
+		}
+		batches = []PendingBatch{{
+			Address:      "--",
+			TerminalName: "helperxml",
+			Records:      preview,
+		}}
 	}
 	reqCopy := req
 	reqCopy.Data = append([]byte(nil), req.Data...)
-	batches := []PendingBatch{{
-		Address:      "--",
-		TerminalName: "helperxml",
-		Records:      preview,
-	}}
+	summary := fmt.Sprintf("HelperXML %s (file=%s, GID=%d, DID=%d)", req.OrderType, req.File, req.GID, req.DID)
+	if parsedCount > 0 {
+		summary = fmt.Sprintf("HelperXML %s: %d record(s) across %d target(s) from %s", req.OrderType, parsedCount, len(batches), req.File)
+	}
 	ch, err := h.d.StagePendingAction(
 		"helperxml",
 		strings.ToLower(strings.TrimSpace(req.OrderType)),
-		fmt.Sprintf("HelperXML %s (file=%s, GID=%d, DID=%d)", req.OrderType, req.File, req.GID, req.DID),
+		summary,
 		batches,
 		func(applyCtx context.Context) error {
 			if _, submitErr := h.d.manager.SubmitOrder(applyCtx, reqCopy); submitErr != nil {

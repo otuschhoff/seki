@@ -2,6 +2,7 @@ import type {
   AccessGroupConfigInput,
   AccessGroupInfo,
   AccessRuleConfigInput,
+  AuditBridgeEntry,
   AuditConfigEntry,
   AuditFileInfo,
   AuditSQLEntry,
@@ -155,8 +156,13 @@ export const api = {
     return getJSON<{ entries: RecorderEntry[] }>(`/api/v1/recording/entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
   },
   auditStatus: () => getJSON<AuditStatus>('/api/v1/audit/status'),
-  setAuditConfig: (body: { config_enabled?: boolean; terminal_enabled?: boolean; sql_enabled?: boolean; max_bytes?: number }) =>
-    requestJSON<AuditStatus>('POST', '/api/v1/audit/config', body),
+  setAuditConfig: (body: {
+    config_enabled?: boolean;
+    terminal_enabled?: boolean;
+    sql_enabled?: boolean;
+    bridge_enabled?: boolean;
+    max_bytes?: number;
+  }) => requestJSON<AuditStatus>('POST', '/api/v1/audit/config', body),
   auditFiles: (stream?: string) => {
     const qs = stream ? `?stream=${encodeURIComponent(stream)}` : '';
     return getJSON<{ files: AuditFileInfo[] }>(`/api/v1/audit/files${qs}`).then((r) => r.files ?? []);
@@ -189,6 +195,15 @@ export const api = {
     if (params.errors_only) q.set('errors_only', 'true');
     const qs = q.toString();
     return getJSON<{ entries: AuditSQLEntry[] }>(`/api/v1/audit/sql-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
+  },
+  auditBridgeEntries: (params: { file?: string; limit?: number; channel?: string; errors_only?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params.file) q.set('file', params.file);
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.channel) q.set('channel', params.channel);
+    if (params.errors_only) q.set('errors_only', 'true');
+    const qs = q.toString();
+    return getJSON<{ entries: AuditBridgeEntry[] }>(`/api/v1/audit/bridge-entries${qs ? '?' + qs : ''}`).then((r) => r.entries ?? []);
   },
   createTerminal: (body: TerminalConfigInput) => requestJSON<ReloadResponse>('POST', '/api/v1/config/terminals', body),
   updateTerminal: (id: string, body: TerminalConfigInput) =>

@@ -195,7 +195,7 @@ func (s *Server) handleRecordingFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRecordingEntries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
+	limit, err := parseQueryLimit(q.Get("limit"))
 	if err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid limit parameter")
 		return
@@ -240,7 +240,7 @@ type auditQueryParams struct {
 
 func parseAuditQueryParams(r *http.Request) (auditQueryParams, error) {
 	q := r.URL.Query()
-	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
+	limit, err := parseQueryLimit(q.Get("limit"))
 	if err != nil {
 		return auditQueryParams{}, err
 	}
@@ -290,21 +290,39 @@ func (s *Server) handleAuditTerminalEntries(w http.ResponseWriter, r *http.Reque
 	)
 }
 
-func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+func handleFilteredStreamAudit[T any](
+	w http.ResponseWriter,
+	r *http.Request,
+	filterKey string,
+	fetch func(ctx context.Context, file string, limit int, filterVal string, errorsOnly bool) ([]T, error),
+	wrap func([]T) any,
+) {
 	q := r.URL.Query()
-	limit, err := parseBoundedLimit(q.Get("limit"), maxQueryEntriesLimit)
+	limit, err := parseQueryLimit(q.Get("limit"))
 	if err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid limit parameter")
 		return
 	}
-	opFilter := strings.TrimSpace(q.Get("op"))
+	filterVal := strings.TrimSpace(q.Get(filterKey))
 	errorsOnly := strings.EqualFold(strings.TrimSpace(q.Get("errors_only")), "true") || strings.TrimSpace(q.Get("errors_only")) == "1"
-	entries, err := s.control.AuditSQLEntries(r.Context(), strings.TrimSpace(q.Get("file")), limit, opFilter, errorsOnly)
+	entries, err := fetch(r.Context(), strings.TrimSpace(q.Get("file")), limit, filterVal, errorsOnly)
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, control.AuditSQLEntriesResponse{Entries: entries})
+	writeJSON(w, http.StatusOK, wrap(entries))
+}
+
+func (s *Server) handleAuditSQLEntries(w http.ResponseWriter, r *http.Request) {
+	handleFilteredStreamAudit(w, r, "op", s.control.AuditSQLEntries,
+		func(e []audit.SQLEntry) any { return control.AuditSQLEntriesResponse{Entries: e} },
+	)
+}
+
+func (s *Server) handleAuditBridgeEntries(w http.ResponseWriter, r *http.Request) {
+	handleFilteredStreamAudit(w, r, "channel", s.control.AuditBridgeEntries,
+		func(e []audit.BridgeEntry) any { return control.AuditBridgeEntriesResponse{Entries: e} },
+	)
 }
 
 func (s *Server) handleGetMode(w http.ResponseWriter, r *http.Request) {
@@ -411,9 +429,9 @@ func parseOptionalNonNegInt(raw string) (int, error) {
 	return n, nil
 }
 
-func parseBoundedLimit(raw string, maxVal int) (int, error) {
+func parseQueryLimit(raw string) (int, error) {
 	n, err := parseOptionalNonNegInt(raw)
-	if err != nil || n > maxVal {
+	if err != nil || n > maxQueryEntriesLimit {
 		return 0, auth.ErrInvalidToken
 	}
 	return n, nil

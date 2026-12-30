@@ -61,6 +61,8 @@ func ListFilesInDir(dir, stream string) ([]FileInfo, error) {
 			st = StreamTerminal
 		case strings.HasPrefix(name, sqlPrefix):
 			st = StreamSQL
+		case strings.HasPrefix(name, bridgePrefix):
+			st = StreamBridge
 		default:
 			continue
 		}
@@ -127,6 +129,29 @@ func ReadSQLEntriesFromDir(dir, fileName string, limit int, opFilter string, err
 			return false
 		}
 		if errorsOnly && strings.TrimSpace(e.Error) == "" {
+			return false
+		}
+		return true
+	})
+}
+
+// ReadBridgeEntries reads up to limit LegacyBridge audit entries matching channelFilter and errorsOnly.
+func (t *Trail) ReadBridgeEntries(fileName string, limit int, channelFilter string, errorsOnly bool) ([]BridgeEntry, error) {
+	return ReadBridgeEntriesFromDir(t.dir, fileName, limit, channelFilter, errorsOnly)
+}
+
+// ReadBridgeEntriesFromDir reads LegacyBridge audit entries from dir without constructing a Trail writer.
+func ReadBridgeEntriesFromDir(dir, fileName string, limit int, channelFilter string, errorsOnly bool) ([]BridgeEntry, error) {
+	targets, err := resolveTargetsInDir(dir, StreamBridge, bridgePrefix, fileName)
+	if err != nil {
+		return nil, err
+	}
+	wantCh := strings.ToLower(strings.TrimSpace(channelFilter))
+	return readAuditEntries(dir, targets, fileName != "", clampLimit(limit), func(e BridgeEntry) bool {
+		if wantCh != "" && !strings.Contains(strings.ToLower(e.Channel), wantCh) {
+			return false
+		}
+		if errorsOnly && strings.TrimSpace(e.Error) == "" && !strings.EqualFold(e.Status, "NACK") && !strings.EqualFold(e.Status, "REJECTED") {
 			return false
 		}
 		return true

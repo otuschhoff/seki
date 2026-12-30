@@ -36,6 +36,7 @@ func newAuditCmd(opts *rootOpts) *cobra.Command {
 		newAuditChangesCmd(opts),
 		newAuditBookingsCmd(opts),
 		newAuditSQLCmd(opts),
+		newAuditBridgeCmd(opts),
 	)
 	return parent
 }
@@ -52,15 +53,18 @@ func renderAuditStatus(cmd *cobra.Command, st audit.Status, tf tableFlags) error
 			{"Config/Auth Audit Enabled", st.ConfigEnabled},
 			{"Terminal Event Audit Enabled", st.TerminalEnabled},
 			{"SQL Query Audit Enabled", st.SQLEnabled},
+			{"Bridge Audit Enabled", st.BridgeEnabled},
 			{"Directory", st.Dir},
 			{"Max Storage", maxStr},
 			{"Current Usage", fmt.Sprintf("%s (%d B)", formatBytes(st.CurrentBytes), st.CurrentBytes)},
 			{"Config Audit Files", st.ConfigFiles},
 			{"Terminal Audit Files", st.TerminalFiles},
 			{"SQL Audit Files", st.SQLFiles},
+			{"Bridge Audit Files", st.BridgeFiles},
 			{"Config Entries Recorded", st.ConfigEntries},
 			{"Terminal Entries Recorded", st.TerminalEntries},
 			{"SQL Entries Recorded", st.SQLEntries},
+			{"Bridge Entries Recorded", st.BridgeEntries},
 			{"Retired Files", st.RetiredFiles},
 		},
 	}
@@ -105,14 +109,17 @@ func buildAuditToggleReq(stream string, on bool) (control.AuditConfigRequest, er
 		req.ConfigEnabled = &on
 		req.TerminalEnabled = &on
 		req.SQLEnabled = &on
+		req.BridgeEnabled = &on
 	case audit.StreamConfig:
 		req.ConfigEnabled = &on
 	case audit.StreamTerminal:
 		req.TerminalEnabled = &on
 	case audit.StreamSQL:
 		req.SQLEnabled = &on
+	case audit.StreamBridge:
+		req.BridgeEnabled = &on
 	default:
-		return req, fmt.Errorf("invalid --stream %q (want all, config, terminal, sql)", stream)
+		return req, fmt.Errorf("invalid --stream %q (want all, config, terminal, sql, bridge)", stream)
 	}
 	return req, nil
 }
@@ -127,6 +134,8 @@ type auditConfigFlags struct {
 	termDisable   bool
 	sqlEnable     bool
 	sqlDisable    bool
+	bridgeEnable  bool
+	bridgeDisable bool
 	maxSize       string
 }
 
@@ -171,6 +180,11 @@ func buildAuditConfigRequest(f auditConfigFlags, maxSizeChanged bool) (control.A
 	} else if ok {
 		changed = true
 	}
+	if ok, err := applyBoolToggle(&req.BridgeEnabled, f.bridgeEnable, f.bridgeDisable, "--bridge-enable and --bridge-disable"); err != nil {
+		return req, err
+	} else if ok {
+		changed = true
+	}
 	if maxSizeChanged {
 		b, err := parseByteSize(f.maxSize)
 		if err != nil {
@@ -180,7 +194,7 @@ func buildAuditConfigRequest(f auditConfigFlags, maxSizeChanged bool) (control.A
 		changed = true
 	}
 	if !changed {
-		return req, errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, --sql-enable, --sql-disable, or --max-size")
+		return req, errors.New("specify at least one of --enable, --disable, --config-enable, --config-disable, --terminal-enable, --terminal-disable, --sql-enable, --sql-disable, --bridge-enable, --bridge-disable, or --max-size")
 	}
 	return req, nil
 }
@@ -218,6 +232,8 @@ func newAuditConfigCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().BoolVar(&f.termDisable, "terminal-disable", false, "Disable the terminal-event audit stream")
 	cmd.Flags().BoolVar(&f.sqlEnable, "sql-enable", false, "Enable the SQL query execution audit stream")
 	cmd.Flags().BoolVar(&f.sqlDisable, "sql-disable", false, "Disable the SQL query execution audit stream")
+	cmd.Flags().BoolVar(&f.bridgeEnable, "bridge-enable", false, "Enable the LegacyBridge interaction audit stream (Helper XML, TCP :3005 push, file parse)")
+	cmd.Flags().BoolVar(&f.bridgeDisable, "bridge-disable", false, "Disable the LegacyBridge interaction audit stream")
 	cmd.Flags().StringVar(&f.maxSize, "max-size", "", "Max combined storage cap (e.g. 512MB, 1GB, or 0 for unlimited)")
 	addTableFlags(cmd, &tf, "sekid-audit-status")
 	return cmd
@@ -431,6 +447,70 @@ func newAuditSQLCmd(opts *rootOpts) *cobra.Command {
 	cmd.Flags().StringVar(&opFilter, "op", "", "Filter by SQL operation name (e.g. InsertBooking, PollAndClearFlag)")
 	cmd.Flags().BoolVar(&errorsOnly, "errors-only", false, "Only show failed SQL statements")
 	addTableFlags(cmd, &tf, "sekid-audit-sql")
+	return cmd
+}
+
+func newAuditBridgeCmd(opts *rootOpts) *cobra.Command {
+	var (
+		fileName      string
+		limit         int
+		channelFilter string
+		errorsOnly    bool
+		tf            tableFlags
+	)
+	cmd := &cobra.Command{
+		Use:     "bridge",
+		Aliases: []string{"helper", "onlinedienst"},
+		Short:   "Show LegacyBridge interaction audit entries (Helper XML :3001, TCP :3005 push, staging file parses)",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			entries, _, err := queryState(opts, cmd.ErrOrStderr(), func(r stateReader) ([]audit.BridgeEntry, error) {
+				return r.AuditBridgeEntries(cmd.Context(), fileName, limit, channelFilter, errorsOnly)
+			})
+			if err != nil {
+				return err
+			}
+			rows := make([]tblx.Row, 0, len(entries))
+			for _, e := range entries {
+				rows = append(rows, tblx.Row{
+					e.Timestamp.UTC().Format(auditTimestampFmt),
+					e.Channel,
+					e.Direction,
+					e.Peer,
+					e.Command,
+					e.Status,
+					fmt.Sprintf("%.2f ms", e.DurationMs),
+					e.File,
+					e.Records,
+					e.Error,
+					e.Payload,
+				})
+			}
+			model := tblx.Table{
+				Title: fmt.Sprintf("LegacyBridge Interaction Audit (%d)", len(entries)),
+				Columns: []tblx.Column{
+					tblx.LeftColumn("TimestampUTC"),
+					tblx.LeftColumn("Channel"),
+					tblx.LeftColumn("Dir"),
+					tblx.LeftColumn("Peer"),
+					tblx.LeftColumn("Command"),
+					tblx.LeftColumn("Status"),
+					tblx.RightColumn("Duration"),
+					tblx.LeftColumn("File"),
+					tblx.RightColumn("Records"),
+					tblx.LeftColumn("Error"),
+					tblx.LeftColumn("Payload"),
+				},
+				Rows: rows,
+			}
+			return renderAndExport(cmd, model, tf)
+		},
+	}
+	cmd.Flags().StringVar(&fileName, "file", "", "Specific bridge audit file name (bridge-YYYY-MM-DD.ndjson)")
+	cmd.Flags().IntVarP(&limit, "limit", "n", defaultShowLimit, "Maximum number of entries to show")
+	cmd.Flags().StringVar(&channelFilter, "channel", "", "Filter by channel: helper_xml, booking_push, file_parse")
+	cmd.Flags().BoolVar(&errorsOnly, "errors-only", false, "Only show errors, NACKs, or rejected peers")
+	addTableFlags(cmd, &tf, "sekid-audit-bridge")
 	return cmd
 }
 

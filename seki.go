@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -262,7 +263,7 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 		return fmt.Errorf("init raw recorder: %w", err)
 	}
 	auditMax := cfg.Audit.MaxBytes
-	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled {
+	if auditMax == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled && !cfg.Audit.BridgeEnabled {
 		auditMax = audit.DefaultMaxBytes
 	}
 	d.auditTrail, err = audit.New(cfg.AuditDir(), cfg.Audit.ConfigEnabled, cfg.Audit.TerminalEnabled, auditMax, o.logger)
@@ -271,6 +272,14 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 	}
 	if err = d.auditTrail.SetSQLEnabled(cfg.Audit.SQLEnabled); err != nil {
 		return fmt.Errorf("configure sql audit trail: %w", err)
+	}
+	if err = d.auditTrail.SetBridgeEnabled(cfg.Audit.BridgeEnabled); err != nil {
+		return fmt.Errorf("configure bridge audit trail: %w", err)
+	}
+	if d.pushClient != nil {
+		d.pushClient.SetAuditHook(func(dir, peer, command, status string, dur time.Duration, payload string, opErr error) {
+			d.auditTrail.RecordBridgeEvent("booking_push", dir, peer, command, status, dur, "", 0, payload, opErr)
+		})
 	}
 	sink := composeBookingSinks(o.logger, baseSink, o.extraSinks, d.auditTrail)
 	d.engine, err = termproto.NewEngine(cfg, sink, o.logger)
@@ -288,10 +297,28 @@ func (d *Daemon) initCoreComponents(cfg config.Config, o daemonOpts, baseSink te
 	return nil
 }
 
+func (d *Daemon) initHelperServer(cfg config.Config, logger *slog.Logger) {
+	ha := helperAdapter{d: d}
+	d.helperSrv = helperxml.NewServer(cfg.HelperListen, ha, ha, logger)
+	if len(cfg.HelperAllowedIPs) > 0 {
+		allowed := make([]netip.Addr, 0, len(cfg.HelperAllowedIPs))
+		for _, raw := range cfg.HelperAllowedIPs {
+			if ip, err := netip.ParseAddr(raw); err == nil {
+				allowed = append(allowed, ip)
+			}
+		}
+		d.helperSrv.SetAllowedPeers(allowed)
+	}
+	if d.auditTrail != nil {
+		d.helperSrv.SetAuditHook(func(peer, command, status string, dur time.Duration, file, payload string, opErr error) {
+			d.auditTrail.RecordBridgeEvent("helper_xml", "rx", peer, command, status, dur, file, 0, payload, opErr)
+		})
+	}
+}
+
 func (d *Daemon) initOptionalServers(cfg config.Config, logger *slog.Logger, helperEnabled, influxEnabled bool) error {
 	if helperEnabled {
-		ha := helperAdapter{d: d}
-		d.helperSrv = helperxml.NewServer(cfg.HelperListen, ha, ha, logger)
+		d.initHelperServer(cfg, logger)
 	}
 	if influxEnabled {
 		var pushMetrics influx.PushMetrics
@@ -671,6 +698,7 @@ func cloneBoolPtr(p *bool) *bool {
 func (d *Daemon) Config() config.Config {
 	d.mu.Lock()
 	cfg := d.cfg
+	cfg.HelperAllowedIPs = append([]string(nil), d.cfg.HelperAllowedIPs...)
 	cfg.Keepalive.OnlyWhenOffline = cloneBoolPtr(d.cfg.Keepalive.OnlyWhenOffline)
 	cfg.Keepalive.ICMP = cloneBoolPtr(d.cfg.Keepalive.ICMP)
 	cfg.Keepalive.T8Probe = cloneBoolPtr(d.cfg.Keepalive.T8Probe)

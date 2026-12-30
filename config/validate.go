@@ -91,6 +91,11 @@ func (c Config) validateKeepalive() error {
 }
 
 func (c Config) validateIntegrations() error {
+	for _, rawIP := range c.HelperAllowedIPs {
+		if _, err := netip.ParseAddr(strings.TrimSpace(rawIP)); err != nil {
+			return fmt.Errorf("invalid helper_allowed_ips entry %q: %w", rawIP, err)
+		}
+	}
 	if err := c.validateInfluxDB(); err != nil {
 		return err
 	}

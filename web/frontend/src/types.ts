@@ -331,15 +331,18 @@ export interface AuditStatus {
   config_enabled: boolean;
   terminal_enabled: boolean;
   sql_enabled?: boolean;
+  bridge_enabled?: boolean;
   dir: string;
   max_bytes: number;
   current_bytes: number;
   config_files: number;
   terminal_files: number;
   sql_files?: number;
+  bridge_files?: number;
   config_entries: number;
   terminal_entries: number;
   sql_entries?: number;
+  bridge_entries?: number;
   retired_files: number;
 }
 
@@ -381,6 +384,20 @@ export interface AuditSQLEntry {
   query: string;
   duration_ms: number;
   rows: number;
+  error?: string;
+}
+
+export interface AuditBridgeEntry {
+  ts_utc: string;
+  channel: string;
+  dir: string;
+  peer?: string;
+  command: string;
+  status: string;
+  duration_ms?: number;
+  file?: string;
+  records?: number;
+  payload?: string;
   error?: string;
 }
 

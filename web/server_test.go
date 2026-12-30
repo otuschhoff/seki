@@ -158,6 +158,10 @@ func (f *fakeControlClient) AuditSQLEntries(context.Context, string, int, string
 	return nil, nil
 }
 
+func (f *fakeControlClient) AuditBridgeEntries(context.Context, string, int, string, bool) ([]audit.BridgeEntry, error) {
+	return nil, nil
+}
+
 func (f *fakeControlClient) TerminalMode(context.Context) (control.TerminalModeResponse, error) {
 	return control.TerminalModeResponse{TerminalMode: "active"}, nil
 }

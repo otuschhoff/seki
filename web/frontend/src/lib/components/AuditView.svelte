@@ -2,6 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import type {
     AccessGroupInfo,
+    AuditBridgeEntry,
     AuditConfigEntry,
     AuditFileInfo,
     AuditSQLEntry,
@@ -45,12 +46,14 @@
 
   let status = $state<AuditStatus | null>(null);
   let files = $state<AuditFileInfo[]>([]);
-  let stream = $state<'terminal' | 'config' | 'sql'>('terminal');
+  let stream = $state<'terminal' | 'bridge' | 'config' | 'sql'>('terminal');
   let selectedFile = $state('');
   let sqlErrorsOnly = $state(false);
+  let bridgeErrorsOnly = $state(false);
   let configEntries = $state<AuditConfigEntry[]>([]);
   let terminalEntries = $state<AuditTerminalEntry[]>([]);
   let sqlEntries = $state<AuditSQLEntry[]>([]);
+  let bridgeEntries = $state<AuditBridgeEntry[]>([]);
   let loading = $state(false);
   let saving = $state(false);
 
@@ -320,6 +323,51 @@
     { key: 'query', label: 'SQL Statement', mono: true, value: (e) => e.query }
   ];
 
+  const bridgeCols: TableColumn<AuditBridgeEntry>[] = [
+    {
+      key: 'ts',
+      label: 'Timestamp',
+      mono: true,
+      value: (e) => formatTimestamp(e.ts_utc),
+      timestampValue: (e) => e.ts_utc,
+      sortValue: (e) => e.ts_utc
+    },
+    { key: 'channel', label: 'Channel', mono: true, value: (e) => e.channel },
+    { key: 'dir', label: 'Dir', mono: true, value: (e) => e.dir },
+    { key: 'peer', label: 'Peer', mono: true, value: (e) => e.peer || '-' },
+    { key: 'cmd', label: 'Command', mono: true, value: (e) => e.command },
+    {
+      key: 'status',
+      label: 'Status',
+      value: (e) => e.status,
+      badge: (e) => {
+        const st = e.status.toUpperCase();
+        if (st === 'ACK' || st === 'OK') return { tone: 'ok', label: e.status };
+        if (st === 'REJECTED' || st === 'NACK' || st === 'ERR' || e.error) return { tone: 'error', label: e.status };
+        return { tone: 'info', label: e.status };
+      }
+    },
+    {
+      key: 'dur',
+      label: 'Duration (ms)',
+      mono: true,
+      align: 'right',
+      value: (e) => (e.duration_ms !== undefined ? e.duration_ms.toFixed(2) : '-'),
+      sortValue: (e) => e.duration_ms ?? 0
+    },
+    { key: 'file', label: 'File', mono: true, value: (e) => e.file || '-' },
+    {
+      key: 'records',
+      label: 'Records',
+      mono: true,
+      align: 'right',
+      count: true,
+      value: (e) => e.records ?? 0,
+      sortValue: (e) => e.records ?? 0
+    },
+    { key: 'payload', label: 'Payload / Error', mono: true, value: (e) => e.error || e.payload || '-' }
+  ];
+
   const streamFiles = $derived(files.filter((f) => f.stream === stream));
 
   async function loadAll() {
@@ -342,6 +390,12 @@
         configEntries = await api.auditConfigEntries({ file: selectedFile || undefined, limit: 250 });
       } else if (stream === 'terminal') {
         terminalEntries = await api.auditTerminalEntries({ file: selectedFile || undefined, limit: 250 });
+      } else if (stream === 'bridge') {
+        bridgeEntries = await api.auditBridgeEntries({
+          file: selectedFile || undefined,
+          limit: 250,
+          errors_only: bridgeErrorsOnly
+        });
       } else {
         sqlEntries = await api.auditSQLEntries({
           file: selectedFile || undefined,
@@ -354,13 +408,25 @@
     }
   }
 
-  async function toggleFlag(field: 'config_enabled' | 'terminal_enabled' | 'sql_enabled') {
+  async function toggleFlag(field: 'config_enabled' | 'terminal_enabled' | 'sql_enabled' | 'bridge_enabled') {
     if (!status || !isAdmin) return;
     saving = true;
     try {
-      const current = field === 'sql_enabled' ? Boolean(status.sql_enabled) : status[field];
+      const current =
+        field === 'sql_enabled'
+          ? Boolean(status.sql_enabled)
+          : field === 'bridge_enabled'
+            ? Boolean(status.bridge_enabled)
+            : status[field];
       status = await api.setAuditConfig({ [field]: !current });
-      const label = field === 'config_enabled' ? 'config' : field === 'terminal_enabled' ? 'terminal' : 'SQL';
+      const label =
+        field === 'config_enabled'
+          ? 'config'
+          : field === 'terminal_enabled'
+            ? 'terminal'
+            : field === 'bridge_enabled'
+              ? 'bridge'
+              : 'SQL';
       onNotify('ok', `Audit ${label} stream updated.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to update audit config');
@@ -378,12 +444,13 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
       <h1 class="text-base font-semibold text-slate-100">Audit Trail</h1>
-      <p class="text-xs text-slate-400">Append-only configuration changes, terminal events, and SQL query telemetry</p>
+      <p class="text-xs text-slate-400">Append-only terminal events, LegacyBridge interactions, configuration changes, and SQL query telemetry</p>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
       {#if status}
-        <StatusBadge tone={status.config_enabled ? 'ok' : 'muted'} label={`Config: ${status.config_enabled ? 'ON' : 'OFF'}`} />
         <StatusBadge tone={status.terminal_enabled ? 'ok' : 'muted'} label={`Terminal: ${status.terminal_enabled ? 'ON' : 'OFF'}`} />
+        <StatusBadge tone={status.bridge_enabled ? 'ok' : 'muted'} label={`Bridge: ${status.bridge_enabled ? 'ON' : 'OFF'}`} />
+        <StatusBadge tone={status.config_enabled ? 'ok' : 'muted'} label={`Config: ${status.config_enabled ? 'ON' : 'OFF'}`} />
         <StatusBadge tone={status.sql_enabled ? 'ok' : 'muted'} label={`SQL: ${status.sql_enabled ? 'ON' : 'OFF'}`} />
         <span class="font-mono text-[11px] text-slate-400">{formatBytes(status.current_bytes)} / {formatBytes(status.max_bytes)}</span>
       {/if}
@@ -391,18 +458,26 @@
         <button
           type="button"
           disabled={saving}
-          onclick={() => toggleFlag('config_enabled')}
-          class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-        >
-          Toggle Config Audit
-        </button>
-        <button
-          type="button"
-          disabled={saving}
           onclick={() => toggleFlag('terminal_enabled')}
           class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
         >
           Toggle Terminal Audit
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onclick={() => toggleFlag('bridge_enabled')}
+          class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+        >
+          Toggle Bridge Audit
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onclick={() => toggleFlag('config_enabled')}
+          class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+        >
+          Toggle Config Audit
         </button>
         <button
           type="button"
@@ -441,6 +516,17 @@
       <button
         type="button"
         onclick={() => {
+          stream = 'bridge';
+          selectedFile = '';
+          void loadEntries();
+        }}
+        class={`rounded px-2.5 py-1 ${stream === 'bridge' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
+      >
+        Bridge Stream
+      </button>
+      <button
+        type="button"
+        onclick={() => {
           stream = 'config';
           selectedFile = '';
           void loadEntries();
@@ -471,6 +557,16 @@
           class="rounded border-slate-700 bg-slate-900"
         />
         Errors only
+      </label>
+    {:else if stream === 'bridge'}
+      <label class="inline-flex items-center gap-1.5 text-slate-300">
+        <input
+          type="checkbox"
+          bind:checked={bridgeErrorsOnly}
+          onchange={() => void loadEntries()}
+          class="rounded border-slate-700 bg-slate-900"
+        />
+        Errors / NACKs only
       </label>
     {/if}
 
@@ -504,6 +600,15 @@
       searchPlaceholder="Filter terminal audit by terminal, event, badge, code..."
       exportName="seki-audit-terminal"
       emptyText="No terminal audit entries in this segment."
+    />
+  {:else if stream === 'bridge'}
+    <DataTable
+      rows={bridgeEntries}
+      columns={bridgeCols}
+      rowKey={(e) => `${e.ts_utc}-${e.channel}-${e.command}-${e.peer ?? ''}-${e.file ?? ''}`}
+      searchPlaceholder="Filter bridge audit by channel (helper_xml, booking_push, file_parse), command, file, peer..."
+      exportName="seki-audit-bridge"
+      emptyText="No LegacyBridge audit entries in this segment (enable Bridge Audit to record Helper XML, booking pushes, and file parses)."
     />
   {:else}
     <DataTable

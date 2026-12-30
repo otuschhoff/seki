@@ -43,6 +43,10 @@ const (
 	panicRestartBackoff = time.Second
 )
 
+// AuditHook receives TCP :3005 LegacyBridge booking-push interactions
+// (handshake, pushed booking records, ACKs, and transport errors).
+type AuditHook func(dir, peer, command, status string, dur time.Duration, payload string, opErr error)
+
 // Client filters, spools, and pushes live TermProto booking records to LegacyBridge over TCP :3005.
 // When SpoolFile is configured, the spool file + atomic <spool>.offset cursor is the single
 // source of truth, eliminating queue drift and supporting unbounded outage backlogs.
@@ -61,6 +65,7 @@ type Client struct {
 	reconnectDelay time.Duration
 	respTimeout    time.Duration
 	logger         *slog.Logger
+	auditHook      atomic.Pointer[AuditHook]
 
 	spoolMu     sync.Mutex
 	lifecycleMu sync.Mutex
@@ -291,17 +296,40 @@ func (c *Client) safeDeliver(ctx context.Context, conn net.Conn, reader *bufio.R
 	return outConn, outReader, keepGoing
 }
 
+// SetAuditHook installs or clears the callback invoked for every TCP :3005
+// handshake and booking push attempt.
+func (c *Client) SetAuditHook(fn AuditHook) {
+	if c == nil {
+		return
+	}
+	if fn == nil {
+		c.auditHook.Store(nil)
+		return
+	}
+	c.auditHook.Store(&fn)
+}
+
+func (c *Client) emitAudit(command, status string, dur time.Duration, payload string, opErr error) {
+	if ptr := c.auditHook.Load(); ptr != nil && *ptr != nil {
+		(*ptr)("tx", c.cfg.TargetAddr, command, status, dur, payload, opErr)
+	}
+}
+
 func (c *Client) dialAndHandshake(ctx context.Context) (net.Conn, *bufio.Reader, error) {
+	started := time.Now()
 	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", c.cfg.TargetAddr)
 	if err != nil {
+		c.emitAudit("connect", "ERR", time.Since(started), "", err)
 		return nil, nil, fmt.Errorf("dial LegacyBridge %s: %w", c.cfg.TargetAddr, err)
 	}
 	reader := bufio.NewReader(conn)
 	if c.connectFrame != "" {
 		if err := c.sendOne(ctx, conn, reader, c.connectFrame); err != nil {
+			c.emitAudit("handshake", "ERR", time.Since(started), c.connectFrame, err)
 			_ = conn.Close()
 			return nil, nil, fmt.Errorf("connect handshake with %s: %w", c.cfg.TargetAddr, err)
 		}
+		c.emitAudit("handshake", "ACK", time.Since(started), c.connectFrame, nil)
 	}
 	c.logger.InfoContext(ctx, "connected to LegacyBridge booking receiver", "target", c.cfg.TargetAddr)
 	return conn, reader, nil
@@ -322,7 +350,9 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			}
 		}
 
+		started := time.Now()
 		if err := c.sendOne(ctx, conn, reader, record); err != nil {
+			c.emitAudit("push_booking", "ERR", time.Since(started), record, err)
 			c.pushErrorTotal.Add(1)
 			c.logger.WarnContext(ctx, "push booking failed; reconnecting", "err", err)
 			_ = conn.Close()
@@ -333,6 +363,7 @@ func (c *Client) deliverWithRetry(ctx context.Context, conn net.Conn, reader *bu
 			}
 			continue
 		}
+		c.emitAudit("push_booking", "ACK", time.Since(started), record, nil)
 		c.pushedTotal.Add(1)
 		return conn, reader, true
 	}

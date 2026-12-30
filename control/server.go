@@ -214,6 +214,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/audit/config-entries", s.handleAuditConfigEntries)
 	mux.HandleFunc("GET /v1/audit/terminal-entries", s.handleAuditTerminalEntries)
 	mux.HandleFunc("GET /v1/audit/sql-entries", s.handleAuditSQLEntries)
+	mux.HandleFunc("GET /v1/audit/bridge-entries", s.handleAuditBridgeEntries)
 	return s.recoverMiddleware(mux)
 }
 

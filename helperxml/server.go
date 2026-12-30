@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +48,9 @@ var (
 	errFrameTooLarge = errors.New("helperxml frame exceeded limit")
 )
 
+// AuditHook receives every Helper XML TCP :3001 command/response (and rejected peers).
+type AuditHook func(peer, command, status string, dur time.Duration, file, payload string, opErr error)
+
 // Server listens on TCP :3001 and serves Helper XML commands.
 type Server struct {
 	listenAddr string
@@ -56,11 +61,66 @@ type Server struct {
 	ln            net.Listener
 	cancel        context.CancelFunc
 	started       bool
+	allowedPeers  map[netip.Addr]struct{}
+	auditHook     atomic.Pointer[AuditHook]
 	sem           chan struct{}
 	respPool      sync.Pool
 	wg            sync.WaitGroup
 	stopped       atomic.Bool
 	rejectedConns atomic.Uint64
+}
+
+// SetAllowedPeers restricts incoming Helper XML TCP connections to the given
+// remote IP addresses (empty slice allows all peers).
+func (s *Server) SetAllowedPeers(ips []netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ips) == 0 {
+		s.allowedPeers = nil
+		return
+	}
+	m := make(map[netip.Addr]struct{}, len(ips))
+	for _, ip := range ips {
+		if ip.IsValid() {
+			m[ip.Unmap()] = struct{}{}
+		}
+	}
+	s.allowedPeers = m
+}
+
+// SetAuditHook installs or clears the callback invoked for every Helper XML
+// command/response and rejected connection.
+func (s *Server) SetAuditHook(fn AuditHook) {
+	if fn == nil {
+		s.auditHook.Store(nil)
+		return
+	}
+	s.auditHook.Store(&fn)
+}
+
+func (s *Server) emitAudit(peer, command, status string, dur time.Duration, file, payload string, opErr error) {
+	if ptr := s.auditHook.Load(); ptr != nil && *ptr != nil {
+		(*ptr)(peer, command, status, dur, file, payload, opErr)
+	}
+}
+
+func (s *Server) isPeerAllowed(remote net.Addr) bool {
+	s.mu.RLock()
+	allowed := s.allowedPeers
+	s.mu.RUnlock()
+	if len(allowed) == 0 {
+		return true
+	}
+	tcpAddr, ok := remote.(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	ip, ok := netip.AddrFromSlice(tcpAddr.IP)
+	if !ok {
+		return false
+	}
+	_, found := allowed[ip.Unmap()]
+	return found
 }
 
 // NewServer creates a Helper XML TCP server wired to streams and ord.
@@ -110,7 +170,11 @@ func (s *Server) Start(ctx context.Context) error {
 		s.acceptLoop(runCtx)
 	})
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && !tcpAddr.IP.IsLoopback() {
-		s.logger.WarnContext(ctx, "helper XML server bound to non-loopback address without authentication", "addr", ln.Addr().String())
+		if len(s.allowedPeers) > 0 {
+			s.logger.InfoContext(ctx, "helper XML server bound to non-loopback address with peer IP allowlist", "addr", ln.Addr().String(), "allowed_peers", len(s.allowedPeers))
+		} else {
+			s.logger.WarnContext(ctx, "helper XML server bound to non-loopback address without authentication", "addr", ln.Addr().String())
+		}
 	}
 	s.logger.InfoContext(ctx, "helper XML server listening", "addr", ln.Addr().String())
 	return nil
@@ -161,6 +225,13 @@ func (s *Server) acceptLoop(ctx context.Context) {
 				return
 			}
 			s.logger.ErrorContext(ctx, "accept failed", "err", err)
+			continue
+		}
+		if !s.isPeerAllowed(conn.RemoteAddr()) {
+			peer := conn.RemoteAddr().String()
+			s.logger.WarnContext(ctx, "rejected helperxml connection from non-allowlisted peer", "remote", peer)
+			s.emitAudit(peer, "connect", "REJECTED", 0, "", "", errors.New("peer IP not in helper_allowed_ips"))
+			_ = conn.Close()
 			continue
 		}
 		select {
@@ -290,7 +361,34 @@ func (s *Server) flushFrame(ctx context.Context, conn net.Conn, buf *bytes.Buffe
 	if raw == "" {
 		return nil
 	}
-	return s.writeResponse(conn, s.handler.HandleXML(ctx, raw), utf16be)
+	started := time.Now()
+	resp := s.handler.HandleXML(ctx, raw)
+	writeErr := s.writeResponse(conn, resp, utf16be)
+	if s.auditHook.Load() != nil {
+		cmdName := extractXMLAttr(raw, "Command")
+		if cmdName == "" {
+			cmdName = unknownCommand
+		}
+		fileName := extractXMLAttr(raw, "File")
+		status := statusACK
+		if strings.Contains(resp, `Status="NACK"`) {
+			status = statusNACK
+		}
+		s.emitAudit(conn.RemoteAddr().String(), cmdName, status, time.Since(started), fileName, raw+" => "+resp, writeErr)
+	}
+	return writeErr
+}
+
+func extractXMLAttr(xmlStr, attr string) string {
+	_, rest, ok := strings.Cut(xmlStr, attr+`="`)
+	if !ok {
+		return ""
+	}
+	val, _, ok := strings.Cut(rest, `"`)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(val)
 }
 
 func readHelperLine(reader *bufio.Reader, utf16be bool, maxBytes int, rawBuf *[]byte) (string, error) {

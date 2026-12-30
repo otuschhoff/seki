@@ -133,30 +133,31 @@ func NormalizeTerminalMode(raw string) (string, error) {
 
 // Config is the top-level configuration for seki.
 type Config struct {
-	ClientName    string              `json:"client_name"`
-	StreamName    string              `json:"stream_name"`
-	HostIP        string              `json:"host_ip"`
-	Timezone      string              `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
-	UDPListen     string              `json:"udp_listen"`
-	HelperListen  string              `json:"helper_listen"`
-	ControlSocket string              `json:"control_socket,omitempty"` // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
-	DataDir       string              `json:"data_dir"`
-	StagingDir    string              `json:"staging_dir"`
-	ReadOnly      bool                `json:"read_only_terminals"`
-	TerminalMode  string              `json:"terminal_mode,omitempty"` // "active" (default), "manual-confirm", or "read-only"
-	ShutdownMode  string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
-	BackupTime    string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
-	Logging       LoggingConfig       `json:"logging,omitzero"`
-	InfluxDB      InfluxDBConfig      `json:"influxdb,omitzero"`
-	Recording     RawRecordingConfig  `json:"recording,omitzero"`
-	Audit         AuditConfig         `json:"audit,omitzero"`
-	Keepalive     KeepaliveConfig     `json:"keepalive,omitzero"`
-	AppPush       AppPushConfig       `json:"app_push"`
-	Timings       TimingConfig        `json:"timings"`
-	Terminals     []TerminalConfig    `json:"terminals"`
-	Doors         []DoorConfig        `json:"doors,omitempty"`
-	AccessGroups  []AccessGroupConfig `json:"access_groups,omitempty"`
-	AccessRules   []AccessRuleConfig  `json:"access_rules,omitempty"`
+	ClientName       string              `json:"client_name"`
+	StreamName       string              `json:"stream_name"`
+	HostIP           string              `json:"host_ip"`
+	Timezone         string              `json:"timezone,omitempty"` // IANA timezone for U1/DST terminal records (e.g. "Europe/Berlin"; empty = time.Local)
+	UDPListen        string              `json:"udp_listen"`
+	HelperListen     string              `json:"helper_listen"`
+	HelperAllowedIPs []string            `json:"helper_allowed_ips,omitempty"` // optional peer IP allowlist for helper_listen (e.g. ["127.0.0.1", "192.0.2.10"])
+	ControlSocket    string              `json:"control_socket,omitempty"`     // Unix socket path (Linux/macOS) or Windows named pipe (e.g. `\\.\pipe\sekid`)
+	DataDir          string              `json:"data_dir"`
+	StagingDir       string              `json:"staging_dir"`
+	ReadOnly         bool                `json:"read_only_terminals"`
+	TerminalMode     string              `json:"terminal_mode,omitempty"` // "active" (default), "manual-confirm", or "read-only"
+	ShutdownMode     string              `json:"shutdown_operating_mode"` // "Offline" (" T1"), "Online" (" T0"), "Autonomous" (" T2"), or ""
+	BackupTime       string              `json:"nightly_backup_time"`     // "HH:MM" in Timezone, e.g. "04:00"
+	Logging          LoggingConfig       `json:"logging,omitzero"`
+	InfluxDB         InfluxDBConfig      `json:"influxdb,omitzero"`
+	Recording        RawRecordingConfig  `json:"recording,omitzero"`
+	Audit            AuditConfig         `json:"audit,omitzero"`
+	Keepalive        KeepaliveConfig     `json:"keepalive,omitzero"`
+	AppPush          AppPushConfig       `json:"app_push"`
+	Timings          TimingConfig        `json:"timings"`
+	Terminals        []TerminalConfig    `json:"terminals"`
+	Doors            []DoorConfig        `json:"doors,omitempty"`
+	AccessGroups     []AccessGroupConfig `json:"access_groups,omitempty"`
+	AccessRules      []AccessRuleConfig  `json:"access_rules,omitempty"`
 }
 
 // EffectiveTerminalMode returns the resolved operating mode for c, preserving
@@ -218,11 +219,12 @@ type RawRecordingConfig struct {
 }
 
 // AuditConfig configures persistent authorization/config, terminal-originated,
-// and SQL query audit trails (separate from raw UDP recordings).
+// SQL query, and LegacyBridge interaction audit trails (separate from raw UDP recordings).
 type AuditConfig struct {
 	ConfigEnabled   bool   `json:"config_enabled,omitempty"`   // audit badge auth/revoke & terminal config changes
 	TerminalEnabled bool   `json:"terminal_enabled,omitempty"` // audit terminal-originated swipes/timelogs/events
 	SQLEnabled      bool   `json:"sql_enabled,omitempty"`      // audit SQL queries executed against TimeAccess DB
+	BridgeEnabled   bool   `json:"bridge_enabled,omitempty"`   // audit LegacyBridge Helper XML (:3001), booking push (:3005), and local file parsing
 	Dir             string `json:"dir,omitempty"`              // default <data_dir>/audit
 	MaxBytes        int64  `json:"max_bytes,omitempty"`        // default 512 MiB (0 = unlimited)
 }

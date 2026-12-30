@@ -125,6 +125,7 @@ type stateReader interface {
 	AuditConfigEntries(ctx context.Context, fileName string, limit int, terminal, badge, changeType string) ([]audit.ConfigEntry, error)
 	AuditTerminalEntries(ctx context.Context, fileName string, limit int, terminal, badge, eventType string) ([]audit.TerminalEntry, error)
 	AuditSQLEntries(ctx context.Context, fileName string, limit int, opFilter string, errorsOnly bool) ([]audit.SQLEntry, error)
+	AuditBridgeEntries(ctx context.Context, fileName string, limit int, channelFilter string, errorsOnly bool) ([]audit.BridgeEntry, error)
 }
 
 var (
@@ -421,7 +422,7 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 		return audit.Status{}, fmt.Errorf("list audit files: %w", err)
 	}
 	var totalBytes int64
-	var cfgFiles, termFiles, sqlFiles int
+	var cfgFiles, termFiles, sqlFiles, bridgeFiles int
 	for _, f := range files {
 		totalBytes += f.SizeBytes
 		switch f.Stream {
@@ -431,22 +432,26 @@ func (r *offlineReader) AuditStatus(_ context.Context) (audit.Status, error) {
 			termFiles++
 		case audit.StreamSQL:
 			sqlFiles++
+		case audit.StreamBridge:
+			bridgeFiles++
 		}
 	}
 	maxB := cfg.Audit.MaxBytes
-	if maxB == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled {
+	if maxB == 0 && !cfg.Audit.ConfigEnabled && !cfg.Audit.TerminalEnabled && !cfg.Audit.SQLEnabled && !cfg.Audit.BridgeEnabled {
 		maxB = audit.DefaultMaxBytes
 	}
 	return audit.Status{
 		ConfigEnabled:   cfg.Audit.ConfigEnabled,
 		TerminalEnabled: cfg.Audit.TerminalEnabled,
 		SQLEnabled:      cfg.Audit.SQLEnabled,
+		BridgeEnabled:   cfg.Audit.BridgeEnabled,
 		Dir:             dir,
 		MaxBytes:        maxB,
 		CurrentBytes:    totalBytes,
 		ConfigFiles:     cfgFiles,
 		TerminalFiles:   termFiles,
 		SQLFiles:        sqlFiles,
+		BridgeFiles:     bridgeFiles,
 	}, nil
 }
 
@@ -494,6 +499,18 @@ func (r *offlineReader) AuditSQLEntries(_ context.Context, fileName string, limi
 	entries, err := audit.ReadSQLEntriesFromDir(cfg.AuditDir(), fileName, limit, opFilter, errorsOnly)
 	if err != nil {
 		return nil, fmt.Errorf("read sql audit entries: %w", err)
+	}
+	return entries, nil
+}
+
+func (r *offlineReader) AuditBridgeEntries(_ context.Context, fileName string, limit int, channelFilter string, errorsOnly bool) ([]audit.BridgeEntry, error) {
+	cfg, err := r.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := audit.ReadBridgeEntriesFromDir(cfg.AuditDir(), fileName, limit, channelFilter, errorsOnly)
+	if err != nil {
+		return nil, fmt.Errorf("read bridge audit entries: %w", err)
 	}
 	return entries, nil
 }
