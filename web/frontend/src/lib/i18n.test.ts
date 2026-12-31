@@ -6,10 +6,13 @@ import Sidebar from './components/Sidebar.svelte';
 import {
   LOCALE_STORAGE_KEY,
   SUPPORTED_LOCALES,
+  detectBrowserLocale,
   dictionaries,
   i18n,
   normalizeLocale,
+  refreshDetectedLocale,
   setLocale,
+  setLocalePreference,
   t,
   type TranslationKey
 } from './i18n.svelte';
@@ -22,8 +25,9 @@ afterEach(() => {
     unmount(entry.inst);
     entry.host.remove();
   }
+  vi.restoreAllMocks();
   localStorage.clear();
-  setLocale('en');
+  setLocalePreference('auto');
 });
 
 describe('i18n (en / de / jp)', () => {
@@ -59,12 +63,38 @@ describe('i18n (en / de / jp)', () => {
 
     setLocale('jp');
     expect(i18n.locale).toBe('jp');
+    expect(i18n.preference).toBe('jp');
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('jp');
     expect(document.documentElement.lang).toBe('ja');
     expect(t('pending.count', { count: 4 })).toBe('保留 4 件');
+
+    // Auto mode detects ordered navigator.languages and clears localStorage override.
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['fr-FR', 'de-AT', 'en-US']);
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR');
+    expect(detectBrowserLocale()).toBe('de');
+
+    // While explicitly overridden to 'jp', browser language change does NOT clobber override.
+    refreshDetectedLocale();
+    expect(i18n.locale).toBe('jp');
+
+    // Switching preference back to 'auto' immediately adopts the detected browser locale.
+    setLocalePreference('auto');
+    expect(i18n.preference).toBe('auto');
+    expect(i18n.locale).toBe('de');
+    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull();
+    expect(document.documentElement.lang).toBe('de');
+
+    // Live browser languagechange event updates resolved locale in 'auto' mode.
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ja-JP']);
+    window.dispatchEvent(new Event('languagechange'));
+    expect(i18n.locale).toBe('jp');
+    expect(document.documentElement.lang).toBe('ja');
   });
 
-  it('reactively switches Sidebar and LoginView copy between en, de, and jp via LanguageSwitcher', () => {
+  it('reactively switches Sidebar and LoginView copy between en, de, jp, and Auto via LanguageSwitcher', () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['de-DE']);
+    setLocalePreference('auto');
+
     const host = document.createElement('div');
     document.body.appendChild(host);
     const switcher = mount(LanguageSwitcher, { target: host });
@@ -85,21 +115,24 @@ describe('i18n (en / de / jp)', () => {
       { inst: login as Record<string, unknown>, host }
     );
 
-    expect(host.textContent).toContain('Pending Changes');
-    expect(host.textContent).toContain('seki Admin Console');
-
-    host.querySelector<HTMLButtonElement>('[data-testid="lang-btn-de"]')!.click();
-    flushSync();
+    // Starts in Auto mode -> automatically renders German from navigator.languages.
     expect(host.textContent).toContain('Ausstehende Änderungen');
     expect(host.textContent).toContain('seki Admin-Konsole');
 
+    // Manual override to Japanese.
     host.querySelector<HTMLButtonElement>('[data-testid="lang-btn-jp"]')!.click();
     flushSync();
     expect(host.textContent).toContain('承認待ち変更');
     expect(host.textContent).toContain('seki 管理コンソール');
 
+    // Manual override to English.
     host.querySelector<HTMLButtonElement>('[data-testid="lang-btn-en"]')!.click();
     flushSync();
     expect(host.textContent).toContain('Pending Changes');
+
+    // Clicking Auto restores browser-detected German.
+    host.querySelector<HTMLButtonElement>('[data-testid="lang-btn-auto"]')!.click();
+    flushSync();
+    expect(host.textContent).toContain('Ausstehende Änderungen');
   });
 });

@@ -1,4 +1,5 @@
 export type Locale = 'en' | 'de' | 'jp';
+export type LocalePreference = 'auto' | Locale;
 
 export interface LocaleMeta {
   id: Locale;
@@ -33,6 +34,8 @@ const en = {
   'app.mode.switchMessage': 'In ACTIVE mode, seki transmits scheduled and triggered changes directly to physical hardware terminals without manual confirmation.',
   'app.mode.switchConfirm': 'Enable ACTIVE mode',
   'app.language': 'Interface language',
+  'app.langAuto': 'Auto',
+  'app.langAutoTitle': 'Automatic (browser: {locale})',
 
   // Login
   'login.title': 'seki Admin Console',
@@ -250,6 +253,8 @@ const de: Record<TranslationKey, string> = {
   'app.mode.switchMessage': 'Im AKTIV-Modus überträgt seki geplante und ausgelöste Änderungen ohne manuelle Bestätigung direkt an die Hardware-Terminals.',
   'app.mode.switchConfirm': 'AKTIV-Modus aktivieren',
   'app.language': 'Oberflächensprache',
+  'app.langAuto': 'Auto',
+  'app.langAutoTitle': 'Automatisch (Browser: {locale})',
 
   // Login
   'login.title': 'seki Admin-Konsole',
@@ -465,6 +470,8 @@ const jp: Record<TranslationKey, string> = {
   'app.mode.switchMessage': 'ACTIVE モードでは、スケジュール済みおよび手動トリガーの変更が手動確認なしで物理端末へ直接送信されます。',
   'app.mode.switchConfirm': 'ACTIVE モードを有効化',
   'app.language': '表示言語',
+  'app.langAuto': '自動',
+  'app.langAutoTitle': '自動検出（ブラウザ: {locale}）',
 
   // Login
   'login.title': 'seki 管理コンソール',
@@ -673,24 +680,38 @@ export function normalizeLocale(raw?: string | null): Locale | null {
   return null;
 }
 
-function detectInitialLocale(): Locale {
+export function detectBrowserLocale(): Locale {
   try {
-    if (typeof localStorage !== 'undefined') {
-      const saved = normalizeLocale(localStorage.getItem(LOCALE_STORAGE_KEY));
-      if (saved) return saved;
+    if (typeof navigator === 'undefined') return 'en';
+    const candidates: string[] = [];
+    if (Array.isArray(navigator.languages)) {
+      candidates.push(...navigator.languages);
     }
-  } catch {
-    // Ignore storage access errors.
-  }
-  try {
-    if (typeof navigator !== 'undefined' && navigator.language) {
-      const browser = normalizeLocale(navigator.language);
-      if (browser) return browser;
+    if (navigator.language) {
+      candidates.push(navigator.language);
+    }
+    for (const raw of candidates) {
+      const matched = normalizeLocale(raw);
+      if (matched) return matched;
     }
   } catch {
     // Ignore navigator access errors.
   }
   return 'en';
+}
+
+function loadInitialPreference(): LocalePreference {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(LOCALE_STORAGE_KEY);
+      if (!raw || raw.trim().toLowerCase() === 'auto') return 'auto';
+      const saved = normalizeLocale(raw);
+      if (saved) return saved;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return 'auto';
 }
 
 function syncDocumentLang(loc: Locale): void {
@@ -704,34 +725,75 @@ function syncDocumentLang(loc: Locale): void {
   }
 }
 
-const initialLocale = detectInitialLocale();
-let currentLocale = $state<Locale>(initialLocale);
-syncDocumentLang(initialLocale);
+const initialPref = loadInitialPreference();
+const initialDetected = detectBrowserLocale();
+let localePref = $state<LocalePreference>(initialPref);
+let detectedLocale = $state<Locale>(initialDetected);
+const resolvedLocale = $derived<Locale>(localePref === 'auto' ? detectedLocale : localePref);
+syncDocumentLang(initialPref === 'auto' ? initialDetected : initialPref);
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('languagechange', () => {
+    refreshDetectedLocale();
+  });
+}
+
+export function refreshDetectedLocale(): Locale {
+  const next = detectBrowserLocale();
+  detectedLocale = next;
+  if (localePref === 'auto') {
+    syncDocumentLang(next);
+  }
+  return next;
+}
+
+export function setLocalePreference(pref: LocalePreference): void {
+  if (pref === 'auto') {
+    localePref = 'auto';
+    detectedLocale = detectBrowserLocale();
+    syncDocumentLang(detectedLocale);
+  } else {
+    const norm = normalizeLocale(pref) ?? 'en';
+    localePref = norm;
+    syncDocumentLang(norm);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (localePref === 'auto') {
+        localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        localStorage.setItem(LOCALE_STORAGE_KEY, localePref);
+      }
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
 
 export const i18n = {
   get locale(): Locale {
-    return currentLocale;
+    return resolvedLocale;
+  },
+  get preference(): LocalePreference {
+    return localePref;
+  },
+  get detected(): Locale {
+    return detectedLocale;
+  },
+  setPreference(pref: LocalePreference): void {
+    setLocalePreference(pref);
   },
   setLocale(next: Locale): void {
-    const norm = normalizeLocale(next) ?? 'en';
-    currentLocale = norm;
-    syncDocumentLang(norm);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(LOCALE_STORAGE_KEY, norm);
-      }
-    } catch {
-      // Ignore storage access errors.
-    }
+    setLocalePreference(next);
   }
 };
 
 export function setLocale(next: Locale): void {
-  i18n.setLocale(next);
+  setLocalePreference(next);
 }
 
 export function t(key: TranslationKey, params?: Record<string, string | number>): string {
-  const dict = dictionaries[currentLocale] ?? en;
+  const dict = dictionaries[resolvedLocale] ?? en;
   let template = dict[key] ?? en[key] ?? key;
   if (params) {
     for (const [k, v] of Object.entries(params)) {
