@@ -3,6 +3,7 @@
   import type { DoorInfo, ProbeOptions, TableColumn, TerminalConfigInput, TerminalInfo, TerminalProbeResult } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import { formatDoorLabel } from '../topology';
   import ConfirmModal from './ConfirmModal.svelte';
@@ -95,23 +96,23 @@
     return { active, total: list.length };
   }
 
-  const columns: TableColumn<TerminalInfo>[] = [
-    { key: 'name', label: 'Name', value: (t) => t.name || '-', swatch: (t) => resolveTerminalColor(t) },
-    { key: 'ip', label: 'IP:Port', mono: true, value: (t) => `${t.ip}:${t.port}` },
-    { key: 'model', label: 'Model', value: (t) => t.model || '-' },
+  const columns = $derived<TableColumn<TerminalInfo>[]>([
+    { key: 'name', label: t('common.name'), value: (row) => row.name || '-', swatch: (row) => resolveTerminalColor(row) },
+    { key: 'ip', label: t('terminals.col.ip'), mono: true, value: (row) => `${row.ip}:${row.port}` },
+    { key: 'model', label: t('terminals.col.model'), value: (row) => row.model || '-' },
     {
       key: 'active_doors',
-      label: 'Active Doors',
+      label: t('terminals.col.activeDoors'),
       mono: true,
       align: 'right',
       count: true,
-      value: (t) => doorCountsFor(t).active,
-      filterValues: (t) => (doorsByTerminal.get(t.terminal_id) ?? []).filter((d) => d.active).map(formatDoorLabel),
-      sortValue: (t) => doorCountsFor(t).active,
-      link: (t) => {
-        const c = doorCountsFor(t);
+      value: (row) => doorCountsFor(row).active,
+      filterValues: (row) => (doorsByTerminal.get(row.terminal_id) ?? []).filter((d) => d.active).map(formatDoorLabel),
+      sortValue: (row) => doorCountsFor(row).active,
+      link: (row) => {
+        const c = doorCountsFor(row);
         if (c.active === 0 || !onOpenDoorsForTerminal) return null;
-        const label = t.name || t.terminal_id;
+        const label = row.name || row.terminal_id;
         return {
           label: String(c.active),
           title: `Show doors for ${label}`,
@@ -121,17 +122,17 @@
     },
     {
       key: 'total_doors',
-      label: 'Total Doors',
+      label: t('terminals.col.totalDoors'),
       mono: true,
       align: 'right',
       count: true,
-      value: (t) => doorCountsFor(t).total,
-      filterValues: (t) => (doorsByTerminal.get(t.terminal_id) ?? []).map(formatDoorLabel),
-      sortValue: (t) => doorCountsFor(t).total,
-      link: (t) => {
-        const c = doorCountsFor(t);
+      value: (row) => doorCountsFor(row).total,
+      filterValues: (row) => (doorsByTerminal.get(row.terminal_id) ?? []).map(formatDoorLabel),
+      sortValue: (row) => doorCountsFor(row).total,
+      link: (row) => {
+        const c = doorCountsFor(row);
         if (c.total === 0 || !onOpenDoorsForTerminal) return null;
-        const label = t.name || t.terminal_id;
+        const label = row.name || row.terminal_id;
         return {
           label: String(c.total),
           title: `Show doors for ${label}`,
@@ -141,22 +142,22 @@
     },
     {
       key: 'status',
-      label: 'Status',
-      value: (t) => (t.disabled ? 'disabled' : t.online ? 'online' : 'offline'),
-      badge: (t) =>
-        t.disabled
+      label: t('common.status'),
+      value: (row) => (row.disabled ? 'disabled' : row.online ? 'online' : 'offline'),
+      badge: (row) =>
+        row.disabled
           ? { tone: 'muted', label: 'Disabled' }
-          : t.online
+          : row.online
             ? { tone: 'ok', label: 'Online' }
             : { tone: 'error', label: 'Offline' }
     },
-    { key: 'id', label: 'ID', mono: true, value: (t) => t.terminal_id },
-    { key: 'addr', label: 'Addr', mono: true, value: (t) => t.address },
-    { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (t) => (t.last_ack_rtt_ms ? `${t.last_ack_rtt_ms} ms` : '-'), sortValue: (t) => t.last_ack_rtt_ms ?? -1 },
-    { key: 'rx', label: 'RX', mono: true, align: 'right', count: true, value: (t) => t.packets_in, sortValue: (t) => t.packets_in },
-    { key: 'tx', label: 'TX', mono: true, align: 'right', count: true, value: (t) => t.packets_out, sortValue: (t) => t.packets_out },
-    { key: 'last_seen', label: 'Last Seen', mono: true, value: (t) => formatTimestamp(t.last_seen) }
-  ];
+    { key: 'id', label: 'ID', mono: true, value: (row) => row.terminal_id },
+    { key: 'addr', label: 'Addr', mono: true, value: (row) => row.address },
+    { key: 'rtt', label: 'ACK RTT', mono: true, align: 'right', value: (row) => (row.last_ack_rtt_ms ? `${row.last_ack_rtt_ms} ms` : '-'), sortValue: (row) => row.last_ack_rtt_ms ?? -1 },
+    { key: 'rx', label: 'RX', mono: true, align: 'right', count: true, value: (row) => row.packets_in, sortValue: (row) => row.packets_in },
+    { key: 'tx', label: 'TX', mono: true, align: 'right', count: true, value: (row) => row.packets_out, sortValue: (row) => row.packets_out },
+    { key: 'last_seen', label: t('terminals.col.lastSeen'), mono: true, value: (row) => formatTimestamp(row.last_seen) }
+  ]);
 
   async function runProbe(id?: string, opts?: ProbeOptions) {
     busyProbe = true;
@@ -219,8 +220,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Terminals</h1>
-      <p class="text-xs text-slate-400">Controller hardware fleet, wire parameters, sequence counters, and live reachability</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('terminals.title')}</h1>
+      <p class="text-xs text-slate-400">{t('terminals.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if doorOptions.length > 0}
@@ -243,7 +244,7 @@
           data-testid="add-terminal-btn"
           class="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
         >
-          <Plus class="h-3.5 w-3.5" /> Add Terminal
+          <Plus class="h-3.5 w-3.5" /> {t('terminals.add')}
         </button>
       {/if}
       <button
@@ -253,13 +254,13 @@
         class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
       >
         <Zap class="h-3.5 w-3.5 text-sky-400" />
-        {busyProbe ? 'Probing...' : 'Probe All'}
+        {busyProbe ? t('dashboard.probing') : t('terminals.probeAll')}
       </button>
       <button
         type="button"
         onclick={onRefresh}
         class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-        aria-label="Refresh terminals"
+        aria-label={t('common.refresh')}
       >
         <RefreshCw class="h-3.5 w-3.5" />
       </button>
@@ -270,13 +271,13 @@
     <DataTable
       rows={terminals}
       {columns}
-      rowKey={(t) => t.terminal_id}
+      rowKey={(row) => row.terminal_id}
       selectedKey={selected?.terminal_id ?? null}
-      onSelect={(t) => onSelect(t.terminal_id)}
+      onSelect={(row) => onSelect(row.terminal_id)}
       bind:colFilters
-      searchPlaceholder="Filter by ID, address, name, IP, model, door..."
+      searchPlaceholder={t('terminals.search')}
       exportName="seki-terminals"
-      emptyText="No terminals configured."
+      emptyText={t('terminals.empty')}
     />
 
     {#if selected}

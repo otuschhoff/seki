@@ -2,6 +2,7 @@
   import { Database, RefreshCw } from '@lucide/svelte';
   import type { DBConfigResponse, DBHealthResponse } from '../../types';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
@@ -32,8 +33,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">SQL &amp; Sync</h1>
-      <p class="text-xs text-slate-400">Database connection metadata (redacted), catch-up spool status, and sync controls</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('database.title')}</h1>
+      <p class="text-xs text-slate-400">{t('database.subtitle')}</p>
     </div>
     <div class="flex items-center gap-2">
       {#if isAdmin}

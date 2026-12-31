@@ -3,6 +3,7 @@
   import type { RecorderEntry, RecorderFileInfo, RecorderStatus, TableColumn } from '../../types';
   import { api } from '../api';
   import { formatBytes, formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
@@ -84,8 +85,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Raw I/O Recorder</h1>
-      <p class="text-xs text-slate-400">Rotating UDP wire capture segments for protocol diagnostics</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('recorder.title')}</h1>
+      <p class="text-xs text-slate-400">{t('recorder.subtitle')}</p>
     </div>
     <div class="flex items-center gap-2 text-xs">
       {#if status}

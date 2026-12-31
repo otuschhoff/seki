@@ -1,6 +1,7 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
   import type { AccessGroupInfo, CompanySummary, DoorInfo, TableColumn } from '../../types';
+  import { t } from '../i18n.svelte';
   import { doorsForGroup, formatBadgeHolderLabel, formatDoorLabel } from '../topology';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
@@ -110,8 +111,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Companies</h1>
-      <p class="text-xs text-slate-400">Organizations synchronized from the badge directory with linked access groups and members</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('companies.title')}</h1>
+      <p class="text-xs text-slate-400">{t('companies.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if doorOptions.length > 0}

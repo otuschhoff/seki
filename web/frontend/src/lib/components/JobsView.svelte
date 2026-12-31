@@ -3,6 +3,7 @@
   import type { JobConfigUpdate, JobRun, JobStatus } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
   interface Props {
@@ -143,10 +144,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">TimeEngine Components</h1>
-      <p class="text-xs text-slate-400">
-        Independently toggleable time-attendance, tariff, target-check, portal-workflow, mailer, export, and sync workers
-      </p>
+      <h1 class="text-base font-semibold text-slate-100">{t('jobs.title')}</h1>
+      <p class="text-xs text-slate-400">{t('jobs.subtitle')}</p>
     </div>
     <div class="flex items-center gap-2 text-xs">
       <StatusBadge tone={enabledCount > 0 ? 'ok' : 'muted'} label={`Enabled: ${enabledCount} / ${jobs.length}`} />

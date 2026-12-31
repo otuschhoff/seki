@@ -2,6 +2,7 @@
   import { ListFilter, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
   import type { AccessGroupInfo, DoorConfigInput, DoorInfo, TableColumn, TerminalInfo } from '../../types';
   import { api } from '../api';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
@@ -195,8 +196,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Doors</h1>
-      <p class="text-xs text-slate-400">Physical doors and sub-readers mapped to controller terminals</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('doors.title')}</h1>
+      <p class="text-xs text-slate-400">{t('doors.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if sortedGroups.length > 0}

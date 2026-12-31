@@ -17,6 +17,7 @@
   import { evaluateTerminalAccessRule } from '../auditValidation';
   import { createGroupResolver } from '../companies';
   import { formatBytes, formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import DataTable from './DataTable.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -446,8 +447,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Audit Trail</h1>
-      <p class="text-xs text-slate-400">Append-only terminal events, LegacyBridge interactions, configuration changes, and SQL query telemetry</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('audit.title')}</h1>
+      <p class="text-xs text-slate-400">{t('audit.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
       {#if status}
@@ -514,7 +515,7 @@
         }}
         class={`rounded px-2.5 py-1 ${stream === 'terminal' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
       >
-        Terminal Stream
+        {t('audit.stream.terminal')}
       </button>
       <button
         type="button"
@@ -525,7 +526,7 @@
         }}
         class={`rounded px-2.5 py-1 ${stream === 'bridge' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
       >
-        Bridge Stream
+        {t('audit.stream.bridge')}
       </button>
       <button
         type="button"
@@ -536,7 +537,7 @@
         }}
         class={`rounded px-2.5 py-1 ${stream === 'config' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
       >
-        Config Stream
+        {t('audit.stream.config')}
       </button>
       <button
         type="button"
@@ -547,7 +548,7 @@
         }}
         class={`rounded px-2.5 py-1 ${stream === 'sql' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
       >
-        SQL Stream
+        {t('audit.stream.sql')}
       </button>
     </div>
 

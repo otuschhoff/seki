@@ -1,5 +1,6 @@
 <script lang="ts">
   import { AlertTriangle, X } from '@lucide/svelte';
+  import { t } from '../i18n.svelte';
 
   interface Props {
     open: boolean;
@@ -17,7 +18,7 @@
     open,
     title,
     message,
-    confirmLabel = 'Confirm',
+    confirmLabel,
     danger = false,
     requireText,
     busy = false,
@@ -47,7 +48,7 @@
           <AlertTriangle class={`h-4 w-4 ${danger ? 'text-rose-400' : 'text-amber-400'}`} />
           <h2 id="confirm-modal-title" class="text-sm font-semibold text-slate-100">{title}</h2>
         </div>
-        <button type="button" onclick={onCancel} class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label="Close">
+        <button type="button" onclick={onCancel} class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label={t('common.close')}>
           <X class="h-4 w-4" />
         </button>
       </div>
@@ -55,7 +56,7 @@
         <p class="leading-relaxed">{message}</p>
         {#if requireText}
           <label class="block space-y-1.5">
-            <span class="text-slate-400">Type <code class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-200">{requireText}</code> to confirm:</span>
+            <span class="text-slate-400">{t('common.typeToConfirm', { text: requireText })}</span>
             <input type="text" bind:value={typed} class="w-full px-2.5 py-1.5 font-mono text-xs" />
           </label>
         {/if}
@@ -67,7 +68,7 @@
           disabled={busy}
           class="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
         >
-          Cancel
+          {t('common.cancel')}
         </button>
         <button
           type="button"
@@ -77,7 +78,7 @@
             danger ? 'bg-rose-600 hover:bg-rose-500' : 'bg-sky-600 hover:bg-sky-500'
           }`}
         >
-          {busy ? 'Working...' : confirmLabel}
+          {busy ? t('common.working') : (confirmLabel ?? t('common.confirm'))}
         </button>
       </div>
     </div>

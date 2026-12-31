@@ -17,6 +17,7 @@
   import type { TableColumn, TableExportFormat } from '../../types';
   import { api } from '../api';
   import { triggerBlobDownload } from '../format';
+  import { t } from '../i18n.svelte';
   import TerminalSwatch from './TerminalSwatch.svelte';
 
   interface Props {
@@ -516,7 +517,7 @@
           class="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
         >
           <X class="h-3 w-3" />
-          Clear filters{#if activeFilterCount > 0}{' '}({activeFilterCount}){/if}
+          {t('table.clearFilters')}{#if activeFilterCount > 0}{' '}({activeFilterCount}){/if}
         </button>
       {/if}
     </div>
@@ -538,18 +539,18 @@
           data-testid="columns-menu-btn"
           class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
         >
-          <Columns3 class="h-3 w-3" /> Columns
+          <Columns3 class="h-3 w-3" /> {t('table.columns')}
         </button>
         {#if columnsOpen}
           <div class="absolute right-0 top-full z-30 mt-1 w-60 rounded-lg border border-slate-700 bg-slate-900 p-2 shadow-2xl">
             <div class="mb-1.5 flex items-center justify-between border-b border-slate-800 pb-1 text-[11px]">
-              <span class="font-semibold text-slate-200">Columns (hide / reorder)</span>
+              <span class="font-semibold text-slate-200">{t('table.columnsHeader')}</span>
               <button
                 type="button"
                 onclick={resetColumns}
                 class="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
               >
-                <RotateCcw class="h-3 w-3" /> Reset
+                <RotateCcw class="h-3 w-3" /> {t('common.reset')}
               </button>
             </div>
             <div class="max-h-64 space-y-0.5 overflow-y-auto">
@@ -603,7 +604,7 @@
           data-testid="export-menu-btn"
           class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white disabled:opacity-50"
         >
-          <Download class="h-3 w-3" /> {exporting ? `Exporting ${exporting.toUpperCase()}...` : 'Export'}
+          <Download class="h-3 w-3" /> {exporting ? `Exporting ${exporting.toUpperCase()}...` : t('table.export')}
         </button>
         {#if exportOpen}
           <div class="absolute right-0 top-full z-30 mt-1 w-36 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-2xl">

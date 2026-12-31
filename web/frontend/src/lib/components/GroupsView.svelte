@@ -9,6 +9,7 @@
     TableColumn
   } from '../../types';
   import { api } from '../api';
+  import { t } from '../i18n.svelte';
   import { doorsForGroup, formatBadgeHolderLabel, formatDoorLabel, formatRuleLabel } from '../topology';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
@@ -233,8 +234,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Access Groups</h1>
-      <p class="text-xs text-slate-400">Door access profiles, day/time schedules, and badge memberships</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('groups.title')}</h1>
+      <p class="text-xs text-slate-400">{t('groups.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if doorOptions.length > 0}

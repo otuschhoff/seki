@@ -1,6 +1,8 @@
 <script lang="ts">
   import { KeyRound } from '@lucide/svelte';
   import type { AuthProviders } from '../../types';
+  import { t } from '../i18n.svelte';
+  import LanguageSwitcher from './LanguageSwitcher.svelte';
   import SekiLogo from './SekiLogo.svelte';
 
   interface Props {
@@ -11,13 +13,16 @@
   let { providers, error = null }: Props = $props();
 </script>
 
-<div class="flex h-screen w-screen items-center justify-center bg-slate-950 p-4">
+<div class="relative flex h-screen w-screen items-center justify-center bg-slate-950 p-4">
+  <div class="absolute right-4 top-4">
+    <LanguageSwitcher />
+  </div>
   <div class="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
     <div class="mb-5 flex items-center gap-3">
       <SekiLogo class="h-11 w-11 shrink-0" />
       <div>
-        <h1 class="text-base font-semibold text-slate-100">seki Admin Console</h1>
-        <p class="text-xs text-slate-400">Authenticate to manage access control</p>
+        <h1 class="text-base font-semibold text-slate-100">{t('login.title')}</h1>
+        <p class="text-xs text-slate-400">{t('login.subtitle')}</p>
       </div>
     </div>
 
@@ -34,7 +39,7 @@
           class="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-sky-500"
         >
           <KeyRound class="h-4 w-4" />
-          Sign in with Entra ID (OIDC)
+          {t('login.oidc')}
         </a>
       {/if}
 
@@ -44,13 +49,13 @@
           class="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-medium text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-700"
         >
           <KeyRound class="h-4 w-4 text-sky-400" />
-          Sign in with Active Directory SSO (Kerberos)
+          {t('login.spnego')}
         </a>
       {/if}
     </div>
 
     <p class="mt-5 text-center text-[11px] text-slate-500">
-      Sessions are server-side HttpOnly cookies scoped to your directory role.
+      {t('login.footer')}
     </p>
   </div>
 </div>

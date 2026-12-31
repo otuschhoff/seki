@@ -3,6 +3,7 @@
   import type { DaemonEvent } from '../../types';
   import { filterDaemonEvents } from '../sse';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
 
   interface Props {
     open: boolean;
@@ -96,7 +97,7 @@
       class="inline-flex items-center gap-2 font-medium text-slate-200 hover:text-white"
     >
       <Radio class={`h-3.5 w-3.5 ${connectionState === 'connected' ? 'text-emerald-400' : connectionState === 'connecting' ? 'text-amber-400' : 'text-rose-400'}`} />
-      <span>Live Monitor</span>
+      <span>{t('drawer.title')}</span>
       <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-400">{events.length}</span>
       {#if open}
         <ChevronDown class="h-3.5 w-3.5 text-slate-400" />
@@ -116,7 +117,7 @@
         <input
           type="text"
           bind:value={component}
-          placeholder="component..."
+          placeholder={t('drawer.componentPlaceholder')}
           aria-label="Filter by component"
           class="w-32 px-2 py-0.5 text-[11px]"
         />
@@ -126,9 +127,9 @@
           class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
         >
           {#if paused}
-            <Play class="h-3 w-3 text-emerald-400" /> Resume
+            <Play class="h-3 w-3 text-emerald-400" /> {t('drawer.resume')}
           {:else}
-            <Pause class="h-3 w-3 text-amber-400" /> Pause
+            <Pause class="h-3 w-3 text-amber-400" /> {t('drawer.pause')}
           {/if}
         </button>
         <button
@@ -136,7 +137,7 @@
           onclick={onClear}
           class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
         >
-          <Trash2 class="h-3 w-3" /> Clear
+          <Trash2 class="h-3 w-3" /> {t('drawer.clear')}
         </button>
       </div>
     {/if}
@@ -148,7 +149,7 @@
       class="overflow-y-auto border-t border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px]"
     >
       {#if visible.length === 0}
-        <div class="py-6 text-center text-slate-500">Waiting for daemon events...</div>
+        <div class="py-6 text-center text-slate-500">{t('drawer.empty')}</div>
       {:else}
         {#each visible as ev, idx (`${ev.seq}-${ev.timestamp}-${idx}`)}
           <div class="flex gap-2 border-b border-slate-900 py-0.5 leading-snug">

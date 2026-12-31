@@ -2,6 +2,7 @@
   import { Search } from '@lucide/svelte';
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, CompanySummary, DoorInfo, NavSection, TerminalInfo } from '../../types';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import TerminalSwatch from './TerminalSwatch.svelte';
 
@@ -65,39 +66,39 @@
 
   const allItems = $derived.by<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
-      { id: 'act-probe', category: 'Action', title: 'Probe all terminals', subtitle: 'Send live wire probe to all configured terminals', searchText: 'action probe all terminals wire reachability', run: onProbeAll },
-      { id: 'act-drawer', category: 'Action', title: 'Toggle Live Event Monitor', subtitle: 'Show or hide bottom SSE log stream', searchText: 'action toggle live event monitor sse logs drawer', run: onToggleDrawer },
-      { id: 'nav-dash', category: 'View', title: 'Dashboard', subtitle: 'Daemon status and KPI overview', searchText: 'view dashboard status kpi overview', run: () => onNavigate('dashboard') },
-      { id: 'nav-trace', category: 'View', title: 'User Trace', subtitle: 'Visual trace of user badges, access groups, doors, and terminals', searchText: 'view user trace diagram path badges doors terminals', run: () => onNavigate('user-trace') },
-      { id: 'nav-comp', category: 'View', title: 'Companies', subtitle: 'Organizations and linked access groups', searchText: 'view companies organizations', run: () => onNavigate('companies') },
-      { id: 'nav-db', category: 'View', title: 'SQL & Sync', subtitle: 'Database health, catch-up buffer, and sync', searchText: 'view sql database health sync spool', run: () => onNavigate('database') },
-      { id: 'nav-audit', category: 'View', title: 'Audit Trail', subtitle: 'Config and terminal event audit streams', searchText: 'view audit trail config terminal events', run: () => onNavigate('audit') },
-      { id: 'nav-rec', category: 'View', title: 'Raw I/O Recorder', subtitle: 'Hex wire capture playback and toggles', searchText: 'view raw io recorder hex udp capture', run: () => onNavigate('recorder') }
+      { id: 'act-probe', category: t('palette.cat.action'), title: t('dashboard.probeAll'), subtitle: 'Send live wire probe to all configured terminals', searchText: 'action probe all terminals wire reachability', run: onProbeAll },
+      { id: 'act-drawer', category: t('palette.cat.action'), title: t('drawer.title'), subtitle: 'Show or hide bottom SSE log stream', searchText: 'action toggle live event monitor sse logs drawer', run: onToggleDrawer },
+      { id: 'nav-dash', category: t('palette.cat.view'), title: t('nav.dashboard'), subtitle: t('dashboard.subtitle'), searchText: 'view dashboard status kpi overview', run: () => onNavigate('dashboard') },
+      { id: 'nav-trace', category: t('palette.cat.view'), title: t('nav.userTrace'), subtitle: t('trace.subtitle'), searchText: 'view user trace diagram path badges doors terminals', run: () => onNavigate('user-trace') },
+      { id: 'nav-comp', category: t('palette.cat.view'), title: t('nav.companies'), subtitle: t('companies.subtitle'), searchText: 'view companies organizations', run: () => onNavigate('companies') },
+      { id: 'nav-db', category: t('palette.cat.view'), title: t('nav.database'), subtitle: t('database.subtitle'), searchText: 'view sql database health sync spool', run: () => onNavigate('database') },
+      { id: 'nav-audit', category: t('palette.cat.view'), title: t('nav.audit'), subtitle: t('audit.subtitle'), searchText: 'view audit trail config terminal events', run: () => onNavigate('audit') },
+      { id: 'nav-rec', category: t('palette.cat.view'), title: t('nav.recorder'), subtitle: t('recorder.subtitle'), searchText: 'view raw io recorder hex udp capture', run: () => onNavigate('recorder') }
     ];
-    for (const [idx, t] of terminals.entries()) {
-      const status = t.disabled ? 'disabled' : t.online ? 'online' : 'offline';
+    for (const [idx, term] of terminals.entries()) {
+      const status = term.disabled ? 'disabled' : term.online ? 'online' : 'offline';
       items.push({
-        id: `term-${t.terminal_id}-${idx}`,
-        category: 'Terminal',
-        title: `${t.terminal_id} · ${t.name || t.address}`,
-        subtitle: `${t.address} · ${t.ip}:${t.port} · ${t.model || 'unknown model'} · ${status}`,
-        swatch: resolveTerminalColor(t),
+        id: `term-${term.terminal_id}-${idx}`,
+        category: t('palette.cat.terminal'),
+        title: `${term.terminal_id} · ${term.name || term.address}`,
+        subtitle: `${term.address} · ${term.ip}:${term.port} · ${term.model || 'unknown model'} · ${status}`,
+        swatch: resolveTerminalColor(term),
         searchText: [
           'terminal',
-          t.terminal_id,
-          t.address,
-          t.name,
-          t.ip,
-          String(t.port),
-          t.model,
-          t.program_number,
-          t.encoding,
+          term.terminal_id,
+          term.address,
+          term.name,
+          term.ip,
+          String(term.port),
+          term.model,
+          term.program_number,
+          term.encoding,
           status
         ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase(),
-        run: () => onNavigate('terminals', t.terminal_id)
+        run: () => onNavigate('terminals', term.terminal_id)
       });
     }
     for (const [idx, d] of doors.entries()) {
@@ -236,7 +237,7 @@
           type="text"
           bind:value={query}
           onkeydown={onKeydown}
-          placeholder="Search terminals, models, IPs, doors, groups, companies, badges..."
+          placeholder={t('palette.placeholder')}
           aria-label="Search command palette"
           class="w-full border-none bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:ring-0"
         />
@@ -244,7 +245,7 @@
       </div>
       <div class="max-h-80 overflow-y-auto py-1">
         {#if matches.length === 0}
-          <div class="px-4 py-6 text-center text-xs text-slate-500">No matches found.</div>
+          <div class="px-4 py-6 text-center text-xs text-slate-500">{t('palette.noMatches')}</div>
         {:else}
           {#each matches as item, idx (item.id)}
             <button

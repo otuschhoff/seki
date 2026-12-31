@@ -5,6 +5,7 @@
   import { summarizeCompanies } from './lib/companies';
   import { triggerBlobDownload } from './lib/format';
   import { createNavHistory, pushNavHistory, stepNavHistory, type NavEntry } from './lib/history';
+  import { t } from './lib/i18n.svelte';
   import { EventStreamClient } from './lib/sse';
   import AuditView from './lib/components/AuditView.svelte';
   import BadgesView from './lib/components/BadgesView.svelte';
@@ -16,6 +17,7 @@
   import EventDrawer from './lib/components/EventDrawer.svelte';
   import GroupsView from './lib/components/GroupsView.svelte';
   import JobsView from './lib/components/JobsView.svelte';
+  import LanguageSwitcher from './lib/components/LanguageSwitcher.svelte';
   import LoginView from './lib/components/LoginView.svelte';
   import OrdersView from './lib/components/OrdersView.svelte';
   import PendingView from './lib/components/PendingView.svelte';
@@ -335,7 +337,7 @@
     setUnauthorizedListener(() => {
       identity = null;
       stopLive();
-      authError = 'Session expired. Please sign in again.';
+      authError = t('app.sessionExpired');
     });
     window.addEventListener('keydown', onWindowKeydown);
     void bootstrap();
@@ -352,7 +354,7 @@
 
 {#if booting}
   <div class="flex h-screen w-screen items-center justify-center bg-slate-950 text-xs text-slate-400">
-    Connecting to sekiweb...
+    {t('app.connecting')}
   </div>
 {:else if !identity}
   <LoginView {providers} error={authError} />
@@ -382,7 +384,7 @@
           class="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300"
         >
           <AlertTriangle class="h-3.5 w-3.5" />
-          Daemon is running in READ-ONLY mode — outbound terminal mutations are suppressed.
+          {t('app.readOnlyBanner')}
         </div>
       {:else if terminalMode === 'manual-confirm'}
         <div
@@ -390,14 +392,14 @@
           class="flex items-center justify-center gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300"
         >
           <AlertTriangle class="h-3.5 w-3.5" />
-          MANUAL-CONFIRM mode — outbound terminal changes are staged for admin inspection &amp; approval ({pendingChangesCount} pending).
+          {t('app.manualConfirmBanner', { count: pendingChangesCount })}
           {#if pendingChangesCount > 0}
             <button
               type="button"
               onclick={() => navigate('pending')}
               class="rounded border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/30"
             >
-              Review queue
+              {t('app.reviewQueue')}
             </button>
           {/if}
         </div>
@@ -410,8 +412,8 @@
               type="button"
               onclick={goBack}
               disabled={!canBack}
-              title="Back (Alt+Left)"
-              aria-label="Navigate back"
+              title={t('app.back')}
+              aria-label={t('app.back')}
               class="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"
             >
               <ArrowLeft class="h-3.5 w-3.5" />
@@ -420,8 +422,8 @@
               type="button"
               onclick={goForward}
               disabled={!canForward}
-              title="Forward (Alt+Right)"
-              aria-label="Navigate forward"
+              title={t('app.forward')}
+              aria-label={t('app.forward')}
               class="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"
             >
               <ArrowRight class="h-3.5 w-3.5" />
@@ -430,7 +432,7 @@
           <span class="font-mono text-slate-200">{ping?.client_name || 'sekid'}</span>
           <StatusBadge
             tone={streamState === 'connected' ? 'ok' : streamState === 'connecting' ? 'warn' : 'error'}
-            label={streamState === 'connected' ? 'running' : streamState}
+            label={streamState === 'connected' ? t('app.running') : streamState}
             dot
           />
           {#if isAdmin}
@@ -442,9 +444,9 @@
               title="Switch outbound terminal operating mode at runtime"
               class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-200"
             >
-              <option value="read-only">mode: read-only</option>
-              <option value="manual-confirm">mode: manual-confirm</option>
-              <option value="active">mode: active</option>
+              <option value="read-only">{t('app.mode.readOnly')}</option>
+              <option value="manual-confirm">{t('app.mode.manualConfirm')}</option>
+              <option value="active">{t('app.mode.active')}</option>
             </select>
           {:else}
             <StatusBadge
@@ -454,6 +456,7 @@
           {/if}
         </div>
         <div class="flex items-center gap-3">
+          <LanguageSwitcher />
           <div class="flex items-center gap-2">
             <ShieldCheck class="h-3.5 w-3.5 text-sky-400" />
             <span class="text-slate-200">{identity.display_name || identity.username}</span>
@@ -464,7 +467,7 @@
             onclick={handleLogout}
             class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700 hover:text-white"
           >
-            <LogOut class="h-3 w-3" /> Sign out
+            <LogOut class="h-3 w-3" /> {t('app.signOut')}
           </button>
         </div>
       </header>
@@ -635,9 +638,9 @@
 
     <ConfirmModal
       open={pendingModeTarget !== null}
-      title="Switch daemon to ACTIVE mode?"
-      message="In ACTIVE mode, sekid transmits badge updates, access rules, clock syncs, and resets directly to physical controllers without manual confirmation."
-      confirmLabel="Enable Active Mode"
+      title={t('app.mode.switchTitle')}
+      message={t('app.mode.switchMessage')}
+      confirmLabel={t('app.mode.switchConfirm')}
       requireText="ACTIVE"
       busy={busyMode}
       onConfirm={() => {
@@ -648,17 +651,17 @@
 
     {#if toasts.length > 0}
       <div class="fixed bottom-12 right-4 z-50 flex flex-col gap-2" aria-live="polite">
-        {#each toasts as t (t.id)}
+        {#each toasts as toast (toast.id)}
           <div
             class={`rounded-lg border px-3 py-2 text-xs shadow-lg ${
-              t.tone === 'error'
+              toast.tone === 'error'
                 ? 'border-rose-500/40 bg-rose-950/95 text-rose-200'
-                : t.tone === 'warn'
+                : toast.tone === 'warn'
                   ? 'border-amber-500/40 bg-amber-950/95 text-amber-200'
                   : 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
             }`}
           >
-            {t.text}
+            {toast.text}
           </div>
         {/each}
       </div>

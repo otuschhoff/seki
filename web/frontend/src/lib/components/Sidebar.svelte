@@ -16,6 +16,7 @@
     Users
   } from '@lucide/svelte';
   import type { NavSection } from '../../types';
+  import { t, type TranslationKey } from '../i18n.svelte';
   import SekiLogo from './SekiLogo.svelte';
 
   interface Props {
@@ -77,40 +78,40 @@
   }
 
   const sections: Array<{
-    group: string;
-    items: Array<{ id: NavSection; label: string; icon: typeof Activity; badge?: () => string }>;
+    groupKey: TranslationKey;
+    items: Array<{ id: NavSection; labelKey: TranslationKey; icon: typeof Activity; badge?: () => string }>;
   }> = [
     {
-      group: 'Overview',
+      groupKey: 'nav.group.overview',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: Activity },
-        { id: 'user-trace', label: 'User Trace', icon: Route }
+        { id: 'dashboard', labelKey: 'nav.dashboard', icon: Activity },
+        { id: 'user-trace', labelKey: 'nav.userTrace', icon: Route }
       ]
     },
     {
-      group: 'Objects',
+      groupKey: 'nav.group.objects',
       items: [
-        { id: 'terminals', label: 'Terminals', icon: Cpu, badge: () => `${counts.terminalsOnline}/${counts.terminals}` },
-        { id: 'doors', label: 'Doors', icon: DoorOpen, badge: () => String(counts.doors) },
-        { id: 'groups', label: 'Access Groups', icon: Users, badge: () => String(counts.groups) },
-        { id: 'companies', label: 'Companies', icon: Building2, badge: () => String(counts.companies) },
-        { id: 'badges', label: 'Badges', icon: IdCard, badge: () => String(counts.badges) }
+        { id: 'terminals', labelKey: 'nav.terminals', icon: Cpu, badge: () => `${counts.terminalsOnline}/${counts.terminals}` },
+        { id: 'doors', labelKey: 'nav.doors', icon: DoorOpen, badge: () => String(counts.doors) },
+        { id: 'groups', labelKey: 'nav.groups', icon: Users, badge: () => String(counts.groups) },
+        { id: 'companies', labelKey: 'nav.companies', icon: Building2, badge: () => String(counts.companies) },
+        { id: 'badges', labelKey: 'nav.badges', icon: IdCard, badge: () => String(counts.badges) }
       ]
     },
     {
-      group: 'Operations',
+      groupKey: 'nav.group.operations',
       items: [
-        { id: 'pending', label: 'Pending Changes', icon: ShieldCheck, badge: () => (counts.pending > 0 ? String(counts.pending) : '') },
-        { id: 'jobs', label: 'Engine Jobs', icon: Cog },
-        { id: 'orders', label: 'Orders', icon: ListChecks, badge: () => String(counts.orders) },
-        { id: 'database', label: 'SQL & Sync', icon: Database }
+        { id: 'pending', labelKey: 'nav.pending', icon: ShieldCheck, badge: () => (counts.pending > 0 ? String(counts.pending) : '') },
+        { id: 'jobs', labelKey: 'nav.jobs', icon: Cog },
+        { id: 'orders', labelKey: 'nav.orders', icon: ListChecks, badge: () => String(counts.orders) },
+        { id: 'database', labelKey: 'nav.database', icon: Database }
       ]
     },
     {
-      group: 'Diagnostics',
+      groupKey: 'nav.group.diagnostics',
       items: [
-        { id: 'audit', label: 'Audit Trail', icon: FileClock },
-        { id: 'recorder', label: 'Raw I/O Recorder', icon: Radio }
+        { id: 'audit', labelKey: 'nav.audit', icon: FileClock },
+        { id: 'recorder', labelKey: 'nav.recorder', icon: Radio }
       ]
     }
   ];
@@ -124,7 +125,7 @@
     <SekiLogo class="h-8 w-8 shrink-0" />
     <div class="min-w-0 flex-1">
       <div class="truncate text-sm font-semibold tracking-tight text-slate-100">seki</div>
-      <div class="truncate font-mono text-[10px] text-slate-400">{version || 'access console'}</div>
+      <div class="truncate font-mono text-[10px] text-slate-400">{version || t('nav.consoleSubtitle')}</div>
     </div>
   </div>
 
@@ -136,17 +137,17 @@
     >
       <span class="inline-flex items-center gap-2">
         <Search class="h-3.5 w-3.5" />
-        Jump to...
+        {t('nav.jumpTo')}
       </span>
       <kbd class="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">Ctrl K</kbd>
     </button>
   </div>
 
   <nav class="flex-1 space-y-4 overflow-y-auto px-2.5 py-3" aria-label="Primary navigation">
-    {#each sections as sec (sec.group)}
+    {#each sections as sec (sec.groupKey)}
       <div>
         <div class="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          {sec.group}
+          {t(sec.groupKey)}
         </div>
         <div class="space-y-0.5">
           {#each sec.items as item (item.id)}
@@ -161,7 +162,7 @@
             >
               <span class="inline-flex items-center gap-2 truncate">
                 <item.icon class="h-3.5 w-3.5 shrink-0" />
-                <span class="truncate">{item.label}</span>
+                <span class="truncate">{t(item.labelKey)}</span>
               </span>
               {#if item.badge}
                 <span class="ml-2 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-400">

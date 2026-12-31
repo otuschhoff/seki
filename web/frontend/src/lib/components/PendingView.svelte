@@ -3,6 +3,7 @@
   import type { PendingChange, PendingStatus, TableColumn, TerminalInfo, TerminalMode } from '../../types';
   import { api } from '../api';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import ConfirmModal from './ConfirmModal.svelte';
   import DataTable from './DataTable.svelte';
@@ -82,27 +83,27 @@
     }
   }
 
-  const columns: TableColumn<PendingChange>[] = [
-    { key: 'id', label: 'ID', mono: true, value: (c) => c.id },
+  const columns = $derived<TableColumn<PendingChange>[]>([
+    { key: 'id', label: t('pending.col.id'), mono: true, value: (c) => c.id },
     {
       key: 'status',
-      label: 'Status',
+      label: t('common.status'),
       value: (c) => c.status,
       badge: (c) => ({ tone: statusTone(c.status), label: c.status })
     },
     {
       key: 'category',
-      label: 'Category',
+      label: t('pending.col.category'),
       value: (c) => c.diff?.category || c.kind,
       badge: (c) =>
         c.diff?.category ? { tone: categoryTone(c.diff.category), label: c.diff.category } : null
     },
-    { key: 'created', label: 'Created', mono: true, value: (c) => formatTimestamp(c.created_at) },
-    { key: 'source', label: 'Source', mono: true, value: (c) => c.source },
-    { key: 'kind', label: 'Kind', mono: true, value: (c) => c.kind },
+    { key: 'created', label: t('pending.col.created'), mono: true, value: (c) => formatTimestamp(c.created_at) },
+    { key: 'source', label: t('pending.col.source'), mono: true, value: (c) => c.source },
+    { key: 'kind', label: t('pending.col.kind'), mono: true, value: (c) => c.kind },
     {
       key: 'targets',
-      label: 'Targets',
+      label: t('pending.col.targets'),
       mono: true,
       align: 'right',
       count: true,
@@ -111,16 +112,16 @@
     },
     {
       key: 'records',
-      label: 'Records',
+      label: t('pending.col.records'),
       mono: true,
       align: 'right',
       count: true,
       value: (c) => c.record_count,
       sortValue: (c) => c.record_count
     },
-    { key: 'summary', label: 'Summary', value: (c) => c.summary },
-    { key: 'decided_by', label: 'Decided By', mono: true, hiddenByDefault: true, value: (c) => c.decided_by || '-' }
-  ];
+    { key: 'summary', label: t('pending.col.summary'), value: (c) => c.summary },
+    { key: 'decided_by', label: t('pending.col.decidedBy'), mono: true, hiddenByDefault: true, value: (c) => c.decided_by || '-' }
+  ]);
 
   async function loadChanges() {
     loading = true;
@@ -194,36 +195,34 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Pending Terminal Changes</h1>
-      <p class="text-xs text-slate-400">
-        Inspect exact raw TermProto wire records queued in <code class="font-mono text-amber-300">manual-confirm</code> mode before transmitting to hardware
-      </p>
+      <h1 class="text-base font-semibold text-slate-100">{t('pending.title')}</h1>
+      <p class="text-xs text-slate-400">{t('pending.subtitle')}</p>
     </div>
     <div class="flex items-center gap-2 text-xs">
       <StatusBadge
         tone={terminalMode === 'active' ? 'ok' : terminalMode === 'manual-confirm' ? 'info' : 'warn'}
         label={`Mode: ${terminalMode}`}
       />
-      <StatusBadge tone={pendingCount > 0 ? 'warn' : 'muted'} label={`${pendingCount} pending`} />
+      <StatusBadge tone={pendingCount > 0 ? 'warn' : 'muted'} label={t('pending.count', { count: pendingCount })} />
       <select
         bind:value={statusFilter}
         onchange={() => void loadChanges()}
         aria-label="Filter by status"
         class="px-2.5 py-1 text-xs"
       >
-        <option value="">All statuses</option>
-        <option value="pending">Pending only</option>
-        <option value="applied">Applied</option>
-        <option value="baselined">Baselined</option>
-        <option value="rejected">Rejected</option>
-        <option value="failed">Failed</option>
+        <option value="">{t('pending.filter.all')}</option>
+        <option value="pending">{t('pending.filter.pending')}</option>
+        <option value="applied">{t('pending.filter.applied')}</option>
+        <option value="baselined">{t('pending.filter.baselined')}</option>
+        <option value="rejected">{t('pending.filter.rejected')}</option>
+        <option value="failed">{t('pending.filter.failed')}</option>
       </select>
       <button
         type="button"
         onclick={loadChanges}
         disabled={loading}
         class="rounded border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800"
-        aria-label="Refresh pending changes"
+        aria-label={t('common.refresh')}
       >
         <RefreshCw class="h-3.5 w-3.5" />
       </button>
@@ -238,9 +237,9 @@
         rowKey={(c) => c.id}
         selectedKey={selected?.id ?? null}
         onSelect={handleSelect}
-        searchPlaceholder="Filter pending changes by ID, source, kind, summary..."
+        searchPlaceholder={t('table.search')}
         exportName="seki-pending-changes"
-        emptyText="No staged terminal changes recorded."
+        emptyText={t('pending.empty')}
       />
     </div>
 
@@ -260,7 +259,7 @@
               onclick={() => void copyRaw(selected)}
               class="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
             >
-              <Copy class="h-3 w-3" /> Copy raw
+              <Copy class="h-3 w-3" /> {t('common.copyRaw')}
             </button>
           </div>
 
@@ -293,7 +292,7 @@
           {#if selected.diff}
             <div data-testid="pending-diff-card" class="space-y-2 rounded-lg border border-slate-800 bg-slate-900/60 p-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Delta Assessment</span>
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{t('pending.diffTitle')}</span>
                 <div class="flex flex-wrap items-center gap-1.5">
                   {#if selected.diff.category}
                     <StatusBadge tone={categoryTone(selected.diff.category)} label={selected.diff.category} />
@@ -344,7 +343,7 @@
                   onclick={() => (modalAction = 'approve')}
                   class="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                 >
-                  <CheckCircle2 class="h-3.5 w-3.5" /> Approve &amp; Send
+                  <CheckCircle2 class="h-3.5 w-3.5" /> {t('pending.approve')}
                 </button>
                 <button
                   type="button"
@@ -352,14 +351,14 @@
                   title="Record these values as already present on hardware without transmitting any UDP packets"
                   class="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-sky-500/40 bg-sky-950/60 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-900/70"
                 >
-                  <BookmarkCheck class="h-3.5 w-3.5" /> Accept as Baseline
+                  <BookmarkCheck class="h-3.5 w-3.5" /> {t('pending.acceptBaseline')}
                 </button>
                 <button
                   type="button"
                   onclick={() => (modalAction = 'reject')}
                   class="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-rose-500/40 bg-rose-950/60 px-3 py-1.5 font-medium text-rose-200 hover:bg-rose-900/70"
                 >
-                  <XCircle class="h-3.5 w-3.5" /> Reject
+                  <XCircle class="h-3.5 w-3.5" /> {t('pending.reject')}
                 </button>
               </div>
             </div>

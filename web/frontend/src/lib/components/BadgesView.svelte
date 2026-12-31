@@ -2,6 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TableColumn } from '../../types';
   import { createGroupResolver } from '../companies';
+  import { t } from '../i18n.svelte';
   import { doorsForGroup, formatDoorLabel } from '../topology';
   import DataTable from './DataTable.svelte';
   import MultiFilterPicker from './MultiFilterPicker.svelte';
@@ -120,8 +121,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Badge Directory</h1>
-      <p class="text-xs text-slate-400">Read-only badge-to-person directory synchronized from the database</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('badges.title')}</h1>
+      <p class="text-xs text-slate-400">{t('badges.subtitle')}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if doorOptions.length > 0}

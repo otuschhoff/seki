@@ -2,6 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import type { Order, TableColumn } from '../../types';
   import { formatTimestamp } from '../format';
+  import { t } from '../i18n.svelte';
   import DataTable from './DataTable.svelte';
   import DetailPane from './DetailPane.svelte';
 
@@ -41,8 +42,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">Orders</h1>
-      <p class="text-xs text-slate-400">Queued, active, and completed terminal provisioning orders</p>
+      <h1 class="text-base font-semibold text-slate-100">{t('orders.title')}</h1>
+      <p class="text-xs text-slate-400">{t('orders.subtitle')}</p>
     </div>
     <button
       type="button"

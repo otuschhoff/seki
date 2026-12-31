@@ -2,6 +2,7 @@
   import { ArrowRight, Building2, Cpu, DoorOpen, IdCard, Search, ShieldAlert, User, Users } from '@lucide/svelte';
   import { tick } from 'svelte';
   import type { AccessGroupInfo, BadgeDirectoryEntry, DoorInfo, TerminalInfo } from '../../types';
+  import { t } from '../i18n.svelte';
   import { resolveTerminalColor } from '../terminalColor';
   import { buildUserCandidates, formatSchedule, traceUserAccess } from '../topology';
   import MultiFilterPicker from './MultiFilterPicker.svelte';
@@ -123,10 +124,8 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
-      <h1 class="text-base font-semibold text-slate-100">User Access Trace</h1>
-      <p class="text-xs text-slate-400">
-        Search any user to trace their badges, access groups &amp; schedules, reachable physical doors, and controlling terminals
-      </p>
+      <h1 class="text-base font-semibold text-slate-100">{t('trace.title')}</h1>
+      <p class="text-xs text-slate-400">{t('trace.subtitle')}</p>
     </div>
 
     <div class="relative w-full max-w-md">
