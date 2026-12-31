@@ -49,6 +49,8 @@ github.com/mattn/go-runewidth v0.0.16 h1:E5ScNMtiwvlvB5paMFdw9p4kSQzbXFikJ5SQO6T
 github.com/mattn/go-runewidth v0.0.16/go.mod h1:Jdepj2loyihRzMpdS35Xk/zdY8IAYHsh153qUoGf23w=
 github.com/microsoft/go-mssqldb v1.8.2 h1:236sewazvC8FvG6Dr3bszrVhMkAl4KYImryLkRMCd0I=
 github.com/microsoft/go-mssqldb v1.8.2/go.mod h1:vp38dT33FGfVotRiTmDo3bFyaHq+p3LektQrjTULowo=
+github.com/otuschhoff/adbind/ad v0.65.15 h1:SvPfgj6tfhxbrTYwXj74cWWrRJdM39zR5GUkoq2nt5Q=
+github.com/otuschhoff/adbind/ad v0.65.15/go.mod h1:SGsWgl0OMK6fzlXNEW7D6EB3TtjpQ0HY5dN1/vX67HQ=
 github.com/otuschhoff/adkit v0.10.0 h1:vFkJtIyTeMLiHK3tvg9AdI9syR8CVcCXdNjQTxRNU5U=
 github.com/otuschhoff/adkit v0.10.0/go.mod h1:VIem+iOhVK4W0PL25vAGesYReQajhybmVC44umqSDJg=
 github.com/otuschhoff/gokrb5/v8 v8.5.5-0.20260918125053-4ad777f79e2a h1:gge/tCgyJJ7Jq/di2OymK7n2TK0Z+bWkRNDOQrSmhnc=
@@ -59,6 +61,8 @@ github.com/otuschhoff/ldap/v3 v3.5.1 h1:80RFfPSzT9wVusJhs0OOieswDQKpCGGr6L27TmAm
 github.com/otuschhoff/ldap/v3 v3.5.1/go.mod h1:PMsxLpN0HD+3gC/F9MGcPSpl9jxcNrijEd4awGM1DHE=
 github.com/otuschhoff/tblx v0.7.0 h1:34u5hFXR7ADLZjkXH2H7nV1MQbkJ1bhZJ2e3a8jKAdI=
 github.com/otuschhoff/tblx v0.7.0/go.mod h1:N3XyrCjaPkF7gET29CEeXdLplxOZgEdh+rV2P3puBHA=
+github.com/otuschhoff/ztmail v0.7.2 h1:8wrCQcG7AyK/zbqJfWngMGmAoVuXm4sFg3AfVXMlKp8=
+github.com/otuschhoff/ztmail v0.7.2/go.mod h1:jkA6gD9WAdA1P5ALF5Fl/TVTCL9M7vdO+lTJintSWhs=
 github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c h1:+mdjkGKdHQG3305AYmdv1U2eRNDiU2ErMBj1gwrq8eQ=
 github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c/go.mod h1:7rwL4CYBLnjLxUqIJNnCWiEdr3bn6IUYi15bNlnbCCU=
 github.com/richardlehane/mscfb v1.0.9 h1:8xdd9auUvXbFoCw3L9h1spnQHZgjNsSX+ek46J6A9tE=

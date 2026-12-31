@@ -139,12 +139,13 @@ func TestDigestMailerGroupsByRecipientAndClearsQueue(t *testing.T) {
 		},
 	}
 	comp := NewDigestMailerComponent(newTestSQLProvider(t, h), DigestMailerConfig{
-		SMTPAddr: "127.0.0.1:25",
-		From:     "timemgmt@example.com",
-		Subject:  "Digest",
+		Domain:  "corp.example.com",
+		Relay:   "mailgw.corp.example.com:25",
+		From:    "timemgmt@example.com",
+		Subject: "Digest",
 	})
 	var sentBodies []string
-	comp.sender = func(_ context.Context, _, _, to, _, body string) error {
+	comp.sender = func(_ context.Context, _, to, _, body string) error {
 		if to != "mgr@example.com" {
 			t.Errorf("unexpected recipient %q", to)
 		}

@@ -405,7 +405,7 @@ func TestDigestMailerHeaderSanitizationAndContextCancel(t *testing.T) {
 			return &mockSQLRows{}, nil
 		},
 	}
-	comp := NewDigestMailerComponent(newTestSQLProvider(t, h), DigestMailerConfig{SMTPAddr: "127.0.0.1:25"})
+	comp := NewDigestMailerComponent(newTestSQLProvider(t, h), DigestMailerConfig{Domain: "corp.example.com"})
 	if _, err := comp.Run(ctx, false, slog.Default()); err == nil {
 		t.Fatal("expected canceled context error from DigestMailer")
 	}
@@ -625,15 +625,65 @@ func TestEnsureBookingDayConcurrentPKIdempotent(t *testing.T) {
 	}
 }
 
-func TestDigestMailerPasswordEnvResolution(t *testing.T) {
-	t.Setenv("SEKI_TEST_SMTP_PASS", "s3cr3t-from-env")
-	c := NewDigestMailerComponent(nil, DigestMailerConfig{PasswordEnv: "SEKI_TEST_SMTP_PASS"})
-	if got := c.resolveSMTPPassword(); got != "s3cr3t-from-env" {
-		t.Fatalf("resolveSMTPPassword = %q, want env value", got)
+func TestDigestMailerZTMailOptionValidationAndRFC5322(t *testing.T) {
+	t.Parallel()
+
+	// Missing Domain must fail closed.
+	if _, err := buildZTMailOptions(DigestMailerConfig{}, nil, nil); err == nil {
+		t.Fatal("expected error when digest_mailer.domain is empty")
 	}
-	c2 := NewDigestMailerComponent(nil, DigestMailerConfig{Password: "inline", PasswordEnv: "SEKI_TEST_SMTP_PASS"})
-	if got := c2.resolveSMTPPassword(); got != "inline" {
-		t.Fatalf("inline password should take precedence, got %q", got)
+
+	// Host:port relay parsing + port conflict detection.
+	host, port, err := parseZTMailRelayPort("mailgw.corp.example.com:587", 0)
+	if err != nil || host != "mailgw.corp.example.com" || port != 587 {
+		t.Fatalf("parseZTMailRelayPort = (%q, %d, %v), want (mailgw.corp.example.com, 587, nil)", host, port, err)
+	}
+	if _, _, err := parseZTMailRelayPort("mailgw.corp.example.com:587", 25); err == nil {
+		t.Fatal("expected conflict error when Relay port and explicit Port differ")
+	}
+
+	// Auth mode + TLS file validation via ztmail/client.ValidateTLSFiles.
+	if _, _, _, err := resolveZTMailAuthAndTLS(DigestMailerConfig{Auth: "mtls-external"}); err == nil {
+		t.Fatal("expected error for mtls-external without client cert/key")
+	}
+	if _, _, _, err := resolveZTMailAuthAndTLS(DigestMailerConfig{Auth: "gssapi", ClientCertPath: "/tmp/c.pem"}); err == nil {
+		t.Fatal("expected error for gssapi combined with client_cert_path")
+	}
+	if _, _, _, err := resolveZTMailAuthAndTLS(DigestMailerConfig{Auth: "plain"}); err == nil {
+		t.Fatal("expected error for unsupported auth mode plain")
+	}
+
+	// Default GSSAPI options build cleanly and validate with ztmail/client.New when backed by DNS-only/AD client.
+	opts, err := buildZTMailOptions(DigestMailerConfig{
+		Domain:   "corp.example.com",
+		Relay:    "mailgw.corp.example.com:587",
+		Hostname: "seki.corp.example.com",
+		Realm:    "CORP.EXAMPLE.COM",
+		SPN:      "smtp/mailgw.corp.example.com",
+		TLSMode:  "required",
+	}, nil, slog.Default())
+	if err != nil {
+		t.Fatalf("buildZTMailOptions(valid GSSAPI): %v", err)
+	}
+	if opts.Relay != "mailgw.corp.example.com" || opts.Port != 587 || opts.Auth != "gssapi" || opts.TLS != "required" {
+		t.Fatalf("unexpected ztmail options: %+v", opts)
+	}
+
+	// RFC 5322 formatting strips header CR/LF injection and sets standard headers.
+	raw := string(formatDigestRFC5322(
+		"sender@example.com\r\nBcc: evil@example.com",
+		"mgr@example.com\n",
+		"Digest\r\nX-Injected: 1",
+		"Hello\r\n",
+		time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
+	))
+	if strings.Contains(raw, "\r\nBcc:") || strings.Contains(raw, "\r\nX-Injected:") {
+		t.Fatalf("CRLF header injection survived sanitization: %q", raw)
+	}
+	if !strings.Contains(raw, "From: sender@example.comBcc: evil@example.com\r\n") ||
+		!strings.Contains(raw, "To: mgr@example.com\r\n") ||
+		!strings.Contains(raw, "Content-Type: text/plain; charset=UTF-8\r\n\r\nHello\r\n") {
+		t.Fatalf("unexpected RFC 5322 message: %q", raw)
 	}
 }
 

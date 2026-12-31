@@ -94,18 +94,31 @@ type PortalWorkflowConfig struct {
 	ExpiryDays int `json:"expiry_days,omitempty"`
 }
 
-// DigestMailerConfig configures periodic SMTP workflow digest emails.
-// Prefer PasswordEnv over inline Password so secrets stay out of YAML files.
+// DigestMailerConfig configures periodic authenticated workflow digest emails
+// delivered via github.com/otuschhoff/ztmail (Kerberos SASL GSSAPI by default,
+// or explicit mTLS / SMTP AUTH EXTERNAL). Plaintext password auth and anonymous
+// SMTP fallback are intentionally omitted.
 type DigestMailerConfig struct {
 	ComponentConfig
 
-	SMTPAddr    string `json:"smtp_addr,omitempty"`
-	From        string `json:"from,omitempty"`
-	Subject     string `json:"subject,omitempty"`
-	UseTLS      bool   `json:"use_tls,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Password    string `json:"password,omitempty"`
-	PasswordEnv string `json:"password_env,omitempty"`
+	Domain         string `json:"domain,omitempty"`           // AD DNS domain (e.g. "corp.example.com")
+	Realm          string `json:"realm,omitempty"`            // optional Kerberos realm override (GSSAPI only; defaults to upper(Domain))
+	Relay          string `json:"relay,omitempty"`            // optional relay host or host:port (defaults to "mailgw.<Domain>")
+	Port           int    `json:"port,omitempty"`             // optional SMTP port (defaults to 25)
+	Hostname       string `json:"hostname,omitempty"`         // optional EHLO hostname override
+	SPN            string `json:"spn,omitempty"`              // optional SMTP SPN override (GSSAPI only; defaults to "smtp/<Relay>")
+	Auth           string `json:"auth,omitempty"`             // "gssapi" (default), "mtls", or "mtls-external"
+	TLSMode        string `json:"tls_mode,omitempty"`         // "required" (default STARTTLS), "implicit", or "off"
+	CredSource     string `json:"cred_source,omitempty"`      // GSSAPI credential source: "", "auto", "keytab", "ccache", "sspi", "pkinit"
+	KeytabPath     string `json:"keytab_path,omitempty"`      // GSSAPI keytab path
+	CCachePath     string `json:"ccache_path,omitempty"`      // GSSAPI FILE credential cache path
+	Principal      string `json:"principal,omitempty"`        // optional Kerberos principal selector
+	ClientCertPath string `json:"client_cert_path,omitempty"` // mTLS PEM client certificate path
+	ClientKeyPath  string `json:"client_key_path,omitempty"`  // mTLS PEM client private key path
+	TLSCA          string `json:"tls_ca,omitempty"`           // optional PEM CA bundle path for SMTP server verification
+	TLSRootMode    string `json:"tls_root_mode,omitempty"`    // "", "system", "append", or "replace"
+	From           string `json:"from,omitempty"`             // optional envelope & header From override (required in mTLS modes)
+	Subject        string `json:"subject,omitempty"`          // digest email subject
 }
 
 // BadgeExportConfig configures periodic CSV badge export to a target path.
