@@ -159,6 +159,13 @@
     if (results[7].status === 'fulfilled') dbHealth = results[7].value;
   }
 
+  async function handleAuthenticated(id: Identity) {
+    identity = id;
+    authError = null;
+    await refreshAll();
+    startLive();
+  }
+
   async function bootstrap() {
     booting = true;
     try {
@@ -357,7 +364,7 @@
     {t('app.connecting')}
   </div>
 {:else if !identity}
-  <LoginView {providers} error={authError} />
+  <LoginView {providers} error={authError} onAuthenticated={(id) => void handleAuthenticated(id)} />
 {:else}
   <div class="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
     <Sidebar

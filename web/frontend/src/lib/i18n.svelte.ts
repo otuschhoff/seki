@@ -39,6 +39,13 @@ const en = {
   'login.subtitle': 'Authenticate to manage access control',
   'login.oidc': 'Sign in with Entra ID (OIDC)',
   'login.spnego': 'Sign in with Active Directory SSO (Kerberos)',
+  'login.spnegoBusy': 'Authenticating with Kerberos…',
+  'login.errNoTicket': 'No Kerberos ticket was presented by your browser. Check that your ticket is active (kinit), your browser trusts this domain for SPNEGO, or try refreshing.',
+  'login.errInvalidTicket': 'Kerberos ticket was rejected or expired. Refresh your ticket (kinit) and try again.',
+  'login.errNTLM': 'Your browser attempted NTLM fallback, which is disabled. Ensure this host is trusted for Kerberos SPNEGO and has a valid HTTP SPN.',
+  'login.errForbidden': 'Kerberos authentication succeeded, but your account is not a member of an authorized seki AD role group.',
+  'login.errUnavailable': 'Directory authorization service is temporarily unavailable. Please try again shortly.',
+  'login.errNetwork': 'Could not reach the authentication endpoint. Check network connectivity and TLS certificate trust.',
   'login.footer': 'Sessions are server-side HttpOnly cookies scoped to your directory role.',
 
   // Sidebar & Navigation
@@ -249,6 +256,13 @@ const de: Record<TranslationKey, string> = {
   'login.subtitle': 'Anmelden zur Verwaltung der Zutrittskontrolle',
   'login.oidc': 'Mit Entra ID anmelden (OIDC)',
   'login.spnego': 'Mit Active Directory SSO anmelden (Kerberos)',
+  'login.spnegoBusy': 'Kerberos-Anmeldung läuft…',
+  'login.errNoTicket': 'Ihr Browser hat kein Kerberos-Ticket gesendet. Prüfen Sie, ob Ihr Ticket gültig ist (kinit) und die Domain für SPNEGO freigegeben ist.',
+  'login.errInvalidTicket': 'Kerberos-Ticket wurde abgelehnt oder ist abgelaufen. Bitte Ticket erneuern (kinit) und erneut versuchen.',
+  'login.errNTLM': 'Ihr Browser hat ein NTLM-Fallback versucht, was nicht zulässig ist. Prüfen Sie die SPNEGO-Freigabe und den HTTP-SPN dieses Servers.',
+  'login.errForbidden': 'Kerberos-Anmeldung erfolgreich, aber Ihr Konto ist nicht Mitglied einer autorisierten seki-AD-Gruppe.',
+  'login.errUnavailable': 'Der Verzeichnisdienst zur Gruppenprüfung ist vorübergehend nicht erreichbar. Bitte kurz warten und erneut versuchen.',
+  'login.errNetwork': 'Anmelde-Endpunkt nicht erreichbar. Bitte Netzwerkverbindung und TLS-Zertifikat prüfen.',
   'login.footer': 'Sitzungen werden als serverseitige HttpOnly-Cookies entsprechend Ihrer Verzeichnisrolle verwaltet.',
 
   // Sidebar & Navigation
@@ -457,6 +471,13 @@ const jp: Record<TranslationKey, string> = {
   'login.subtitle': '入退室管理システムに認証してサインイン',
   'login.oidc': 'Entra ID でサインイン (OIDC)',
   'login.spnego': 'Active Directory SSO でサインイン (Kerberos)',
+  'login.spnegoBusy': 'Kerberos 認証中…',
+  'login.errNoTicket': 'ブラウザから Kerberos チケットが送信されませんでした。チケットの有効期限 (kinit) またはブラウザの SPNEGO 信頼済みドメイン設定を確認してください。',
+  'login.errInvalidTicket': 'Kerberos チケットが無効または期限切れです。チケットを更新 (kinit) して再試行してください。',
+  'login.errNTLM': 'ブラウザが NTLM フォールバックを試行しましたが無効化されています。Kerberos SPNEGO 信頼済みドメインと HTTP SPN を確認してください。',
+  'login.errForbidden': 'Kerberos 認証は成功しましたが、お使いのアカウントは許可された seki AD ロールグループに所属していません。',
+  'login.errUnavailable': 'ディレクトリ認可サービスが一時的に利用できません。しばらくしてから再試行してください。',
+  'login.errNetwork': '認証エンドポイントに接続できませんでした。ネットワークおよび TLS 証明書を確認してください。',
   'login.footer': 'セッションはディレクトリロールに紐づくサーバー側 HttpOnly Cookie で管理されます。',
 
   // Sidebar & Navigation
