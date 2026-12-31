@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Added
+- **Unified `seki` multicall binary (`cmd/seki`):** Consolidated `sekid`, `sekiweb`, and `sekictl` into a single binary with `argv[0]` multicall dispatch (`sekid(.exe)` → `serve`, `sekiweb(.exe)` → `web`, `sekictl(.exe)` → CLI) and optional `--web-config` to run the HTTPS Admin Console in-process inside `seki serve`.
+- **Modular `TimeEngine` background workers (`adapters/timeaccess/engine`, `control`, `cmd/seki`, `web`):**
+  - Implemented 8 independently toggleable components (all disabled by default), each with dry-run shadow mode, independent schedules, manual triggers, component-scoped `slog` logging with runtime log-level overrides, and a 50-run history ring: `pc_clock`, `day_calc` (with `ARBEITSPLAENE` fallback, `TADG` auto-end, and bounded rule cache), `tariff_calc` (`TARIFLOGIK` DSL parser/evaluator + `ZEITKONTENWERTE` persistence preserving manual `ZWM` overrides), `target_check` (bulk `PERSONENKALENDER` holiday sync and table housekeeping), `portal_workflow` (`ANTRAEGE` & `BUCHUNGSANTRAEGE`), `digest_mailer` (zero-trust authenticated mail via `github.com/otuschhoff/ztmail` supporting Kerberos SASL GSSAPI and mTLS/EXTERNAL), `badge_export` (atomic CSV export), and `sync_trigger` (`FLAGS 5555/5556` & `AUSWEISWARTESCHLANGE`).
+  - Exposed `/v1/jobs*` Control IPC endpoints, `seki jobs` CLI commands, `/api/v1/jobs*` BFF routes, and the **Operations → Engine Jobs** UI (`JobsView.svelte`).
+- **Persistent terminal baseline, delta filtering & wave superseding (`baseline.go`, `pending.go`, `config`, `control`, `cmd/seki`, `web`):**
+  - Added `<data_dir>/terminal_baseline.json` tracking per-terminal master (`Y0`/`Y1` keyed by badge), parameter (`>3p`/`>3lk`/`>3L`), and DST-year state across restarts, automatically updated on approved and active-mode transmissions and invalidated on `ResetTerminal`.
+  - Filtered incoming `manual-confirm` HelperXML orders against baseline: drops unconfigured/disabled targets, auto-skips zero-diff `MasterRecordDownload`/`ParameterDownload`/`DaylightSavingTime` waves and commit-only `PARA.rec` (`>9`) orders (preserving `ReadOrderStatus` `StateFinishedOK`), stages minimal per-badge `Y0`/`Y1` + `Y9` deltas, classifies display balance-only `Y0` edits across `68`/`174`/`55`/`175`-char hardware layouts (with optional `pending_filter.ignore_balance_only` / `ignore_clock_sync`), supersedes duplicate unreviewed waves in place (`wave_count`), and adds `AcceptPendingBaseline` (`POST /v1/pending/{id}/baseline`, `sekictl pending baseline`, and **Accept as Baseline** + **Delta Assessment** card in `PendingView.svelte`).
+- **Per-terminal badge colours across the GUI (`config`, `control`, `cmd/seki`, `web/frontend`):**
+  - Added optional `#RRGGBB` `TerminalConfig.Color` (validated and normalized to lowercase, with `--color` on `seki terminal add|modify`) and a 11-colour collision-free automatic fallback palette (`terminalColor.ts`).
+  - Added a **Badge Colour** picker (presets, custom colour input, Auto reset) in `TerminalModal.svelte` and rendered a small coloured rounded square (`TerminalSwatch.svelte`) in front of terminal names across `TerminalsView`, `DoorsView`, `AuditView`, `PendingView`, `UserTraceView`, `CommandPalette`, `DataTable`, and `MultiFilterPicker`.
+- **Automatic ICMP + TermProto T8 terminal keepalive (`config`, `seki`):** Added configurable periodic ICMP and non-destructive TermProto T8 keepalive probing (`keepalive` config) to refresh L2/ARP state and wake idle controllers.
+- **HelperXML peer allowlist, LegacyBridge audit stream & Audit Trail UX (`audit`, `helperxml`, `apppush`, `web/frontend`):**
+  - Added `helper_allowed_ips` peer IP allowlist for `:3001` HelperXML and a persistent `bridge-YYYY-MM-DD.ndjson` audit stream logging separate `rx`/`tx` HelperXML, booking-push, and file-parse events.
+  - Enriched the `sekiweb` **Audit Trail** (defaulting to Terminal stream) with clickable door/terminal/user links, rule-drift `Valid` indicator, From–Till timestamp date/time picker, grey monospace IDs, and bottom auto-scroll (`autoScrollBottom`).
+  - Added custom `関` shield SVG branding to `sekiweb` and `README.md`, and supported read-only SQL inventory mounting when `app_push` forwards to a LegacyBridge.
+
+### Changed
+- **Authenticated digest mail (`adapters/timeaccess/engine`):** Replaced raw `net/smtp` and plaintext SMTP credential fields in `digest_mailer` with `github.com/otuschhoff/ztmail` `v0.7.2` (Kerberos SASL GSSAPI via keytab/ccache/Windows SSPI or explicit mTLS / SMTP AUTH EXTERNAL, reusing one AD/ztmail session per run).
+- **Concurrency, panic recovery & conformity hardening (`adapters/timeaccess/engine`, `control`, `web`, `orders`):**
+  - Hardened `TimeEngine` with panic recovery, 10-minute default run timeouts, `NotifyEvent` coalescing, PK-collision sequence retries (`retrySeqInsert`), idempotent `EnsureBookingDay`, fixed `ZEITKONTENWERTE` argument preallocation, and shared `AccessZDBValue` mapping.
+  - Replaced per-flight stop-watcher goroutines in `control.Server` with a zero-goroutine `withStopTimeout` cancel registry, guarded `control.Server.recoverMiddleware` against double-writing committed streaming headers, matched `Config.Validate()` canonical IPv4/IPv6-mapped IP checks in terminal CRUD (`409 Conflict`), logged recovered SSE heartbeat panics, bounded non-`ReadSeeker` static asset fallbacks at 32 MiB, and exposed `DSTExtendedOverride` (`*bool`) with a 3-state **DST Format** selector in `TerminalModal.svelte` so UI edits never wipe explicit `dst_extended` overrides.
+
+### Fixed
+- **TimeAccess SQL & swipe parity (`adapters/timeaccess`):** Populated `ZDLNR` sequence, `ZDB` (`-1`, `3`, `4`, `1`, `9`, `10`), `ZDSUB=NULL`, `BUZEITEN` intervals, `B3`/`B4` `BDTEXT` formatting, dual-written `A0` access logs, `TARIFBEARBEITUNGEN` enqueueing, and `LoadReasonCodes` / `UpdateAccessPresence` / `InsertBookingError` / `IsDuplicateTimeBooking`.
+- **Hybrid `manual-confirm` HelperXML & UI fixes (`seki`, `web/frontend`, `orders`):** Staged HelperXML `WriteOrder*` and `SendDataRecord` calls in `manual-confirm` mode and resolved staged/skipped IDs in `ReadOrderStatus` & `ListOrders`; resolved badge `access_group` by group ID (`ZGLNR`) before hardware code (`ZGBEZGR`); deflaked `TestWorkerSurvivesPanicAndTimeout` on Windows CI.
+
 ## [0.6.1] - 2026-12-29
 
 ### Added
@@ -654,7 +683,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Linting configuration:** Customized `golangci-lint` v2 configs (`.golangci.yml`, `.golangci-report.yml`, `.custom-gcl.yml`) scoped to module `seki`.
 - **Tests:** Race-checked unit and full end-to-end integration tests (`TCP :3001 XML -> orders.Manager -> UDP termproto.Engine <-> sim.Terminal -> apppush -> mock TCP :3005 <ACK>`).
 
-[Unreleased]: https://github.com/otuschhoff/seki/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/otuschhoff/seki/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/otuschhoff/seki/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/otuschhoff/seki/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/otuschhoff/seki/compare/v0.5.25...v0.6.0
 [0.5.25]: https://github.com/otuschhoff/seki/compare/v0.5.24...v0.5.25
