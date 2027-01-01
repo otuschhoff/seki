@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildOIDCLoginHref, formatRoute, parseRoute, syncBrowserURL } from './router';
 
 describe('URL router & OIDC return-URL retention', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     window.history.replaceState(null, '', '/');
   });
 
@@ -48,6 +49,27 @@ describe('URL router & OIDC return-URL retention', () => {
     );
     expect(window.location.pathname).toBe('/doors');
     expect(window.location.search).toBe('?terminal=AC-0100');
+  });
+
+  it('passes a plain structured-cloneable state object even when given a Proxy ($state)', () => {
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+
+    const proxiedPush = new Proxy(
+      { section: 'terminals' as const, selectedId: '0100', doorTerminalFilter: null, doorGroupFilter: null },
+      {}
+    );
+    syncBrowserURL(proxiedPush, false);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(() => structuredClone(pushSpy.mock.calls[0][0])).not.toThrow();
+
+    const proxiedReplace = new Proxy(
+      { section: 'dashboard' as const, selectedId: null, doorTerminalFilter: null, doorGroupFilter: null },
+      {}
+    );
+    syncBrowserURL(proxiedReplace, true);
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(() => structuredClone(replaceSpy.mock.calls[0][0])).not.toThrow();
   });
 
   it('builds /auth/login?next=... preserving current path and query while avoiding /auth loops', () => {

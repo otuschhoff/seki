@@ -87,10 +87,18 @@ export function syncBrowserURL(entry: NavEntry, replace = false): void {
   const next = formatRoute(entry);
   const current = window.location.pathname + window.location.search;
   if (current === next) return;
+  // Pass a plain object literal: Svelte 5 $state proxies fail History's
+  // structured clone algorithm with DataCloneError ("The object could not be cloned.").
+  const state: NavEntry = {
+    section: entry.section,
+    selectedId: entry.selectedId ?? null,
+    doorTerminalFilter: entry.doorTerminalFilter ?? null,
+    doorGroupFilter: entry.doorGroupFilter ?? null
+  };
   if (replace) {
-    window.history.replaceState(entry, '', next);
+    window.history.replaceState(state, '', next);
   } else {
-    window.history.pushState(entry, '', next);
+    window.history.pushState(state, '', next);
   }
 }
 
