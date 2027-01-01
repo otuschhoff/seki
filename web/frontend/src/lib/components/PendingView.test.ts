@@ -67,6 +67,24 @@ describe('PendingView', () => {
     expect(viewerHost.textContent).not.toContain('Accept as Baseline');
     await unmount(viewerInst);
 
+    const opHost = document.createElement('div');
+    document.body.appendChild(opHost);
+    const opInst = mount(PendingView, {
+      target: opHost,
+      props: {
+        isAdmin: false,
+        isOperator: true,
+        terminalMode: 'manual-confirm',
+        onChanged: () => {},
+        onNotify: () => {}
+      }
+    });
+    await flushMicrotasks();
+    expect(opHost.textContent).toContain('Approve & Send');
+    expect(opHost.textContent).toContain('Accept as Baseline');
+    expect(opHost.textContent).toContain('Reject');
+    await unmount(opInst);
+
     const adminHost = document.createElement('div');
     document.body.appendChild(adminHost);
     const adminInst = mount(PendingView, {

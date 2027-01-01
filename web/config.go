@@ -96,12 +96,16 @@ type AuthConfig struct {
 }
 
 // OIDCConfig configures Microsoft Entra ID OIDC (Authorization Code + PKCE).
+// Either IssuerURL or TenantID (which derives
+// https://login.microsoftonline.com/<tenant_id>/v2.0) may be supplied.
 type OIDCConfig struct {
+	TenantID        string   `json:"tenant_id,omitempty"`
 	IssuerURL       string   `json:"issuer_url,omitempty"`
 	ClientID        string   `json:"client_id,omitempty"`
 	ClientSecretEnv string   `json:"client_secret_env,omitempty"`
 	RedirectPath    string   `json:"redirect_path,omitempty"`
 	AdminRoles      []string `json:"admin_roles,omitempty"`
+	OperatorRoles   []string `json:"operator_roles,omitempty"`
 	ViewerRoles     []string `json:"viewer_roles,omitempty"`
 }
 
@@ -112,6 +116,7 @@ type SPNEGOConfig struct {
 	KeytabFile       string   `json:"keytab_file,omitempty"`
 	Domain           string   `json:"domain,omitempty"`
 	AdminGroups      []string `json:"admin_groups,omitempty"`
+	OperatorGroups   []string `json:"operator_groups,omitempty"`
 	ViewerGroups     []string `json:"viewer_groups,omitempty"`
 }
 
@@ -139,6 +144,7 @@ func DefaultConfig() Config {
 				ClientSecretEnv: DefaultOIDCClientSecretEnv,
 				RedirectPath:    DefaultOIDCRedirectPath,
 				AdminRoles:      []string{"Seki.Admin"},
+				OperatorRoles:   []string{"Seki.Operator"},
 				ViewerRoles:     []string{"Seki.Viewer"},
 			},
 		},
@@ -201,6 +207,11 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Auth.Mode == "" {
 		c.Auth.Mode = AuthModeOIDC
+	}
+	if strings.TrimSpace(c.Auth.OIDC.IssuerURL) == "" {
+		if tid := strings.TrimSpace(c.Auth.OIDC.TenantID); tid != "" && !strings.ContainsAny(tid, "/\\?#@ \t\r\n\x00") {
+			c.Auth.OIDC.IssuerURL = "https://login.microsoftonline.com/" + tid + "/v2.0"
+		}
 	}
 	if strings.TrimSpace(c.Auth.OIDC.RedirectPath) == "" {
 		c.Auth.OIDC.RedirectPath = DefaultOIDCRedirectPath
@@ -354,10 +365,16 @@ func (c Config) validateAuth() error {
 }
 
 func validateOIDCConfig(o OIDCConfig) error {
+	if tid := strings.TrimSpace(o.TenantID); tid != "" && strings.ContainsAny(tid, "/\\?#@ \t\r\n\x00") {
+		return fmt.Errorf("invalid auth.oidc.tenant_id %q", o.TenantID)
+	}
 	issuer := strings.TrimSpace(o.IssuerURL)
+	if issuer == "" && strings.TrimSpace(o.TenantID) != "" {
+		issuer = "https://login.microsoftonline.com/" + strings.TrimSpace(o.TenantID) + "/v2.0"
+	}
 	u, err := url.Parse(issuer)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("invalid auth.oidc.issuer_url %q (want https://...)", o.IssuerURL)
+		return fmt.Errorf("invalid auth.oidc.issuer_url %q (want https://... or valid tenant_id)", o.IssuerURL)
 	}
 	if strings.TrimSpace(o.ClientID) == "" {
 		return errors.New("auth.oidc.client_id is required")
@@ -366,8 +383,8 @@ func validateOIDCConfig(o OIDCConfig) error {
 	if !strings.HasPrefix(redir, "/") || strings.ContainsAny(redir, " \t\r\n\x00") {
 		return fmt.Errorf("invalid auth.oidc.redirect_path %q (must start with '/')", o.RedirectPath)
 	}
-	if !hasNonEmptyItem(o.AdminRoles) && !hasNonEmptyItem(o.ViewerRoles) {
-		return errors.New("auth.oidc requires at least one entry in admin_roles or viewer_roles")
+	if !hasNonEmptyItem(o.AdminRoles) && !hasNonEmptyItem(o.OperatorRoles) && !hasNonEmptyItem(o.ViewerRoles) {
+		return errors.New("auth.oidc requires at least one entry in admin_roles, operator_roles, or viewer_roles")
 	}
 	return nil
 }
@@ -383,8 +400,8 @@ func validateSPNEGOConfig(s SPNEGOConfig) error {
 	if strings.TrimSpace(s.Domain) == "" {
 		return errors.New("auth.spnego.domain is required")
 	}
-	if !hasNonEmptyItem(s.AdminGroups) && !hasNonEmptyItem(s.ViewerGroups) {
-		return errors.New("auth.spnego requires at least one entry in admin_groups or viewer_groups")
+	if !hasNonEmptyItem(s.AdminGroups) && !hasNonEmptyItem(s.OperatorGroups) && !hasNonEmptyItem(s.ViewerGroups) {
+		return errors.New("auth.spnego requires at least one entry in admin_groups, operator_groups, or viewer_groups")
 	}
 	return nil
 }

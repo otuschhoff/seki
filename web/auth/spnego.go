@@ -276,6 +276,7 @@ func NewSPNEGOHandler(verifier NegotiateVerifier, authorizer GroupAuthorizer, se
 // Negotiate when absent, verifying the Kerberos ticket, checking AD groups,
 // and minting an HttpOnly admin session cookie.
 func (h *SPNEGOHandler) HandleNegotiate(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, encoded, ok := strings.Cut(authz, " ")
 	if !ok || !strings.EqualFold(scheme, "Negotiate") || strings.TrimSpace(encoded) == "" {
@@ -364,16 +365,19 @@ func (h *SPNEGOHandler) writeNegotiateSuccess(
 			return
 		}
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	target := sanitizeReturnTo(r.URL.Query().Get("next"))
+	//nolint:gosec // G710: target is strictly constrained to a same-origin relative path by sanitizeReturnTo
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // ADGroupAuthorizerOptions configures [NewADGroupAuthorizer].
 type ADGroupAuthorizerOptions struct {
-	Domain       string
-	KeytabFile   string
-	AdminGroups  []string
-	ViewerGroups []string
-	CacheTTL     time.Duration
+	Domain         string
+	KeytabFile     string
+	AdminGroups    []string
+	OperatorGroups []string
+	ViewerGroups   []string
+	CacheTTL       time.Duration
 }
 
 type cachedADAuth struct {
@@ -409,8 +413,8 @@ func NewADGroupAuthorizer(opts ADGroupAuthorizerOptions) (*ADGroupAuthorizer, er
 	if strings.TrimSpace(opts.Domain) == "" {
 		return nil, errors.New("spnego: AD domain is required")
 	}
-	if len(opts.AdminGroups) == 0 && len(opts.ViewerGroups) == 0 {
-		return nil, errors.New("spnego: at least one admin_groups or viewer_groups DN is required")
+	if len(opts.AdminGroups) == 0 && len(opts.OperatorGroups) == 0 && len(opts.ViewerGroups) == 0 {
+		return nil, errors.New("spnego: at least one admin_groups, operator_groups, or viewer_groups DN is required")
 	}
 	ttl := opts.CacheTTL
 	if ttl <= 0 {
@@ -555,6 +559,11 @@ func (a *ADGroupAuthorizer) queryUserRole(ctx context.Context, sam string) (Role
 		return RoleNone, "", "", err
 	} else if ok {
 		return RoleAdmin, displayName, email, nil
+	}
+	if ok, err := a.memberOfAny(ctx, entry.DN, a.opts.OperatorGroups); err != nil {
+		return RoleNone, "", "", err
+	} else if ok {
+		return RoleOperator, displayName, email, nil
 	}
 	if ok, err := a.memberOfAny(ctx, entry.DN, a.opts.ViewerGroups); err != nil {
 		return RoleNone, "", "", err

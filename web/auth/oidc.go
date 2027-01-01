@@ -25,11 +25,13 @@ const (
 	oidcHTTPTimeout      = 10 * time.Second
 	oidcMaxBodyBytes     = 1 << 20 // 1 MiB cap on OIDC discovery/JWKS/token responses
 	oidcMetadataCacheTTL = 15 * time.Minute
+	oidcJWKSMinRefresh   = 30 * time.Second
 	oidcLoginStateTTL    = 5 * time.Minute
 	oidcMaxPendingLogins = 256
 	oidcClockSkew        = 2 * time.Minute
 	oidcJWTPartCount     = 3
-	oidcLoginCookieName  = "seki_oidc_bind"
+	oidcBindCookieSecure = "__Host-seki_oidc_bind"
+	oidcBindCookieDev    = "seki_oidc_bind"
 	oidcMaxErrorCodeLen  = 64
 	minRSAPublicExponent = 3
 	minRSAModulusBits    = 2048
@@ -38,15 +40,16 @@ const (
 
 // OIDCOptions configures [NewOIDCHandler].
 type OIDCOptions struct {
-	IssuerURL    string
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	AdminRoles   []string
-	ViewerRoles  []string
-	SecureCookie bool
-	HTTPClient   *http.Client
-	Now          func() time.Time
+	IssuerURL     string
+	ClientID      string
+	ClientSecret  string
+	RedirectURL   string
+	AdminRoles    []string
+	OperatorRoles []string
+	ViewerRoles   []string
+	SecureCookie  bool
+	HTTPClient    *http.Client
+	Now           func() time.Time
 }
 
 type oidcDiscoveryDoc struct {
@@ -73,6 +76,7 @@ type oidcPendingLogin struct {
 	nonce        string
 	codeVerifier string
 	bindToken    string
+	returnTo     string
 	expiresAt    time.Time
 }
 
@@ -112,16 +116,18 @@ type oidcMetaFlight struct {
 // flow with PKCE (S256), RS256 JWKS verification, single-use login state bound
 // to an HttpOnly cookie, and Entra App Role RBAC mapping.
 type OIDCHandler struct {
-	opts     OIDCOptions
-	sessions *SessionStore
-	http     *http.Client
-	now      func() time.Time
+	opts       OIDCOptions
+	sessions   *SessionStore
+	http       *http.Client
+	now        func() time.Time
+	bindCookie string
 
-	metaMu      sync.Mutex
-	doc         oidcDiscoveryDoc
-	keys        map[string]*rsa.PublicKey
-	metaExpires time.Time
-	metaFlight  *oidcMetaFlight
+	metaMu           sync.Mutex
+	doc              oidcDiscoveryDoc
+	keys             map[string]*rsa.PublicKey
+	metaExpires      time.Time
+	lastForceRefresh time.Time
+	metaFlight       *oidcMetaFlight
 
 	loginMu       sync.Mutex
 	pendingLogins map[string]oidcPendingLogin
@@ -144,11 +150,16 @@ func NewOIDCHandler(opts OIDCOptions, sessions *SessionStore) (*OIDCHandler, err
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	bindName := oidcBindCookieDev
+	if opts.SecureCookie {
+		bindName = oidcBindCookieSecure
+	}
 	return &OIDCHandler{
 		opts:          opts,
 		sessions:      sessions,
 		http:          cli,
 		now:           nowFn,
+		bindCookie:    bindName,
 		keys:          make(map[string]*rsa.PublicKey),
 		pendingLogins: make(map[string]oidcPendingLogin),
 	}, nil
@@ -156,9 +167,15 @@ func NewOIDCHandler(opts OIDCOptions, sessions *SessionStore) (*OIDCHandler, err
 
 // HandleLogin initiates the Entra ID OIDC Authorization Code + PKCE login flow.
 func (h *OIDCHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	doc, err := h.discovery(r.Context(), false)
 	if err != nil {
 		http.Error(w, "OIDC provider discovery unavailable", http.StatusBadGateway)
+		return
+	}
+	authURL, err := url.Parse(doc.AuthorizationEndpoint)
+	if err != nil {
+		http.Error(w, "invalid OIDC authorization endpoint", http.StatusBadGateway)
 		return
 	}
 	state, err := randomBase64URL()
@@ -186,12 +203,13 @@ func (h *OIDCHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		nonce:        nonce,
 		codeVerifier: verifier,
 		bindToken:    bindToken,
+		returnTo:     sanitizeReturnTo(r.URL.Query().Get("next")),
 		expiresAt:    h.now().UTC().Add(oidcLoginStateTTL),
 	})
 
 	//nolint:gosec // G124: Secure is controlled by cfg.TLS.AllowInsecureHTTP (true by default under TLS)
 	http.SetCookie(w, &http.Cookie{
-		Name:     oidcLoginCookieName,
+		Name:     h.bindCookie,
 		Value:    bindToken,
 		Path:     "/",
 		HttpOnly: true,
@@ -203,7 +221,7 @@ func (h *OIDCHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
-	q := url.Values{}
+	q := authURL.Query()
 	q.Set("client_id", h.opts.ClientID)
 	q.Set("response_type", "code")
 	q.Set("redirect_uri", h.opts.RedirectURL)
@@ -213,14 +231,15 @@ func (h *OIDCHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("nonce", nonce)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
+	authURL.RawQuery = q.Encode()
 
-	target := doc.AuthorizationEndpoint + "?" + q.Encode()
-	http.Redirect(w, r, target, http.StatusFound)
+	http.Redirect(w, r, authURL.String(), http.StatusFound)
 }
 
 // HandleCallback validates the OIDC authorization callback, verifies the RS256
 // ID token and Entra App Roles, and mints a server-side admin session.
 func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	h.clearLoginBindCookie(w)
 	q := r.URL.Query()
 	if errCode := sanitizeOIDCErrorCode(q.Get("error")); errCode != "" {
@@ -233,7 +252,7 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing OIDC code or state parameter", http.StatusBadRequest)
 		return
 	}
-	bindCookie, err := r.Cookie(oidcLoginCookieName)
+	bindCookie, err := r.Cookie(h.bindCookie)
 	if err != nil || strings.TrimSpace(bindCookie.Value) == "" {
 		http.Error(w, "missing OIDC login binding cookie", http.StatusUnauthorized)
 		return
@@ -255,23 +274,23 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := ResolveRole(slices.Concat(claims.Roles, claims.Groups), h.opts.AdminRoles, h.opts.ViewerRoles)
+	role := ResolveRole(slices.Concat(claims.Roles, claims.Groups), h.opts.AdminRoles, h.opts.OperatorRoles, h.opts.ViewerRoles)
 	if role == RoleNone {
 		http.Error(w, ErrForbidden.Error(), http.StatusForbidden)
 		return
 	}
 
-	id := identityFromOIDCClaims(claims, role)
+	id := identityFromOIDCClaims(claims, role, h.now().UTC())
 	sessToken, err := h.sessions.Create(id)
 	if err != nil {
 		http.Error(w, "failed creating session", http.StatusInternalServerError)
 		return
 	}
 	h.sessions.SetCookie(w, sessToken)
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, sanitizeReturnTo(pending.returnTo), http.StatusFound)
 }
 
-func identityFromOIDCClaims(claims oidcIDTokenClaims, role Role) Identity {
+func identityFromOIDCClaims(claims oidcIDTokenClaims, role Role, now time.Time) Identity {
 	sub := strings.TrimSpace(claims.ObjectID)
 	if sub == "" {
 		sub = strings.TrimSpace(claims.Subject)
@@ -286,6 +305,10 @@ func identityFromOIDCClaims(claims oidcIDTokenClaims, role Role) Identity {
 	if user == "" {
 		user = sub
 	}
+	exp := time.Unix(claims.ExpiresAt, 0).UTC()
+	if !exp.After(now) {
+		exp = now.Add(oidcClockSkew)
+	}
 	return Identity{
 		Subject:     sub,
 		Username:    user,
@@ -293,14 +316,14 @@ func identityFromOIDCClaims(claims oidcIDTokenClaims, role Role) Identity {
 		Email:       strings.TrimSpace(claims.Email),
 		Role:        role,
 		Provider:    "oidc",
-		ExpiresAt:   time.Unix(claims.ExpiresAt, 0).UTC(),
+		ExpiresAt:   exp,
 	}
 }
 
 func (h *OIDCHandler) clearLoginBindCookie(w http.ResponseWriter) {
 	//nolint:gosec // G124: Secure mirrors login-binding cookie configuration for browser deletion
 	http.SetCookie(w, &http.Cookie{
-		Name:     oidcLoginCookieName,
+		Name:     h.bindCookie,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
@@ -489,7 +512,18 @@ func (h *OIDCHandler) lookupKey(ctx context.Context, kid string) (*rsa.PublicKey
 	if key := h.getCachedKey(kid); key != nil {
 		return key, nil
 	}
-	// Unknown kid may reflect an IdP key rotation; refresh discovery + JWKS once.
+	// Unknown kid may reflect an IdP key rotation; allow an immediate forced
+	// refresh, then rate-limit repeated misses to prevent JWKS stampedes.
+	now := h.now().UTC()
+	h.metaMu.Lock()
+	throttled := !h.lastForceRefresh.IsZero() && now.Sub(h.lastForceRefresh) < oidcJWKSMinRefresh
+	if !throttled {
+		h.lastForceRefresh = now
+	}
+	h.metaMu.Unlock()
+	if throttled {
+		return nil, fmt.Errorf("%w: unknown signing key id %q", ErrInvalidToken, kid)
+	}
 	if _, err := h.discovery(ctx, true); err != nil {
 		return nil, err
 	}

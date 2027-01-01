@@ -10,11 +10,14 @@
     config: DBConfigResponse | null;
     health: DBHealthResponse | null;
     isAdmin: boolean;
+    isOperator?: boolean;
     onTriggerSync: () => Promise<void>;
     onRefresh: () => void;
   }
 
-  let { config, health, isAdmin, onTriggerSync, onRefresh }: Props = $props();
+  let { config, health, isAdmin, isOperator = false, onTriggerSync, onRefresh }: Props = $props();
+
+  const canOperate = $derived(isOperator || isAdmin);
 
   let confirmOpen = $state(false);
   let busySync = $state(false);
@@ -37,7 +40,7 @@
       <p class="text-xs text-slate-400">{t('database.subtitle')}</p>
     </div>
     <div class="flex items-center gap-2">
-      {#if isAdmin}
+      {#if canOperate}
         <button
           type="button"
           onclick={() => (confirmOpen = true)}

@@ -129,6 +129,35 @@ func TestWebConfigValidateConformity(t *testing.T) {
 		t.Fatalf("valid oidc+spnego config rejected: %v", err)
 	}
 
+	// Valid tenant_id shorthand derives Entra v2.0 issuer_url and operator_roles alone satisfies role validation.
+	tenantCfg := DefaultConfig()
+	tenantCfg.Auth.OIDC.IssuerURL = ""
+	tenantCfg.Auth.OIDC.TenantID = "11111111-2222-3333-4444-555555555555"
+	tenantCfg.Auth.OIDC.AdminRoles = nil
+	tenantCfg.Auth.OIDC.OperatorRoles = []string{"Seki.Operator"}
+	tenantCfg.Auth.OIDC.ViewerRoles = nil
+	tenantCfg.ApplyDefaults()
+	if tenantCfg.Auth.OIDC.IssuerURL != "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0" {
+		t.Fatalf("derived IssuerURL = %q", tenantCfg.Auth.OIDC.IssuerURL)
+	}
+	if err := tenantCfg.Validate(); err != nil {
+		t.Fatalf("valid tenant_id + operator_roles config rejected: %v", err)
+	}
+
+	// Valid SPNEGO operator_groups alone satisfies validation.
+	spnegoOp := DefaultConfig()
+	spnegoOp.Auth.Mode = AuthModeSPNEGO
+	spnegoOp.Auth.SPNEGO = SPNEGOConfig{
+		Enabled:          true,
+		ServicePrincipal: "HTTP/seki.corp.example.com",
+		KeytabFile:       "/etc/seki/sekiweb.keytab",
+		Domain:           "corp.example.com",
+		OperatorGroups:   []string{"CN=GG-Seki-Operators,OU=Groups,DC=corp,DC=example,DC=com"},
+	}
+	if err := spnegoOp.Validate(); err != nil {
+		t.Fatalf("valid spnego operator_groups config rejected: %v", err)
+	}
+
 	// Loopback address classification.
 	for _, tc := range []struct {
 		addr string
@@ -171,7 +200,12 @@ func TestWebConfigValidateConformity(t *testing.T) {
 		{name: "non-https oidc issuer", mutate: func(c *Config) { c.Auth.OIDC.IssuerURL = "http://login.example.com" }, wantSub: "issuer_url"},
 		{name: "missing oidc client_id", mutate: func(c *Config) { c.Auth.OIDC.ClientID = "" }, wantSub: "client_id"},
 		{name: "bad oidc redirect_path", mutate: func(c *Config) { c.Auth.OIDC.RedirectPath = "auth/cb" }, wantSub: "redirect_path"},
-		{name: "oidc with no roles", mutate: func(c *Config) { c.Auth.OIDC.AdminRoles = nil; c.Auth.OIDC.ViewerRoles = nil }, wantSub: "admin_roles"},
+		{name: "oidc with no roles", mutate: func(c *Config) {
+			c.Auth.OIDC.AdminRoles = nil
+			c.Auth.OIDC.OperatorRoles = nil
+			c.Auth.OIDC.ViewerRoles = nil
+		}, wantSub: "admin_roles"},
+		{name: "oidc invalid tenant_id", mutate: func(c *Config) { c.Auth.OIDC.IssuerURL = ""; c.Auth.OIDC.TenantID = "bad/tenant" }, wantSub: "tenant_id"},
 		{name: "spnego missing keytab", mutate: func(c *Config) {
 			c.Auth.Mode = AuthModeSPNEGO
 			c.Auth.SPNEGO = SPNEGOConfig{ServicePrincipal: "HTTP/seki.corp.example.com", Domain: "corp.example.com", AdminGroups: []string{"CN=A,DC=corp,DC=example,DC=com"}}

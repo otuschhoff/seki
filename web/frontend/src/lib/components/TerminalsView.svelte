@@ -19,6 +19,7 @@
     doors?: DoorInfo[];
     selectedId: string | null;
     isAdmin: boolean;
+    isOperator?: boolean;
     onSelect: (id: string) => void;
     onOpenDoor?: (doorId: string) => void;
     onOpenDoorsForTerminal?: (terminalLabel: string) => void;
@@ -33,6 +34,7 @@
     doors = [],
     selectedId,
     isAdmin,
+    isOperator = false,
     onSelect,
     onOpenDoor,
     onOpenDoorsForTerminal,
@@ -332,11 +334,14 @@
                 editingTerminal = selected;
                 modalOpen = true;
               }}
+              data-testid="edit-terminal-btn"
               class="inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
               aria-label="Edit terminal"
             >
               <Pencil class="h-3.5 w-3.5" /> Edit
             </button>
+          {/if}
+          {#if isOperator || isAdmin}
             <button
               type="button"
               onclick={() => (resetModalOpen = true)}
@@ -346,9 +351,12 @@
             >
               <RotateCcw class="h-3.5 w-3.5" /> Reset
             </button>
+          {/if}
+          {#if isAdmin}
             <button
               type="button"
               onclick={() => (deleteModalOpen = true)}
+              data-testid="delete-terminal-btn"
               class="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
               aria-label="Delete terminal"
             >

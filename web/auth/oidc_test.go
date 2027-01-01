@@ -108,31 +108,39 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 		Now:          func() time.Time { return now },
 	})
 	h, err := NewOIDCHandler(OIDCOptions{
-		IssuerURL:    idp.srv.URL,
-		ClientID:     "seki-client-id",
-		ClientSecret: "seki-secret",
-		RedirectURL:  "https://seki.corp.example.com/auth/oidc/callback",
-		AdminRoles:   []string{"Seki.Admin"},
-		ViewerRoles:  []string{"Seki.Viewer"},
-		SecureCookie: false,
-		HTTPClient:   idp.srv.Client(),
-		Now:          func() time.Time { return now },
+		IssuerURL:     idp.srv.URL,
+		ClientID:      "seki-client-id",
+		ClientSecret:  "seki-secret",
+		RedirectURL:   "https://seki.corp.example.com/auth/oidc/callback",
+		AdminRoles:    []string{"Seki.Admin"},
+		OperatorRoles: []string{"Seki.Operator"},
+		ViewerRoles:   []string{"Seki.Viewer"},
+		SecureCookie:  false,
+		HTTPClient:    idp.srv.Client(),
+		Now:           func() time.Time { return now },
 	}, sessions)
 	if err != nil {
 		t.Fatalf("NewOIDCHandler: %v", err)
 	}
 
-	runFlow := func(claimsFn func(nonce string) map[string]any, tamper bool) (*httptest.ResponseRecorder, []*http.Cookie) {
+	runFlowWithNext := func(next string, claimsFn func(nonce string) map[string]any, tamper bool) (*httptest.ResponseRecorder, []*http.Cookie) {
 		idp.mu.Lock()
 		idp.nextClaims = claimsFn
 		idp.tamperSig = tamper
 		idp.mu.Unlock()
 
-		loginReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil)
+		loginTarget := "/auth/login"
+		if next != "" {
+			loginTarget += "?next=" + url.QueryEscape(next)
+		}
+		loginReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, loginTarget, nil)
 		loginRR := httptest.NewRecorder()
 		h.HandleLogin(loginRR, loginReq)
 		if loginRR.Code != http.StatusFound {
 			t.Fatalf("HandleLogin status = %d, want 302", loginRR.Code)
+		}
+		if loginRR.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("HandleLogin Cache-Control = %q, want no-store", loginRR.Header().Get("Cache-Control"))
 		}
 		redirURL, err := url.Parse(loginRR.Header().Get("Location"))
 		if err != nil {
@@ -153,6 +161,9 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 		cbRR := httptest.NewRecorder()
 		h.HandleCallback(cbRR, cbReq)
 		return cbRR, cbRR.Result().Cookies()
+	}
+	runFlow := func(claimsFn func(nonce string) map[string]any, tamper bool) (*httptest.ResponseRecorder, []*http.Cookie) {
+		return runFlowWithNext("", claimsFn, tamper)
 	}
 
 	// 1. Valid Admin login mints session with RoleAdmin and verifies PKCE verifier matches challenge.
@@ -183,6 +194,46 @@ func TestOIDCLoginAndCallbackConformity(t *testing.T) {
 	id, ok := sessions.Get(sessTok)
 	if !ok || id.Role != RoleAdmin || id.Username != "alice@corp.example.com" || id.Subject != "oid-alice" {
 		t.Fatalf("unexpected minted admin session: (%+v, %v)", id, ok)
+	}
+
+	// 1b. Operator role login preserves safe ?next return URL (path + query) and blocks open redirects.
+	rrOp, opCookies := runFlowWithNext("/doors?terminal=Main-0100", func(nonce string) map[string]any {
+		return map[string]any{
+			"iss":                idp.srv.URL,
+			"sub":                "sub-op",
+			"aud":                "seki-client-id",
+			"exp":                now.Add(time.Hour).Unix(),
+			"nonce":              nonce,
+			"preferred_username": "op@corp.example.com",
+			"roles":              []string{"Seki.Operator"},
+		}
+	}, false)
+	if rrOp.Code != http.StatusFound || rrOp.Header().Get("Location") != "/doors?terminal=Main-0100" {
+		t.Fatalf("operator callback with ?next = (%d, %q), want 302 -> /doors?terminal=Main-0100", rrOp.Code, rrOp.Header().Get("Location"))
+	}
+	var opTok string
+	for _, c := range opCookies {
+		if c.Name == "seki_session" {
+			opTok = c.Value
+		}
+	}
+	if opID, ok := sessions.Get(opTok); !ok || opID.Role != RoleOperator || opID.RoleName != "operator" {
+		t.Fatalf("unexpected minted operator session: (%+v, %v)", opID, ok)
+	}
+
+	rrEvilNext, _ := runFlowWithNext("https://evil.example/steal", func(nonce string) map[string]any {
+		return map[string]any{
+			"iss":                idp.srv.URL,
+			"sub":                "sub-evil-next",
+			"aud":                "seki-client-id",
+			"exp":                now.Add(time.Hour).Unix(),
+			"nonce":              nonce,
+			"preferred_username": "op@corp.example.com",
+			"roles":              []string{"Seki.Operator"},
+		}
+	}, false)
+	if rrEvilNext.Code != http.StatusFound || rrEvilNext.Header().Get("Location") != "/" {
+		t.Fatalf("callback with open-redirect ?next = (%d, %q), want 302 -> /", rrEvilNext.Code, rrEvilNext.Header().Get("Location"))
 	}
 
 	// 2. Key rotation (new RSA key + new kid) triggers automatic JWKS refresh and succeeds.

@@ -15,7 +15,7 @@ export type NavSection =
 
 export type TerminalMode = 'active' | 'manual-confirm' | 'read-only';
 
-export type UserRole = 'none' | 'viewer' | 'admin';
+export type UserRole = 'none' | 'viewer' | 'operator' | 'admin';
 
 export interface Identity {
   subject: string;

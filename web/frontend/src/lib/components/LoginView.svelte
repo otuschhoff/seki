@@ -2,6 +2,7 @@
   import { KeyRound, LoaderCircle } from '@lucide/svelte';
   import type { AuthProviders, Identity } from '../../types';
   import { t } from '../i18n.svelte';
+  import { buildOIDCLoginHref } from '../router';
   import LanguageSwitcher from './LanguageSwitcher.svelte';
   import SekiLogo from './SekiLogo.svelte';
 
@@ -18,6 +19,7 @@
   let localError = $state<string | null>(null);
 
   const displayError = $derived(localError || error);
+  const oidcLoginHref = $derived(buildOIDCLoginHref());
 
   async function loginWithSPNEGO(): Promise<void> {
     if (spnegoBusy) return;
@@ -35,7 +37,7 @@
         if (onAuthenticated) {
           onAuthenticated(id);
         } else {
-          window.location.assign('/');
+          window.location.reload();
         }
         return;
       }
@@ -92,7 +94,8 @@
     <div class="space-y-2.5">
       {#if !providers || providers.oidc}
         <a
-          href="/auth/login"
+          href={oidcLoginHref}
+          data-testid="oidc-login-link"
           class="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-sky-500"
         >
           <KeyRound class="h-4 w-4" />

@@ -12,6 +12,7 @@ afterEach(() => {
     unmount(entry.inst);
     entry.host.remove();
   }
+  window.history.replaceState(null, '', '/');
   vi.restoreAllMocks();
   setLocale('en');
 });
@@ -103,5 +104,22 @@ describe('LoginView SPNEGO UX', () => {
       expect(alert?.textContent).toContain(tc.wantSub);
       expect(btn.className).toContain('border-rose-500/50');
     }
+  });
+
+  it('retains the current URL via ?next= on the Entra ID OIDC login link', () => {
+    window.history.replaceState(null, '', '/terminals/0100');
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const inst = mount(LoginView, {
+      target: host,
+      props: { providers: { mode: 'oidc+spnego', oidc: true, spnego: true } }
+    });
+    flushSync();
+    mounted.push({ inst: inst as Record<string, unknown>, host });
+
+    const oidcLink = host.querySelector<HTMLAnchorElement>('[data-testid="oidc-login-link"]');
+    expect(oidcLink).not.toBeNull();
+    expect(oidcLink?.getAttribute('href')).toBe('/auth/login?next=%2Fterminals%2F0100');
   });
 });

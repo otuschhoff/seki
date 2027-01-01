@@ -306,6 +306,10 @@ func TestServerSecurityHeadersRBACCSRFAndLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	operatorTok, err := sessions.Create(auth.Identity{Subject: "o1", Username: "operator@corp.example.com", Role: auth.RoleOperator, Provider: "oidc"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	adminTok, err := sessions.Create(auth.Identity{Subject: "a1", Username: "admin@corp.example.com", Role: auth.RoleAdmin, Provider: "oidc"})
 	if err != nil {
 		t.Fatal(err)
@@ -360,9 +364,53 @@ func TestServerSecurityHeadersRBACCSRFAndLogout(t *testing.T) {
 	if rr := doReq(http.MethodPost, "/api/v1/terminals/probe", viewerTok, "", true); rr.Code != http.StatusOK {
 		t.Fatalf("viewer POST /api/v1/terminals/probe = %d, want 200", rr.Code)
 	}
-	for _, adminPath := range []string{"/api/v1/terminals/0000/reset", "/api/v1/db/sync", "/api/v1/recording/config", "/api/v1/audit/config"} {
-		if rr := doReq(http.MethodPost, adminPath, viewerTok, `{}`, true); rr.Code != http.StatusForbidden {
-			t.Errorf("viewer POST %s = %d, want 403", adminPath, rr.Code)
+	for _, forbiddenPath := range []string{
+		"/api/v1/terminals/0000/reset",
+		"/api/v1/db/sync",
+		"/api/v1/pending/chg-1/approve",
+		"/api/v1/pending/chg-1/reject",
+		"/api/v1/pending/chg-1/baseline",
+		"/api/v1/jobs/j1/trigger",
+		"/api/v1/mode",
+		"/api/v1/recording/config",
+		"/api/v1/audit/config",
+		"/api/v1/jobs/j1/config",
+		"/api/v1/debug/bundle",
+	} {
+		if rr := doReq(http.MethodPost, forbiddenPath, viewerTok, `{}`, true); rr.Code != http.StatusForbidden {
+			t.Errorf("viewer POST %s = %d, want 403", forbiddenPath, rr.Code)
+		}
+	}
+
+	// 3b. Operator can execute operational actions (pending decisions, terminal reset, DB sync, job trigger)
+	// but is forbidden (403) on admin-only routes (mode switch, config CRUD, job/audit/recorder config, bundle).
+	for _, opAllowed := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/pending/chg-1/approve", `{"note":"ok"}`},
+		{"/api/v1/pending/chg-1/reject", `{"note":"no"}`},
+		{"/api/v1/pending/chg-1/baseline", `{"note":"base"}`},
+		{"/api/v1/terminals/0000/reset", ``},
+		{"/api/v1/db/sync", ``},
+		{"/api/v1/jobs/j1/trigger", `{}`},
+	} {
+		if rr := doReq(http.MethodPost, opAllowed.path, operatorTok, opAllowed.body, true); rr.Code != http.StatusOK {
+			t.Errorf("operator POST %s = %d, want 200 (body=%q)", opAllowed.path, rr.Code, rr.Body.String())
+		}
+	}
+	ctrl.syncCalls = 0
+	ctrl.resetCalls = 0
+	for _, adminOnly := range []string{
+		"/api/v1/mode",
+		"/api/v1/recording/config",
+		"/api/v1/audit/config",
+		"/api/v1/jobs/j1/config",
+		"/api/v1/config/terminals",
+		"/api/v1/debug/bundle",
+	} {
+		if rr := doReq(http.MethodPost, adminOnly, operatorTok, `{}`, true); rr.Code != http.StatusForbidden {
+			t.Errorf("operator POST %s = %d, want 403", adminOnly, rr.Code)
 		}
 	}
 

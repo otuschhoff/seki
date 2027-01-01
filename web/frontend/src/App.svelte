@@ -6,6 +6,7 @@
   import { triggerBlobDownload } from './lib/format';
   import { createNavHistory, pushNavHistory, stepNavHistory, type NavEntry } from './lib/history';
   import { t } from './lib/i18n.svelte';
+  import { parseRoute, syncBrowserURL } from './lib/router';
   import { EventStreamClient } from './lib/sse';
   import AuditView from './lib/components/AuditView.svelte';
   import BadgesView from './lib/components/BadgesView.svelte';
@@ -45,19 +46,22 @@
     ToastMessage
   } from './types';
 
+  const initialRoute: NavEntry =
+    typeof window !== 'undefined'
+      ? parseRoute(window.location.pathname, window.location.search)
+      : {
+          section: 'dashboard',
+          selectedId: null,
+          doorTerminalFilter: null,
+          doorGroupFilter: null
+        };
+
   let booting = $state(true);
   let identity = $state<Identity | null>(null);
   let providers = $state<AuthProviders | null>(null);
   let authError = $state<string | null>(null);
 
-  let navHistory = $state(
-    createNavHistory({
-      section: 'dashboard',
-      selectedId: null,
-      doorTerminalFilter: null,
-      doorGroupFilter: null
-    })
-  );
+  let navHistory = $state(createNavHistory(initialRoute));
   const currentNav = $derived(navHistory.stack[navHistory.index]);
   const activeSection = $derived(currentNav.section);
   const selectedId = $derived(currentNav.selectedId);
@@ -93,6 +97,10 @@
   const toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const isAdmin = $derived(identity?.role === 'admin');
+  const isOperator = $derived(identity?.role === 'operator' || identity?.role === 'admin');
+  const roleBadgeTone = $derived<'info' | 'ok' | 'muted'>(
+    identity?.role === 'admin' ? 'info' : identity?.role === 'operator' ? 'ok' : 'muted'
+  );
   const terminalMode = $derived<TerminalMode>(
     ping?.terminal_mode ?? (ping?.read_only ? 'read-only' : 'active')
   );
@@ -160,6 +168,13 @@
   }
 
   async function handleAuthenticated(id: Identity) {
+    if (typeof window !== 'undefined') {
+      const parsed = parseRoute(window.location.pathname, window.location.search);
+      navHistory = pushNavHistory(navHistory, parsed);
+      if (window.location.pathname === '/') {
+        syncBrowserURL(parsed, true);
+      }
+    }
     identity = id;
     authError = null;
     await refreshAll();
@@ -172,6 +187,9 @@
       providers = await api.authProviders().catch(() => null);
       identity = await api.me();
       authError = null;
+      if (typeof window !== 'undefined' && window.location.pathname === '/') {
+        syncBrowserURL(currentNav, true);
+      }
       await refreshAll();
       startLive();
     } catch (err) {
@@ -284,12 +302,15 @@
 
   function pushNav(entry: NavEntry) {
     navHistory = pushNavHistory(navHistory, entry);
+    syncBrowserURL(entry, false);
   }
 
   function updateSelectedId(id: string) {
     const stack = [...navHistory.stack];
-    stack[navHistory.index] = { ...currentNav, selectedId: id };
+    const updated = { ...currentNav, selectedId: id };
+    stack[navHistory.index] = updated;
     navHistory = { stack, index: navHistory.index };
+    syncBrowserURL(updated, true);
   }
 
   function navigate(section: NavSection, select?: string) {
@@ -321,10 +342,18 @@
 
   function goBack() {
     navHistory = stepNavHistory(navHistory, -1);
+    syncBrowserURL(navHistory.stack[navHistory.index], true);
   }
 
   function goForward() {
     navHistory = stepNavHistory(navHistory, 1);
+    syncBrowserURL(navHistory.stack[navHistory.index], true);
+  }
+
+  function onPopState() {
+    if (typeof window === 'undefined') return;
+    const parsed = parseRoute(window.location.pathname, window.location.search);
+    navHistory = pushNavHistory(navHistory, parsed);
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
@@ -346,12 +375,14 @@
       stopLive();
       authError = t('app.sessionExpired');
     });
+    window.addEventListener('popstate', onPopState);
     window.addEventListener('keydown', onWindowKeydown);
     void bootstrap();
   });
 
   onDestroy(() => {
     setUnauthorizedListener(null);
+    window.removeEventListener('popstate', onPopState);
     window.removeEventListener('keydown', onWindowKeydown);
     for (const timer of toastTimers) clearTimeout(timer);
     toastTimers.clear();
@@ -467,7 +498,7 @@
           <div class="flex items-center gap-2">
             <ShieldCheck class="h-3.5 w-3.5 text-sky-400" />
             <span class="text-slate-200">{identity.display_name || identity.username}</span>
-            <StatusBadge tone={isAdmin ? 'info' : 'muted'} label={identity.role} />
+            <StatusBadge tone={roleBadgeTone} label={identity.role} />
           </div>
           <button
             type="button"
@@ -488,6 +519,7 @@
             {orders}
             {events}
             {isAdmin}
+            {isOperator}
             {busyProbe}
             {busySync}
             {busyBundle}
@@ -514,6 +546,7 @@
             {doors}
             {selectedId}
             {isAdmin}
+            {isOperator}
             onSelect={updateSelectedId}
             onOpenDoor={(doorId) => navigate('doors', doorId)}
             onOpenDoorsForTerminal={openDoorsForTerminal}
@@ -576,6 +609,7 @@
         {:else if activeSection === 'pending'}
           <PendingView
             {isAdmin}
+            {isOperator}
             {terminalMode}
             {terminals}
             {selectedId}
@@ -585,7 +619,7 @@
             onNotify={notify}
           />
         {:else if activeSection === 'jobs'}
-          <JobsView {isAdmin} onNotify={notify} />
+          <JobsView {isAdmin} {isOperator} onNotify={notify} />
         {:else if activeSection === 'orders'}
           <OrdersView
             {orders}
@@ -596,6 +630,7 @@
             config={dbConfig}
             health={dbHealth}
             {isAdmin}
+            {isOperator}
             onTriggerSync={handleTriggerSync}
             onRefresh={() => void refreshAll()}
           />

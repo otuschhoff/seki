@@ -12,6 +12,7 @@
     orders: Order[];
     events: DaemonEvent[];
     isAdmin: boolean;
+    isOperator?: boolean;
     busyProbe: boolean;
     busySync: boolean;
     busyBundle: boolean;
@@ -28,6 +29,7 @@
     orders,
     events,
     isAdmin,
+    isOperator = false,
     busyProbe,
     busySync,
     busyBundle,
@@ -36,6 +38,8 @@
     onDownloadBundle,
     onRefresh
   }: Props = $props();
+
+  const canOperate = $derived(isOperator || isAdmin);
 
   const onlineCount = $derived(terminals.filter((t) => t.online && !t.disabled).length);
   const offlineCount = $derived(terminals.filter((t) => !t.online && !t.disabled).length);
@@ -73,16 +77,19 @@
         <Zap class="h-3.5 w-3.5 text-sky-400" />
         {busyProbe ? t('dashboard.probing') : t('dashboard.probeAll')}
       </button>
-      {#if isAdmin}
+      {#if canOperate}
         <button
           type="button"
           onclick={onTriggerSync}
           disabled={busySync}
+          data-testid="dashboard-trigger-sync-btn"
           class="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
         >
           <Database class="h-3.5 w-3.5" />
           {busySync ? t('dashboard.syncing') : t('dashboard.triggerSync')}
         </button>
+      {/if}
+      {#if isAdmin}
         <button
           type="button"
           onclick={onDownloadBundle}

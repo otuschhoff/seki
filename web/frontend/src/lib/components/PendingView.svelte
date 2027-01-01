@@ -13,6 +13,7 @@
 
   interface Props {
     isAdmin: boolean;
+    isOperator?: boolean;
     terminalMode: TerminalMode;
     terminals?: TerminalInfo[];
     selectedId?: string | null;
@@ -24,6 +25,7 @@
 
   let {
     isAdmin,
+    isOperator = false,
     terminalMode,
     terminals = [],
     selectedId = null,
@@ -32,6 +34,8 @@
     onChanged,
     onNotify
   }: Props = $props();
+
+  const canOperate = $derived(isOperator || isAdmin);
 
   const terminalById = $derived(new Map(terminals.map((t) => [t.terminal_id, t])));
 
@@ -319,7 +323,7 @@
             </div>
           {/if}
 
-          {#if selected.status === 'pending' && isAdmin}
+          {#if selected.status === 'pending' && canOperate}
             <div class="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
               {#if terminalMode === 'read-only'}
                 <div class="flex items-center gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-300">

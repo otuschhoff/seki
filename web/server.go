@@ -175,13 +175,14 @@ func (s *Server) initAuthProviders() error {
 			secret = strings.TrimSpace(os.Getenv(envName))
 		}
 		h, err := auth.NewOIDCHandler(auth.OIDCOptions{
-			IssuerURL:    s.cfg.Auth.OIDC.IssuerURL,
-			ClientID:     s.cfg.Auth.OIDC.ClientID,
-			ClientSecret: secret,
-			RedirectURL:  s.cfg.ExternalURL + s.cfg.Auth.OIDC.RedirectPath,
-			AdminRoles:   s.cfg.Auth.OIDC.AdminRoles,
-			ViewerRoles:  s.cfg.Auth.OIDC.ViewerRoles,
-			SecureCookie: !s.cfg.TLS.AllowInsecureHTTP,
+			IssuerURL:     s.cfg.Auth.OIDC.IssuerURL,
+			ClientID:      s.cfg.Auth.OIDC.ClientID,
+			ClientSecret:  secret,
+			RedirectURL:   s.cfg.ExternalURL + s.cfg.Auth.OIDC.RedirectPath,
+			AdminRoles:    s.cfg.Auth.OIDC.AdminRoles,
+			OperatorRoles: s.cfg.Auth.OIDC.OperatorRoles,
+			ViewerRoles:   s.cfg.Auth.OIDC.ViewerRoles,
+			SecureCookie:  !s.cfg.TLS.AllowInsecureHTTP,
 		}, s.sessions)
 		if err != nil {
 			return fmt.Errorf("init OIDC handler: %w", err)
@@ -196,10 +197,11 @@ func (s *Server) initAuthProviders() error {
 		s.closers = append(s.closers, func(context.Context) error { return verifier.Close() })
 
 		authorizer, err := auth.NewADGroupAuthorizer(auth.ADGroupAuthorizerOptions{
-			Domain:       s.cfg.Auth.SPNEGO.Domain,
-			KeytabFile:   s.cfg.Auth.SPNEGO.KeytabFile,
-			AdminGroups:  s.cfg.Auth.SPNEGO.AdminGroups,
-			ViewerGroups: s.cfg.Auth.SPNEGO.ViewerGroups,
+			Domain:         s.cfg.Auth.SPNEGO.Domain,
+			KeytabFile:     s.cfg.Auth.SPNEGO.KeytabFile,
+			AdminGroups:    s.cfg.Auth.SPNEGO.AdminGroups,
+			OperatorGroups: s.cfg.Auth.SPNEGO.OperatorGroups,
+			ViewerGroups:   s.cfg.Auth.SPNEGO.ViewerGroups,
 		})
 		if err != nil {
 			return fmt.Errorf("init SPNEGO AD authorizer: %w", err)
@@ -255,6 +257,9 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	viewerMutation := func(h http.HandlerFunc) http.Handler {
 		return s.requireCSRF(s.requireRole(auth.RoleViewer, h))
 	}
+	operatorMutation := func(h http.HandlerFunc) http.Handler {
+		return s.requireCSRF(s.requireRole(auth.RoleOperator, h))
+	}
 	adminMutation := func(h http.HandlerFunc) http.Handler {
 		return s.requireCSRF(s.requireRole(auth.RoleAdmin, h))
 	}
@@ -265,20 +270,20 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/mode", adminMutation(s.handleSetMode))
 	mux.Handle("GET /api/v1/pending", viewer(s.handleListPending))
 	mux.Handle("GET /api/v1/pending/{id}", viewer(s.handleGetPending))
-	mux.Handle("POST /api/v1/pending/{id}/approve", adminMutation(s.handleApprovePending))
-	mux.Handle("POST /api/v1/pending/{id}/reject", adminMutation(s.handleRejectPending))
-	mux.Handle("POST /api/v1/pending/{id}/baseline", adminMutation(s.handleBaselinePending))
+	mux.Handle("POST /api/v1/pending/{id}/approve", operatorMutation(s.handleApprovePending))
+	mux.Handle("POST /api/v1/pending/{id}/reject", operatorMutation(s.handleRejectPending))
+	mux.Handle("POST /api/v1/pending/{id}/baseline", operatorMutation(s.handleBaselinePending))
 	mux.Handle("GET /api/v1/terminals", viewer(s.handleListTerminals))
 	mux.Handle("GET /api/v1/terminals/{id}", viewer(s.handleGetTerminal))
 	mux.Handle("POST /api/v1/terminals/probe", viewerMutation(s.handleProbeTerminals))
-	mux.Handle("POST /api/v1/terminals/{id}/reset", adminMutation(s.handleResetTerminal))
+	mux.Handle("POST /api/v1/terminals/{id}/reset", operatorMutation(s.handleResetTerminal))
 	mux.Handle("GET /api/v1/doors", viewer(s.handleListDoors))
 	mux.Handle("GET /api/v1/groups", viewer(s.handleListGroups))
 	mux.Handle("GET /api/v1/badges", viewer(s.handleListBadges))
 	mux.Handle("GET /api/v1/orders", viewer(s.handleListOrders))
 	mux.Handle("GET /api/v1/db/config", viewer(s.handleDBConfig))
 	mux.Handle("GET /api/v1/db/health", viewer(s.handleDBHealth))
-	mux.Handle("POST /api/v1/db/sync", adminMutation(s.handleDBSync))
+	mux.Handle("POST /api/v1/db/sync", operatorMutation(s.handleDBSync))
 	mux.Handle("GET /api/v1/events", viewer(s.handleEventsSSE))
 	mux.Handle("GET /api/v1/recording/status", viewer(s.handleRecordingStatus))
 	mux.Handle("POST /api/v1/recording/config", adminMutation(s.handleRecordingConfig))
@@ -294,7 +299,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/jobs", viewer(s.handleListJobs))
 	mux.Handle("GET /api/v1/jobs/{id}/runs", viewer(s.handleJobRuns))
 	mux.Handle("POST /api/v1/jobs/{id}/config", adminMutation(s.handleSetJobConfig))
-	mux.Handle("POST /api/v1/jobs/{id}/trigger", adminMutation(s.handleTriggerJob))
+	mux.Handle("POST /api/v1/jobs/{id}/trigger", operatorMutation(s.handleTriggerJob))
 	s.registerConfigCRUDRoutes(mux)
 	s.registerBundleRoute(mux)
 	s.registerExportRoute(mux)

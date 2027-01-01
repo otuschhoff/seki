@@ -5,6 +5,8 @@ package auth
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -23,6 +25,8 @@ const (
 	ErrInvalidToken authError = "invalid authentication token"
 	// ErrSessionExpired indicates a previously valid session has expired.
 	ErrSessionExpired authError = "session expired"
+
+	maxReturnToBytes = 512
 )
 
 // Role identifies the authorization level granted to a sekiweb user.
@@ -33,7 +37,11 @@ const (
 	RoleNone Role = iota
 	// RoleViewer grants read-only inspection and non-destructive terminal probes.
 	RoleViewer
-	// RoleAdmin grants full administrative control including mutations, resets, and syncs.
+	// RoleOperator grants day-to-day operational actions (pending queue approvals,
+	// terminal resets, DB syncs, and manual job runs).
+	RoleOperator
+	// RoleAdmin grants full administrative control including configuration CRUD,
+	// mode switching, job scheduling, audit/recorder settings, and support bundles.
 	RoleAdmin
 )
 
@@ -44,6 +52,8 @@ func (r Role) String() string {
 		return "none"
 	case RoleViewer:
 		return "viewer"
+	case RoleOperator:
+		return "operator"
 	case RoleAdmin:
 		return "admin"
 	default:
@@ -112,9 +122,9 @@ func IdentityFromContext(ctx context.Context) (Identity, bool) {
 }
 
 // ResolveRole maps user claims (Entra App Roles or AD group DNs) against
-// adminSet and viewerSet using case-insensitive trimmed matching.
-// [RoleAdmin] takes precedence over [RoleViewer].
-func ResolveRole(claims, adminSet, viewerSet []string) Role {
+// adminSet, operatorSet, and viewerSet using case-insensitive trimmed matching.
+// Precedence is [RoleAdmin] > [RoleOperator] > [RoleViewer] > [RoleNone].
+func ResolveRole(claims, adminSet, operatorSet, viewerSet []string) Role {
 	role := RoleNone
 	for _, raw := range claims {
 		c := strings.TrimSpace(raw)
@@ -124,7 +134,11 @@ func ResolveRole(claims, adminSet, viewerSet []string) Role {
 		if containsFold(adminSet, c) {
 			return RoleAdmin
 		}
-		if containsFold(viewerSet, c) {
+		if containsFold(operatorSet, c) && role < RoleOperator {
+			role = RoleOperator
+			continue
+		}
+		if containsFold(viewerSet, c) && role < RoleViewer {
 			role = RoleViewer
 		}
 	}
@@ -138,4 +152,34 @@ func containsFold(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// sanitizeReturnTo ensures post-login redirects stay strictly on same-origin
+// relative paths (preventing open redirects, scheme/protocol-relative URLs,
+// header injection, and /auth/* redirect loops).
+func sanitizeReturnTo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxReturnToBytes || s[0] != '/' {
+		return "/"
+	}
+	if len(s) > 1 && (s[1] == '/' || s[1] == '\\') {
+		return "/"
+	}
+	if strings.ContainsAny(s, "\r\n\x00\\") {
+		return "/"
+	}
+	parsed, err := url.Parse(s)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || !strings.HasPrefix(parsed.Path, "/") {
+		return "/"
+	}
+	lowPath := strings.ToLower(parsed.Path)
+	if lowPath == "/auth" || strings.HasPrefix(lowPath, "/auth/") {
+		return "/"
+	}
+	return parsed.RequestURI()
+}
+
+func setNoStoreHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 }

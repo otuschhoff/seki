@@ -12,16 +12,32 @@ import (
 func TestRoleResolutionAndActorLabel(t *testing.T) {
 	t.Parallel()
 
-	if got := ResolveRole([]string{"Seki.Viewer", "seki.admin"}, []string{"Seki.Admin"}, []string{"Seki.Viewer"}); got != RoleAdmin {
+	admins := []string{"Seki.Admin"}
+	operators := []string{"Seki.Operator"}
+	viewers := []string{"Seki.Viewer"}
+
+	if got := ResolveRole([]string{"Seki.Viewer", "Seki.Operator", "seki.admin"}, admins, operators, viewers); got != RoleAdmin {
 		t.Fatalf("expected RoleAdmin precedence, got %v", got)
 	}
-	if got := ResolveRole([]string{"Seki.Viewer"}, []string{"Seki.Admin"}, []string{"Seki.Viewer"}); got != RoleViewer {
+	if got := ResolveRole([]string{"Seki.Viewer", "seki.operator"}, admins, operators, viewers); got != RoleOperator {
+		t.Fatalf("expected RoleOperator precedence over RoleViewer, got %v", got)
+	}
+	if got := ResolveRole([]string{"Seki.Viewer"}, admins, operators, viewers); got != RoleViewer {
 		t.Fatalf("expected RoleViewer, got %v", got)
 	}
-	if got := ResolveRole([]string{"Other.Role"}, []string{"Seki.Admin"}, []string{"Seki.Viewer"}); got != RoleNone {
+	if got := ResolveRole([]string{"Other.Role"}, admins, operators, viewers); got != RoleNone {
 		t.Fatalf("expected RoleNone, got %v", got)
 	}
-	if !RoleAdmin.Satisfies(RoleViewer) || RoleViewer.Satisfies(RoleAdmin) || !RoleNone.Satisfies(RoleNone) {
+	if RoleOperator.String() != "operator" {
+		t.Fatalf("RoleOperator.String() = %q, want operator", RoleOperator.String())
+	}
+	if !RoleAdmin.Satisfies(RoleOperator) ||
+		!RoleOperator.Satisfies(RoleOperator) ||
+		!RoleOperator.Satisfies(RoleViewer) ||
+		RoleOperator.Satisfies(RoleAdmin) ||
+		RoleViewer.Satisfies(RoleOperator) ||
+		RoleViewer.Satisfies(RoleAdmin) ||
+		!RoleNone.Satisfies(RoleNone) {
 		t.Fatal("Role.Satisfies logic mismatch")
 	}
 
@@ -29,6 +45,35 @@ func TestRoleResolutionAndActorLabel(t *testing.T) {
 	label := id.ActorLabel()
 	if strings.ContainsAny(label, "\r\n\x00") || !strings.Contains(label, "(oidc)") {
 		t.Fatalf("unexpected sanitized ActorLabel: %q", label)
+	}
+}
+
+func TestSanitizeReturnTo(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "/"},
+		{"/", "/"},
+		{"/terminals", "/terminals"},
+		{"/terminals/0100", "/terminals/0100"},
+		{"/doors?terminal=Langen-AC-0100&group=2", "/doors?terminal=Langen-AC-0100&group=2"},
+		{"https://evil.example/terminals", "/"},
+		{"//evil.example/terminals", "/"},
+		{"/\\evil.example/terminals", "/"},
+		{"/terminals\r\nSet-Cookie: a=b", "/"},
+		{"/terminals\x00bad", "/"},
+		{"/auth", "/"},
+		{"/auth/login", "/"},
+		{"/AUTH/oidc/callback?code=1", "/"},
+		{"/" + strings.Repeat("a", maxReturnToBytes+10), "/"},
+	}
+	for _, tc := range cases {
+		if got := sanitizeReturnTo(tc.in); got != tc.want {
+			t.Errorf("sanitizeReturnTo(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

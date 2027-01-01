@@ -165,6 +165,24 @@ func TestSPNEGOHandlerConformity(t *testing.T) {
 		t.Fatal("expected session cookie on successful SPNEGO login")
 	}
 
+	// 2b. HTML redirect respects sanitized ?next return URL and blocks open redirects.
+	reqHTML := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/spnego?next=/terminals/0100", nil)
+	reqHTML.Header.Set("Authorization", "Negotiate "+base64.StdEncoding.EncodeToString(tok))
+	reqHTML.Header.Set("Accept", "text/html")
+	rrHTML := httptest.NewRecorder()
+	h.HandleNegotiate(rrHTML, reqHTML)
+	if rrHTML.Code != http.StatusFound || rrHTML.Header().Get("Location") != "/terminals/0100" {
+		t.Fatalf("SPNEGO HTML redirect = (%d, %q), want 302 -> /terminals/0100", rrHTML.Code, rrHTML.Header().Get("Location"))
+	}
+	reqHTMLEvil := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/spnego?next=//evil.example/x", nil)
+	reqHTMLEvil.Header.Set("Authorization", "Negotiate "+base64.StdEncoding.EncodeToString(tok))
+	reqHTMLEvil.Header.Set("Accept", "text/html")
+	rrHTMLEvil := httptest.NewRecorder()
+	h.HandleNegotiate(rrHTMLEvil, reqHTMLEvil)
+	if rrHTMLEvil.Code != http.StatusFound || rrHTMLEvil.Header().Get("Location") != "/" {
+		t.Fatalf("SPNEGO HTML open-redirect = (%d, %q), want 302 -> /", rrHTMLEvil.Code, rrHTMLEvil.Header().Get("Location"))
+	}
+
 	// 3. Unauthorized role -> 403; AD error -> 503; verifier error -> 401; oversized -> 400.
 	authorizer.role = RoleNone
 	rr403 := httptest.NewRecorder()

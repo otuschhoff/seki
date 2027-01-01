@@ -62,71 +62,73 @@ describe('Role-gating in views', () => {
     document.body.innerHTML = '';
   });
 
-  it('hides Reset Terminal for viewer and renders it for admin', () => {
-    const viewerEl = document.createElement('div');
-    document.body.appendChild(viewerEl);
-    const viewerComp = mount(TerminalsView, {
-      target: viewerEl,
-      props: {
-        terminals: [sampleTerminal],
-        selectedId: '0000',
-        isAdmin: false,
-        onSelect: vi.fn(),
-        onProbe: vi.fn().mockResolvedValue([]),
-        onReset: vi.fn().mockResolvedValue(undefined),
-        onRefresh: vi.fn()
-      }
-    });
-    expect(viewerEl.querySelector('[data-testid="reset-terminal-btn"]')).toBeNull();
-    unmount(viewerComp);
+  it('gates Reset vs Edit/Delete/Add Terminal across viewer, operator, and admin roles', () => {
+    const mountTerm = (isAdmin: boolean, isOperator: boolean) => {
+      const el = document.createElement('div');
+      document.body.appendChild(el);
+      const comp = mount(TerminalsView, {
+        target: el,
+        props: {
+          terminals: [sampleTerminal],
+          selectedId: '0000',
+          isAdmin,
+          isOperator,
+          onSelect: vi.fn(),
+          onProbe: vi.fn().mockResolvedValue([]),
+          onReset: vi.fn().mockResolvedValue(undefined),
+          onRefresh: vi.fn()
+        }
+      });
+      return { el, comp };
+    };
 
-    const adminEl = document.createElement('div');
-    document.body.appendChild(adminEl);
-    const adminComp = mount(TerminalsView, {
-      target: adminEl,
-      props: {
-        terminals: [sampleTerminal],
-        selectedId: '0000',
-        isAdmin: true,
-        onSelect: vi.fn(),
-        onProbe: vi.fn().mockResolvedValue([]),
-        onReset: vi.fn().mockResolvedValue(undefined),
-        onRefresh: vi.fn()
-      }
-    });
-    expect(adminEl.querySelector('[data-testid="reset-terminal-btn"]')).not.toBeNull();
-    unmount(adminComp);
+    const viewer = mountTerm(false, false);
+    expect(viewer.el.querySelector('[data-testid="reset-terminal-btn"]')).toBeNull();
+    expect(viewer.el.querySelector('[data-testid="add-terminal-btn"]')).toBeNull();
+    expect(viewer.el.querySelector('[data-testid="edit-terminal-btn"]')).toBeNull();
+    expect(viewer.el.querySelector('[data-testid="delete-terminal-btn"]')).toBeNull();
+    unmount(viewer.comp);
+
+    const operator = mountTerm(false, true);
+    expect(operator.el.querySelector('[data-testid="reset-terminal-btn"]')).not.toBeNull();
+    expect(operator.el.querySelector('[data-testid="add-terminal-btn"]')).toBeNull();
+    expect(operator.el.querySelector('[data-testid="edit-terminal-btn"]')).toBeNull();
+    expect(operator.el.querySelector('[data-testid="delete-terminal-btn"]')).toBeNull();
+    unmount(operator.comp);
+
+    const admin = mountTerm(true, true);
+    expect(admin.el.querySelector('[data-testid="reset-terminal-btn"]')).not.toBeNull();
+    expect(admin.el.querySelector('[data-testid="add-terminal-btn"]')).not.toBeNull();
+    expect(admin.el.querySelector('[data-testid="edit-terminal-btn"]')).not.toBeNull();
+    expect(admin.el.querySelector('[data-testid="delete-terminal-btn"]')).not.toBeNull();
+    unmount(admin.comp);
   });
 
-  it('hides Trigger Sync Now for viewer and renders it for admin', () => {
-    const viewerEl = document.createElement('div');
-    document.body.appendChild(viewerEl);
-    const viewerComp = mount(DatabaseView, {
-      target: viewerEl,
-      props: {
-        config: sampleDBConfig,
-        health: sampleDBHealth,
-        isAdmin: false,
-        onTriggerSync: vi.fn().mockResolvedValue(undefined),
-        onRefresh: vi.fn()
+  it('hides Trigger Sync Now for viewer and renders it for operator and admin', () => {
+    for (const tc of [
+      { isAdmin: false, isOperator: false, want: false },
+      { isAdmin: false, isOperator: true, want: true },
+      { isAdmin: true, isOperator: true, want: true }
+    ]) {
+      const el = document.createElement('div');
+      document.body.appendChild(el);
+      const comp = mount(DatabaseView, {
+        target: el,
+        props: {
+          config: sampleDBConfig,
+          health: sampleDBHealth,
+          isAdmin: tc.isAdmin,
+          isOperator: tc.isOperator,
+          onTriggerSync: vi.fn().mockResolvedValue(undefined),
+          onRefresh: vi.fn()
+        }
+      });
+      if (tc.want) {
+        expect(el.querySelector('[data-testid="trigger-sync-btn"]')).not.toBeNull();
+      } else {
+        expect(el.querySelector('[data-testid="trigger-sync-btn"]')).toBeNull();
       }
-    });
-    expect(viewerEl.querySelector('[data-testid="trigger-sync-btn"]')).toBeNull();
-    unmount(viewerComp);
-
-    const adminEl = document.createElement('div');
-    document.body.appendChild(adminEl);
-    const adminComp = mount(DatabaseView, {
-      target: adminEl,
-      props: {
-        config: sampleDBConfig,
-        health: sampleDBHealth,
-        isAdmin: true,
-        onTriggerSync: vi.fn().mockResolvedValue(undefined),
-        onRefresh: vi.fn()
-      }
-    });
-    expect(adminEl.querySelector('[data-testid="trigger-sync-btn"]')).not.toBeNull();
-    unmount(adminComp);
+      unmount(comp);
+    }
   });
 });

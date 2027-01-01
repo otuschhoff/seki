@@ -202,11 +202,13 @@ session:
 auth:
   mode: "oidc"                           # "oidc", "spnego", or "oidc+spnego"
   oidc:
+    tenant_id: "<entra-tenant-id>"       # optional shorthand; derives issuer_url if issuer_url is omitted
     issuer_url: "https://login.microsoftonline.com/<tenant-id>/v2.0"
     client_id: "<app-registration-client-id>"
     client_secret_env: "SEKIWEB_OIDC_CLIENT_SECRET"
     redirect_path: "/auth/oidc/callback"
-    admin_roles: ["Seki.Admin"]          # Entra App Roles (or group IDs if group_claim set)
+    admin_roles: ["Seki.Admin"]          # Entra App Roles or group IDs
+    operator_roles: ["Seki.Operator"]
     viewer_roles: ["Seki.Viewer"]
   spnego:
     enabled: false
@@ -214,6 +216,7 @@ auth:
     keytab_file: "/etc/seki/sekiweb-http.keytab"
     domain: "corp.example.com"
     admin_groups: ["CN=GG-Seki-Admins,OU=Groups,DC=corp,DC=example,DC=com"]
+    operator_groups: ["CN=GG-Seki-Operators,OU=Groups,DC=corp,DC=example,DC=com"]
     viewer_groups: ["CN=GG-Seki-Viewers,OU=Groups,DC=corp,DC=example,DC=com"]
 logging:
   level: "info"
@@ -229,7 +232,8 @@ logging:
 - `external_url` must parse as `https://` (or `http://` only when
   `allow_insecure_http == true`) with no trailing slash or query/fragment.
 - `auth.mode` must be `"oidc"`, `"spnego"`, or `"oidc+spnego"`; at least one
-  role mapping (`admin_roles`/`viewer_roles` or `admin_groups`/`viewer_groups`)
+  role mapping (`admin_roles`/`operator_roles`/`viewer_roles` or
+  `admin_groups`/`operator_groups`/`viewer_groups`)
   must be non-empty. Never allow an unauthenticated mode in production config.
 - Secrets (`client_secret`) are loaded from environment variables (never
   serialized in logs or API responses).
@@ -243,8 +247,9 @@ type Role uint8
 
 const (
     RoleNone Role = iota
-    RoleViewer // GET /api/v1/* + SSE /api/v1/events + POST /api/v1/terminals/probe (optional read-only)
-    RoleAdmin  // All RoleViewer permissions + mutations, resets, syncs, recorder/audit toggles
+    RoleViewer   // GET /api/v1/* + SSE /api/v1/events + POST /api/v1/export + POST /api/v1/terminals/probe
+    RoleOperator // RoleViewer + pending approve/reject/baseline, terminal reset, DB sync, manual job trigger
+    RoleAdmin    // RoleOperator + global mode switch, config CRUD, job/audit/recorder config, support bundle
 )
 
 type Identity struct {
@@ -261,22 +266,26 @@ type Identity struct {
 
 #### Entra ID OIDC Flow (`web/auth/oidc.go`)
 
-1. `GET /auth/login` generates cryptographic `state` (32 B random), `nonce`
-   (32 B random), and PKCE `code_verifier` (S256), stores them in a bounded
-   short-TTL (5 min) server-side login-state map keyed by an `HttpOnly`
-   `SameSite=Lax` cookie, and redirects to Entra's `authorization_endpoint`
-   discovered from `<issuer_url>/.well-known/openid-configuration` (cached with
+1. `GET /auth/login?next=<relative-path>` generates cryptographic `state` (32 B
+   random), `nonce` (32 B random), and PKCE `code_verifier` (S256), sanitizes
+   `next` strictly to a same-origin relative path (blocking open redirects and
+   `/auth/*` loops), stores them in a bounded short-TTL (5 min) server-side
+   login-state map keyed by an `HttpOnly` `SameSite=Lax` cookie
+   (`__Host-seki_oidc_bind` under TLS), and redirects to Entra's
+   `authorization_endpoint` discovered from
+   `<issuer_url>/.well-known/openid-configuration` (cached with throttled
    refresh on unknown `kid`).
 2. `GET /auth/oidc/callback` verifies `state`, exchanges `code` + `code_verifier`
    at `token_endpoint` using `http.Client` with explicit timeout, verifies ID
    token signature (RS256 against cached JWKS), `iss`, `aud == client_id`,
    `exp`/`nbf` (with bounded clock skew), and `nonce`.
-3. Maps Entra `roles` claim (App Roles: `Seki.Admin` > `Seki.Viewer`) into
-   `Role`. Users with neither role receive `403 Forbidden` (no session minted).
+3. Maps Entra `roles`/`groups` claims (`Seki.Admin` > `Seki.Operator` >
+   `Seki.Viewer`) into `Role`. Users with no matching role receive `403
+   Forbidden` (no session minted).
 4. Mints a 32-byte random opaque session token (`crypto/rand`), stores the
    `Identity` in the bounded server-side session store (LRU eviction at
    `max_sessions`), sets `HttpOnly; Secure; SameSite=Lax; Path=/`, and
-   redirects to `/`.
+   redirects to the sanitized `next` return URL (default `/`).
 5. `POST /auth/logout` deletes the server-side session and expires the cookie.
 
 #### On-Prem AD Kerberos SPNEGO Flow (`web/auth/spnego.go`)
@@ -285,11 +294,14 @@ type Identity struct {
    responds `401 Unauthorized` with `WWW-Authenticate: Negotiate`.
 2. Validates the incoming SPNEGO/Kerberos AP-REQ token against the configured
    keytab & `service_principal` via `adkit` (`kerberos.NewAcceptor` / replay
-   cache), rejecting tokens > 64 KiB fail-closed.
+   cache), rejecting tokens > 64 KiB and NTLM tokens fail-closed.
 3. Resolves the authenticated principal's transitive group membership via
-   `adkit` (`directory.ReadTokenGroups` / `ldap.MatchingRuleInChain`, cached
-   with short TTL e.g. 2 min) against `admin_groups` and `viewer_groups`.
-4. Mints the identical server-side session cookie as OIDC and redirects to `/`.
+   `adkit` (`ldap.MatchingRuleInChain`, cached with short TTL e.g. 2 min)
+   against `admin_groups`, `operator_groups`, and `viewer_groups`.
+4. Mints the identical server-side session cookie as OIDC, returns JSON
+   `Identity` for in-page `Accept: application/json` SPA requests (retaining
+   the current browser URL without navigation), or redirects HTML browsers to
+   the sanitized `next` return URL (default `/`).
 
 #### HTTP Security Middleware (`web/server.go`)
 

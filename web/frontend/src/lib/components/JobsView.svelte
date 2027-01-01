@@ -8,10 +8,13 @@
 
   interface Props {
     isAdmin: boolean;
+    isOperator?: boolean;
     onNotify: (tone: 'ok' | 'error', text: string) => void;
   }
 
-  let { isAdmin, onNotify }: Props = $props();
+  let { isAdmin, isOperator = false, onNotify }: Props = $props();
+
+  const canOperate = $derived(isOperator || isAdmin);
 
   let jobs = $state<JobStatus[]>([]);
   let loading = $state(false);
@@ -72,7 +75,7 @@
   }
 
   async function runJob(id: string, dryRun?: boolean) {
-    if (!isAdmin) return;
+    if (!canOperate) return;
     busyId = id;
     try {
       const run = await api.triggerJob(id, dryRun);
@@ -246,6 +249,8 @@
               >
                 <FlaskConical class="h-3 w-3" /> {j.dry_run ? 'Exit Dry-Run' : 'Set Dry-Run'}
               </button>
+            {/if}
+            {#if canOperate}
               <button
                 type="button"
                 disabled={busyId === j.id || j.running}
@@ -262,6 +267,8 @@
               >
                 <Play class="h-3 w-3" /> Run Now
               </button>
+            {/if}
+            {#if isAdmin}
               <button
                 type="button"
                 onclick={() => openEditor(j)}
