@@ -54,10 +54,12 @@ const (
 	// DefaultInsecureCookieName is the fallback cookie name when allow_insecure_http is true.
 	DefaultInsecureCookieName = "seki_session"
 
-	maxConfigFileBytes = 4 << 20 // 4 MiB safety cap for sekiweb config files
-	maxTCPPort         = 65535
-	defaultLogLevel    = "info"
-	defaultLogFormat   = "json"
+	maxConfigFileBytes    = 4 << 20 // 4 MiB safety cap for sekiweb config files
+	maxTCPPort            = 65535
+	defaultLogLevel       = "info"
+	defaultLogFormat      = "json"
+	minRotatedPasswordLen = 12
+	maxRotatedPasswordLen = 128
 )
 
 // Config configures the standalone sekiweb HTTP/TLS server, auth providers,
@@ -88,11 +90,30 @@ type SessionConfig struct {
 	CookieName  string          `json:"cookie_name,omitempty"`
 }
 
-// AuthConfig configures Entra ID OIDC and/or AD Kerberos SPNEGO authentication.
+// AuthConfig configures Entra ID OIDC and/or AD Kerberos SPNEGO authentication
+// plus optional automatic RFC 3244 principal password & keytab rotation.
 type AuthConfig struct {
-	Mode   AuthMode     `json:"mode"`
-	OIDC   OIDCConfig   `json:"oidc"`
-	SPNEGO SPNEGOConfig `json:"spnego"`
+	Mode           AuthMode             `json:"mode"`
+	OIDC           OIDCConfig           `json:"oidc"`
+	SPNEGO         SPNEGOConfig         `json:"spnego"`
+	KeytabRotation KeytabRotationConfig `json:"keytab_rotation,omitzero"`
+}
+
+// KeytabRotationConfig configures automatic and on-demand RFC 3244 (kpasswd)
+// principal password and keytab rotation via adkit. When enabled, the keytab's
+// parent directory must be writable by the seki service account for atomic
+// rename and <keytab>.lock advisory locking.
+type KeytabRotationConfig struct {
+	Enabled             bool            `json:"enabled,omitempty"`
+	Domain              string          `json:"domain,omitempty"`
+	KeytabFile          string          `json:"keytab_file,omitempty"`
+	Principal           string          `json:"principal,omitempty"`
+	Interval            config.Duration `json:"interval,omitempty"`
+	PasswordLength      int             `json:"password_length,omitempty"`
+	RetainPreviousKVNOs int             `json:"retain_previous_kvnos,omitempty"`
+	DropPreviousKVNOs   bool            `json:"drop_previous_kvnos,omitempty"`
+	AdditionalSPNs      []string        `json:"additional_spns,omitempty"`
+	Strict              bool            `json:"strict,omitempty"`
 }
 
 // OIDCConfig configures Microsoft Entra ID OIDC (Authorization Code + PKCE).
@@ -350,18 +371,94 @@ func (c Config) validateSession() error {
 func (c Config) validateAuth() error {
 	switch c.Auth.Mode {
 	case AuthModeOIDC:
-		return validateOIDCConfig(c.Auth.OIDC)
+		if err := validateOIDCConfig(c.Auth.OIDC); err != nil {
+			return err
+		}
 	case AuthModeSPNEGO:
-		return validateSPNEGOConfig(c.Auth.SPNEGO)
+		if err := validateSPNEGOConfig(c.Auth.SPNEGO); err != nil {
+			return err
+		}
 	case AuthModeOIDCAndSPNEGO:
 		if err := validateOIDCConfig(c.Auth.OIDC); err != nil {
 			return err
 		}
-		return validateSPNEGOConfig(c.Auth.SPNEGO)
+		if err := validateSPNEGOConfig(c.Auth.SPNEGO); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("invalid auth.mode %q (want %q, %q, or %q)",
 			c.Auth.Mode, AuthModeOIDC, AuthModeSPNEGO, AuthModeOIDCAndSPNEGO)
 	}
+	return c.validateKeytabRotation()
+}
+
+// EffectiveKeytabRotation resolves keytab rotation settings by inheriting
+// unspecified keytab_file, domain, and SPNEGO service_principal from
+// auth.spnego so operators do not need to duplicate values.
+func (c Config) EffectiveKeytabRotation() KeytabRotationConfig {
+	kr := c.Auth.KeytabRotation
+	kr.KeytabFile = strings.TrimSpace(kr.KeytabFile)
+	if kr.KeytabFile == "" {
+		kr.KeytabFile = strings.TrimSpace(c.Auth.SPNEGO.KeytabFile)
+	}
+	kr.Domain = strings.TrimSpace(kr.Domain)
+	if kr.Domain == "" {
+		kr.Domain = strings.TrimSpace(c.Auth.SPNEGO.Domain)
+	}
+	kr.Principal = strings.TrimSpace(kr.Principal)
+
+	seen := make(map[string]struct{}, len(kr.AdditionalSPNs)+1)
+	if kr.Principal != "" {
+		seen[strings.ToLower(kr.Principal)] = struct{}{}
+	}
+	spns := make([]string, 0, len(kr.AdditionalSPNs)+1)
+	addSPN := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		key := strings.ToLower(s)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		spns = append(spns, s)
+	}
+	for _, s := range kr.AdditionalSPNs {
+		addSPN(s)
+	}
+	spnegoActive := c.Auth.Mode == AuthModeSPNEGO || c.Auth.Mode == AuthModeOIDCAndSPNEGO
+	if spnegoActive &&
+		strings.TrimSpace(c.Auth.SPNEGO.KeytabFile) != "" &&
+		strings.TrimSpace(c.Auth.SPNEGO.KeytabFile) == kr.KeytabFile {
+		addSPN(c.Auth.SPNEGO.ServicePrincipal)
+	}
+	kr.AdditionalSPNs = spns
+	return kr
+}
+
+func (c Config) validateKeytabRotation() error {
+	kr := c.EffectiveKeytabRotation()
+	if kr.Interval < 0 || kr.PasswordLength < 0 || kr.RetainPreviousKVNOs < 0 {
+		return errors.New("auth.keytab_rotation interval, password_length, and retain_previous_kvnos must be non-negative")
+	}
+	if kr.DropPreviousKVNOs && kr.RetainPreviousKVNOs > 0 {
+		return errors.New("auth.keytab_rotation cannot combine drop_previous_kvnos with retain_previous_kvnos > 0")
+	}
+	if kr.PasswordLength != 0 && (kr.PasswordLength < minRotatedPasswordLen || kr.PasswordLength > maxRotatedPasswordLen) {
+		return fmt.Errorf("auth.keytab_rotation.password_length must be between %d and %d",
+			minRotatedPasswordLen, maxRotatedPasswordLen)
+	}
+	if !kr.Enabled {
+		return nil
+	}
+	if kr.KeytabFile == "" || strings.ContainsRune(kr.KeytabFile, '\x00') {
+		return errors.New("auth.keytab_rotation requires a valid keytab_file (or auth.spnego.keytab_file)")
+	}
+	if kr.Domain == "" {
+		return errors.New("auth.keytab_rotation requires domain (or auth.spnego.domain)")
+	}
+	return nil
 }
 
 func validateOIDCConfig(o OIDCConfig) error {

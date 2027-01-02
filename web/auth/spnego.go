@@ -374,6 +374,8 @@ func (h *SPNEGOHandler) writeNegotiateSuccess(
 type ADGroupAuthorizerOptions struct {
 	Domain         string
 	KeytabFile     string
+	Principal      string
+	Rotation       KeytabRotationOptions
 	AdminGroups    []string
 	OperatorGroups []string
 	ViewerGroups   []string
@@ -424,11 +426,7 @@ func NewADGroupAuthorizer(opts ADGroupAuthorizerOptions) (*ADGroupAuthorizer, er
 		Domain:      strings.TrimSpace(opts.Domain),
 		ReadProfile: adclient.BulkReadProfile(),
 	}
-	credCfg := adcli.CredentialConfig{
-		Keytab:               strings.TrimSpace(opts.KeytabFile),
-		AllowFallback:        true,
-		InferKeytabPrincipal: true,
-	}
+	credCfg := buildAdcliCredentialConfig(opts.KeytabFile, opts.Principal, opts.Rotation)
 	cli, err := clientCfg.Open(credCfg)
 	if err != nil {
 		return nil, fmt.Errorf("open AD client for SPNEGO RBAC: %w", err)
@@ -440,6 +438,52 @@ func NewADGroupAuthorizer(opts ADGroupAuthorizerOptions) (*ADGroupAuthorizer, er
 		cache:    make(map[string]cachedADAuth),
 		inFlight: make(map[string]*adAuthFlight),
 	}, nil
+}
+
+// StartPasswordRotation starts adkit's managed background keytab rotation loop
+// on the underlying AD client (drained cleanly by [ADGroupAuthorizer.Close]).
+func (a *ADGroupAuthorizer) StartPasswordRotation() error {
+	if a == nil || a.client == nil {
+		return adkrb.ErrPasswordRotationUnsupported
+	}
+	if err := a.client.StartPasswordRotation(); err != nil {
+		return fmt.Errorf("start AD keytab password rotation: %w", err)
+	}
+	return nil
+}
+
+// RotatePassword forces an immediate RFC 3244 kpasswd rotation of the service
+// principal and any configured additional SPNs in the shared keytab.
+func (a *ADGroupAuthorizer) RotatePassword(ctx context.Context) (adkrb.RotationResult, error) {
+	if a == nil || a.client == nil {
+		return adkrb.RotationResult{}, adkrb.ErrPasswordRotationUnsupported
+	}
+	res, err := a.client.RotatePassword(ctx)
+	if err != nil {
+		return adkrb.RotationResult{}, fmt.Errorf("rotate keytab password: %w", err)
+	}
+	return res, nil
+}
+
+// RotatePasswordIfDue checks the keytab age against its rotation interval and
+// rotates only when due.
+func (a *ADGroupAuthorizer) RotatePasswordIfDue(ctx context.Context) (adkrb.RotationResult, error) {
+	if a == nil || a.client == nil {
+		return adkrb.RotationResult{}, adkrb.ErrPasswordRotationUnsupported
+	}
+	res, err := a.client.RotatePasswordIfDue(ctx)
+	if err != nil {
+		return adkrb.RotationResult{}, fmt.Errorf("check/rotate keytab password: %w", err)
+	}
+	return res, nil
+}
+
+// RotationStatus returns detached, non-secret keytab rotation diagnostics.
+func (a *ADGroupAuthorizer) RotationStatus() adkrb.RotationStatus {
+	if a == nil || a.client == nil {
+		return adkrb.RotationStatus{}
+	}
+	return a.client.RotationStatus()
 }
 
 // Authorize resolves principal's enabled AD user object and checks transitive
@@ -615,16 +659,31 @@ type KeytabNegotiateVerifier struct {
 	acceptor *adkrb.Acceptor
 }
 
-// NewKeytabNegotiateVerifier loads and validates keytabPath via adkit.
+// NewKeytabNegotiateVerifier loads and validates keytabPath via adkit with
+// automatic keytab hot-reloading enabled so rotated keytabs take effect without
+// restarting sekiweb.
 func NewKeytabNegotiateVerifier(keytabPath, servicePrincipal string) (*KeytabNegotiateVerifier, error) {
 	acc, err := adkrb.NewAcceptor(adkrb.AcceptorOptions{
 		Keytab:           keytabPath,
 		ServicePrincipal: servicePrincipal,
+		AutoReload:       true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init SPNEGO keytab acceptor: %w", err)
 	}
 	return &KeytabNegotiateVerifier{acceptor: acc}, nil
+}
+
+// Reload immediately refreshes the in-memory SPNEGO service keytab from disk
+// (preserving the previous valid keytab if reload fails).
+func (v *KeytabNegotiateVerifier) Reload() error {
+	if v == nil || v.acceptor == nil {
+		return nil
+	}
+	if err := v.acceptor.Reload(); err != nil {
+		return fmt.Errorf("reload SPNEGO service keytab: %w", err)
+	}
+	return nil
 }
 
 // VerifyNegotiate validates a Kerberos AP-REQ mechToken via adkit's acceptor

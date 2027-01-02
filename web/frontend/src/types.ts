@@ -34,6 +34,34 @@ export interface AuthProviders {
   spnego: boolean;
 }
 
+export interface KeytabRotationSummary {
+  enabled: boolean;
+  configured: boolean;
+  background?: boolean;
+  principal?: string;
+  realm?: string;
+  current_kvno?: number;
+  interval?: string;
+  key_timestamp?: string;
+  next_rotation_at?: string;
+  last_rotated_at?: string;
+  last_attempt_at?: string;
+  last_error?: string;
+  additional_spns?: string[];
+}
+
+export interface KeytabRotateResponse {
+  rotated: boolean;
+  principal: string;
+  realm: string;
+  previous_kvno: number;
+  new_kvno: number;
+  rotated_at: string;
+  kpasswd_server?: string;
+  reload_warning?: string;
+  keytab_rotation: KeytabRotationSummary;
+}
+
 export interface PingResponse {
   status: string;
   version: string;

@@ -37,6 +37,7 @@
     DBHealthResponse,
     DoorInfo,
     Identity,
+    KeytabRotationSummary,
     NavSection,
     Order,
     PingResponse,
@@ -80,6 +81,7 @@
   let orders = $state<Order[]>([]);
   let dbConfig = $state<DBConfigResponse | null>(null);
   let dbHealth = $state<DBHealthResponse | null>(null);
+  let keytabRotation = $state<KeytabRotationSummary | null>(null);
 
   let events = $state<DaemonEvent[]>([]);
   let streamState = $state<'connecting' | 'connected' | 'disconnected'>('disconnected');
@@ -87,6 +89,7 @@
   let busyProbe = $state(false);
   let busySync = $state(false);
   let busyBundle = $state(false);
+  let busyKeytabRotate = $state(false);
   let pendingModeTarget = $state<TerminalMode | null>(null);
   let busyMode = $state(false);
   let toasts = $state<ToastMessage[]>([]);
@@ -155,7 +158,8 @@
       api.badges(),
       api.orders(),
       api.dbConfig(),
-      api.dbHealth()
+      api.dbHealth(),
+      api.keytabRotation()
     ]);
     if (results[0].status === 'fulfilled') ping = results[0].value;
     if (results[1].status === 'fulfilled') terminals = results[1].value;
@@ -165,6 +169,7 @@
     if (results[5].status === 'fulfilled') orders = results[5].value;
     if (results[6].status === 'fulfilled') dbConfig = results[6].value;
     if (results[7].status === 'fulfilled') dbHealth = results[7].value;
+    if (results[8].status === 'fulfilled') keytabRotation = results[8].value;
   }
 
   async function handleAuthenticated(id: Identity) {
@@ -297,6 +302,23 @@
       notify('error', err instanceof Error ? err.message : 'Failed to download diagnostic bundle');
     } finally {
       busyBundle = false;
+    }
+  }
+
+  async function handleRotateKeytab() {
+    busyKeytabRotate = true;
+    try {
+      const res = await api.rotateKeytab();
+      keytabRotation = res.keytab_rotation;
+      if (res.reload_warning) {
+        notify('warn', `Keytab rotated (KVNO ${res.previous_kvno} -> ${res.new_kvno}), reload warning: ${res.reload_warning}`);
+      } else {
+        notify('ok', `Keytab rotated for ${res.principal}@${res.realm} (KVNO ${res.previous_kvno} -> ${res.new_kvno}).`);
+      }
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Keytab rotation failed');
+    } finally {
+      busyKeytabRotate = false;
     }
   }
 
@@ -518,14 +540,17 @@
             {dbHealth}
             {orders}
             {events}
+            {keytabRotation}
             {isAdmin}
             {isOperator}
             {busyProbe}
             {busySync}
             {busyBundle}
+            {busyKeytabRotate}
             onProbeAll={() => void handleProbe()}
             onTriggerSync={() => void handleTriggerSync()}
             onDownloadBundle={() => void handleDownloadBundle()}
+            onRotateKeytab={() => void handleRotateKeytab()}
             onRefresh={() => void refreshAll()}
           />
         {:else if activeSection === 'user-trace'}

@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
@@ -93,29 +94,33 @@ var _ ControlClient = (*control.Client)(nil)
 
 // ServerOptions configures [NewServer].
 type ServerOptions struct {
-	Config   Config
-	Control  ControlClient
-	Assets   fs.FS
-	Version  string
-	Logger   *slog.Logger
-	Sessions *auth.SessionStore
-	OIDC     *auth.OIDCHandler
-	SPNEGO   *auth.SPNEGOHandler
+	Config        Config
+	Control       ControlClient
+	Assets        fs.FS
+	Version       string
+	Logger        *slog.Logger
+	Sessions      *auth.SessionStore
+	OIDC          *auth.OIDCHandler
+	SPNEGO        *auth.SPNEGOHandler
+	KeytabRotator auth.KeytabRotator
+	ReloadKeytab  func() error
 }
 
 // Server serves the sekiweb HTTPS BFF API, authentication endpoints, SSE event
 // bridge, and embedded Svelte SPA.
 type Server struct {
-	cfg      Config
-	control  ControlClient
-	assets   fs.FS
-	version  string
-	logger   *slog.Logger
-	sessions *auth.SessionStore
-	oidc     *auth.OIDCHandler
-	spnego   *auth.SPNEGOHandler
-	sseSem   chan struct{}
-	closers  []func(context.Context) error
+	cfg          Config
+	control      ControlClient
+	assets       fs.FS
+	version      string
+	logger       *slog.Logger
+	sessions     *auth.SessionStore
+	oidc         *auth.OIDCHandler
+	spnego       *auth.SPNEGOHandler
+	rotator      auth.KeytabRotator
+	reloadKeytab func() error
+	sseSem       chan struct{}
+	closers      []func(context.Context) error
 }
 
 // NewServer validates opts and constructs a ready-to-serve [*Server].
@@ -148,72 +153,163 @@ func NewServer(ctx context.Context, opts ServerOptions) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:      cfg,
-		control:  opts.Control,
-		assets:   assets,
-		version:  opts.Version,
-		logger:   logger.With("component", "sekiweb"),
-		sessions: sessions,
-		oidc:     opts.OIDC,
-		spnego:   opts.SPNEGO,
-		sseSem:   make(chan struct{}, maxSSESubscribers),
+		cfg:          cfg,
+		control:      opts.Control,
+		assets:       assets,
+		version:      opts.Version,
+		logger:       logger.With("component", "sekiweb"),
+		sessions:     sessions,
+		oidc:         opts.OIDC,
+		spnego:       opts.SPNEGO,
+		rotator:      opts.KeytabRotator,
+		reloadKeytab: opts.ReloadKeytab,
+		sseSem:       make(chan struct{}, maxSSESubscribers),
 	}
-	if err := s.initAuthProviders(); err != nil {
+	if err := s.initAuthProviders(ctx); err != nil {
 		_ = s.Close(context.WithoutCancel(ctx))
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Server) initAuthProviders() error {
+// BuildKeytabRotationOptions converts a resolved [KeytabRotationConfig] into
+// [auth.KeytabRotationOptions].
+func BuildKeytabRotationOptions(kr KeytabRotationConfig, background bool) auth.KeytabRotationOptions {
+	return auth.KeytabRotationOptions{
+		Enabled:             kr.Enabled,
+		Principal:           kr.Principal,
+		Interval:            kr.Interval.Std(),
+		Background:          background,
+		Strict:              kr.Strict,
+		PasswordLength:      kr.PasswordLength,
+		RetainPreviousKVNOs: kr.RetainPreviousKVNOs,
+		DropPreviousKVNOs:   kr.DropPreviousKVNOs,
+		AdditionalSPNs:      kr.AdditionalSPNs,
+	}
+}
+
+func (s *Server) initAuthProviders(ctx context.Context) error {
 	wantOIDC := s.cfg.Auth.Mode == AuthModeOIDC || s.cfg.Auth.Mode == AuthModeOIDCAndSPNEGO
 	wantSPNEGO := s.cfg.Auth.Mode == AuthModeSPNEGO || s.cfg.Auth.Mode == AuthModeOIDCAndSPNEGO
 
 	if wantOIDC && s.oidc == nil {
-		secret := ""
-		if envName := strings.TrimSpace(s.cfg.Auth.OIDC.ClientSecretEnv); envName != "" {
-			secret = strings.TrimSpace(os.Getenv(envName))
+		if err := s.initOIDCProvider(); err != nil {
+			return err
 		}
-		h, err := auth.NewOIDCHandler(auth.OIDCOptions{
-			IssuerURL:     s.cfg.Auth.OIDC.IssuerURL,
-			ClientID:      s.cfg.Auth.OIDC.ClientID,
-			ClientSecret:  secret,
-			RedirectURL:   s.cfg.ExternalURL + s.cfg.Auth.OIDC.RedirectPath,
-			AdminRoles:    s.cfg.Auth.OIDC.AdminRoles,
-			OperatorRoles: s.cfg.Auth.OIDC.OperatorRoles,
-			ViewerRoles:   s.cfg.Auth.OIDC.ViewerRoles,
-			SecureCookie:  !s.cfg.TLS.AllowInsecureHTTP,
-		}, s.sessions)
-		if err != nil {
-			return fmt.Errorf("init OIDC handler: %w", err)
-		}
-		s.oidc = h
 	}
+
+	kr := s.cfg.EffectiveKeytabRotation()
+	rotOpts := BuildKeytabRotationOptions(kr, true)
+	spnegoSharesRotationKeytab := wantSPNEGO &&
+		kr.Enabled &&
+		strings.TrimSpace(s.cfg.Auth.SPNEGO.KeytabFile) == kr.KeytabFile
+
+	ownedRotator := false
 	if wantSPNEGO && s.spnego == nil {
-		verifier, err := auth.NewKeytabNegotiateVerifier(s.cfg.Auth.SPNEGO.KeytabFile, s.cfg.Auth.SPNEGO.ServicePrincipal)
+		attached, err := s.initSPNEGOProvider(kr, rotOpts, spnegoSharesRotationKeytab)
 		if err != nil {
-			return fmt.Errorf("init SPNEGO verifier: %w", err)
+			return err
 		}
-		s.closers = append(s.closers, func(context.Context) error { return verifier.Close() })
-
-		authorizer, err := auth.NewADGroupAuthorizer(auth.ADGroupAuthorizerOptions{
-			Domain:         s.cfg.Auth.SPNEGO.Domain,
-			KeytabFile:     s.cfg.Auth.SPNEGO.KeytabFile,
-			AdminGroups:    s.cfg.Auth.SPNEGO.AdminGroups,
-			OperatorGroups: s.cfg.Auth.SPNEGO.OperatorGroups,
-			ViewerGroups:   s.cfg.Auth.SPNEGO.ViewerGroups,
-		})
-		if err != nil {
-			return fmt.Errorf("init SPNEGO AD authorizer: %w", err)
-		}
-		s.closers = append(s.closers, authorizer.Close)
-
-		h, err := auth.NewSPNEGOHandler(verifier, authorizer, s.sessions)
-		if err != nil {
-			return fmt.Errorf("init SPNEGO handler: %w", err)
-		}
-		s.spnego = h
+		ownedRotator = attached
 	}
+
+	return s.initKeytabRotator(ctx, kr, rotOpts, ownedRotator)
+}
+
+func (s *Server) initOIDCProvider() error {
+	secret := ""
+	if envName := strings.TrimSpace(s.cfg.Auth.OIDC.ClientSecretEnv); envName != "" {
+		secret = strings.TrimSpace(os.Getenv(envName))
+	}
+	h, err := auth.NewOIDCHandler(auth.OIDCOptions{
+		IssuerURL:     s.cfg.Auth.OIDC.IssuerURL,
+		ClientID:      s.cfg.Auth.OIDC.ClientID,
+		ClientSecret:  secret,
+		RedirectURL:   s.cfg.ExternalURL + s.cfg.Auth.OIDC.RedirectPath,
+		AdminRoles:    s.cfg.Auth.OIDC.AdminRoles,
+		OperatorRoles: s.cfg.Auth.OIDC.OperatorRoles,
+		ViewerRoles:   s.cfg.Auth.OIDC.ViewerRoles,
+		SecureCookie:  !s.cfg.TLS.AllowInsecureHTTP,
+	}, s.sessions)
+	if err != nil {
+		return fmt.Errorf("init OIDC handler: %w", err)
+	}
+	s.oidc = h
+	return nil
+}
+
+func (s *Server) initSPNEGOProvider(
+	kr KeytabRotationConfig,
+	rotOpts auth.KeytabRotationOptions,
+	shareRotation bool,
+) (bool, error) {
+	verifier, err := auth.NewKeytabNegotiateVerifier(s.cfg.Auth.SPNEGO.KeytabFile, s.cfg.Auth.SPNEGO.ServicePrincipal)
+	if err != nil {
+		return false, fmt.Errorf("init SPNEGO verifier: %w", err)
+	}
+	s.closers = append(s.closers, func(context.Context) error { return verifier.Close() })
+	if s.reloadKeytab == nil {
+		s.reloadKeytab = verifier.Reload
+	}
+
+	authorizerOpts := auth.ADGroupAuthorizerOptions{
+		Domain:         s.cfg.Auth.SPNEGO.Domain,
+		KeytabFile:     s.cfg.Auth.SPNEGO.KeytabFile,
+		Principal:      kr.Principal,
+		AdminGroups:    s.cfg.Auth.SPNEGO.AdminGroups,
+		OperatorGroups: s.cfg.Auth.SPNEGO.OperatorGroups,
+		ViewerGroups:   s.cfg.Auth.SPNEGO.ViewerGroups,
+	}
+	if shareRotation {
+		authorizerOpts.Rotation = rotOpts
+	}
+	authorizer, err := auth.NewADGroupAuthorizer(authorizerOpts)
+	if err != nil {
+		return false, fmt.Errorf("init SPNEGO AD authorizer: %w", err)
+	}
+	s.closers = append(s.closers, authorizer.Close)
+
+	h, err := auth.NewSPNEGOHandler(verifier, authorizer, s.sessions)
+	if err != nil {
+		return false, fmt.Errorf("init SPNEGO handler: %w", err)
+	}
+	s.spnego = h
+	if shareRotation && s.rotator == nil {
+		s.rotator = authorizer
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Server) initKeytabRotator(
+	ctx context.Context,
+	kr KeytabRotationConfig,
+	rotOpts auth.KeytabRotationOptions,
+	ownedRotator bool,
+) error {
+	if kr.Enabled && s.rotator == nil {
+		standalone, err := auth.NewStandaloneKeytabRotator(kr.Domain, kr.KeytabFile, rotOpts)
+		if err != nil {
+			return fmt.Errorf("init standalone keytab rotator: %w", err)
+		}
+		s.closers = append(s.closers, standalone.Close)
+		s.rotator = standalone
+		ownedRotator = true
+	}
+	if !ownedRotator || s.rotator == nil {
+		return nil
+	}
+	if err := s.rotator.StartPasswordRotation(); err != nil {
+		return fmt.Errorf("start background keytab rotation: %w", err)
+	}
+	st := s.rotator.RotationStatus()
+	s.logger.InfoContext(ctx, "adkit automatic principal password/keytab rotation started",
+		"principal", kr.Principal,
+		"domain", kr.Domain,
+		"keytab_file", kr.KeytabFile,
+		"interval", st.Interval.String(),
+		"additional_spns", kr.AdditionalSPNs,
+	)
 	return nil
 }
 
@@ -265,6 +361,8 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	}
 
 	mux.Handle("GET /api/v1/me", viewer(s.handleMe))
+	mux.Handle("GET /api/v1/auth/keytab-rotation", viewer(s.handleGetKeytabRotation))
+	mux.Handle("POST /api/v1/auth/keytab-rotation/rotate", adminMutation(s.handleRotateKeytab))
 	mux.Handle("GET /api/v1/ping", viewer(s.handlePing))
 	mux.Handle("GET /api/v1/mode", viewer(s.handleGetMode))
 	mux.Handle("POST /api/v1/mode", adminMutation(s.handleSetMode))
@@ -461,6 +559,108 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, id)
+}
+
+type keytabRotationSummaryResponse struct {
+	Enabled        bool     `json:"enabled"`
+	Configured     bool     `json:"configured"`
+	Background     bool     `json:"background"`
+	Principal      string   `json:"principal,omitempty"`
+	Realm          string   `json:"realm,omitempty"`
+	CurrentKVNO    uint32   `json:"current_kvno,omitempty"`
+	Interval       string   `json:"interval,omitempty"`
+	KeyTimestamp   string   `json:"key_timestamp,omitempty"`
+	NextRotationAt string   `json:"next_rotation_at,omitempty"`
+	LastRotatedAt  string   `json:"last_rotated_at,omitempty"`
+	LastAttemptAt  string   `json:"last_attempt_at,omitempty"`
+	LastError      string   `json:"last_error,omitempty"`
+	AdditionalSPNs []string `json:"additional_spns,omitempty"`
+}
+
+func (s *Server) keytabRotationSummary() keytabRotationSummaryResponse {
+	kr := s.cfg.EffectiveKeytabRotation()
+	out := keytabRotationSummaryResponse{
+		Enabled:        kr.Enabled && s.rotator != nil,
+		Configured:     kr.Enabled,
+		Principal:      kr.Principal,
+		AdditionalSPNs: kr.AdditionalSPNs,
+	}
+	if s.rotator == nil {
+		return out
+	}
+	st := s.rotator.RotationStatus()
+	out.Enabled = st.Enabled
+	out.Background = st.Background
+	if st.Principal != "" {
+		out.Principal = st.Principal
+	}
+	if st.Realm != "" {
+		out.Realm = st.Realm
+	}
+	out.CurrentKVNO = st.CurrentKVNO
+	if st.Interval > 0 {
+		out.Interval = st.Interval.String()
+	}
+	if !st.KeyTimestamp.IsZero() {
+		out.KeyTimestamp = st.KeyTimestamp.UTC().Format(time.RFC3339)
+		if st.Interval > 0 {
+			out.NextRotationAt = st.KeyTimestamp.Add(st.Interval).UTC().Format(time.RFC3339)
+		}
+	}
+	if !st.LastRotatedAt.IsZero() {
+		out.LastRotatedAt = st.LastRotatedAt.UTC().Format(time.RFC3339)
+	}
+	if !st.LastAttemptAt.IsZero() {
+		out.LastAttemptAt = st.LastAttemptAt.UTC().Format(time.RFC3339)
+	}
+	if st.LastError != nil {
+		out.LastError = st.LastError.Error()
+	}
+	return out
+}
+
+func (s *Server) handleGetKeytabRotation(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.keytabRotationSummary())
+}
+
+func (s *Server) handleRotateKeytab(w http.ResponseWriter, r *http.Request) {
+	if s.rotator == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "keytab password rotation is not enabled")
+		return
+	}
+	actor := actorFromRequest(r)
+	res, err := s.rotator.RotatePassword(r.Context())
+	if err != nil {
+		s.logger.WarnContext(r.Context(), "admin keytab password rotation failed", "actor", actor, "err", err)
+		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	reloadWarning := ""
+	if s.reloadKeytab != nil {
+		if rErr := s.reloadKeytab(); rErr != nil {
+			reloadWarning = rErr.Error()
+			s.logger.WarnContext(r.Context(), "post-rotation SPNEGO acceptor reload failed", "actor", actor, "err", reloadWarning)
+		}
+	}
+	s.logger.InfoContext(r.Context(), "admin rotated principal password and keytab",
+		"actor", actor,
+		"principal", res.Principal,
+		"realm", res.Realm,
+		"previous_kvno", res.PreviousKVNO,
+		"new_kvno", res.NewKVNO,
+		"kpasswd_server", res.KPasswdServer,
+	)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rotated":         res.Rotated,
+		"principal":       res.Principal,
+		"realm":           res.Realm,
+		"previous_kvno":   res.PreviousKVNO,
+		"new_kvno":        res.NewKVNO,
+		"rotated_at":      res.RotatedAt.UTC().Format(time.RFC3339),
+		"kpasswd_server":  res.KPasswdServer,
+		"reload_warning":  reloadWarning,
+		"keytab_rotation": s.keytabRotationSummary(),
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -218,6 +218,11 @@ auth:
     admin_groups: ["CN=GG-Seki-Admins,OU=Groups,DC=corp,DC=example,DC=com"]
     operator_groups: ["CN=GG-Seki-Operators,OU=Groups,DC=corp,DC=example,DC=com"]
     viewer_groups: ["CN=GG-Seki-Viewers,OU=Groups,DC=corp,DC=example,DC=com"]
+  keytab_rotation:
+    enabled: true
+    principal: "svc_sekiweb"             # defaults to keytab inference; inherits domain, keytab_file, and SPNEGO SPN
+    interval: "720h"                     # default 30d (adkit.DefaultPasswordRotationInterval)
+    retain_previous_kvnos: 1             # keeps prior KVNO for in-flight tickets
 logging:
   level: "info"
   format: "json"

@@ -234,3 +234,62 @@ func TestWebConfigValidateConformity(t *testing.T) {
 		})
 	}
 }
+
+func TestKeytabRotationConfigInheritanceAndValidation(t *testing.T) {
+	t.Parallel()
+
+	// EffectiveKeytabRotation inherits domain, keytab_file, and merges SPNEGO service_principal cleanly.
+	cfg := DefaultConfig()
+	cfg.Auth.Mode = AuthModeOIDCAndSPNEGO
+	cfg.Auth.SPNEGO = SPNEGOConfig{
+		Enabled:          true,
+		ServicePrincipal: "HTTP/seki.corp.example.com",
+		KeytabFile:       "/etc/seki/sekiweb.keytab",
+		Domain:           "corp.example.com",
+		AdminGroups:      []string{"CN=Admins,DC=corp,DC=example,DC=com"},
+	}
+	cfg.Auth.KeytabRotation = KeytabRotationConfig{
+		Enabled:        true,
+		Principal:      "svc_sekiweb",
+		Interval:       config.Duration(720 * time.Hour),
+		AdditionalSPNs: []string{"http/seki.corp.example.com", "HTTP/seki-alt.corp.example.com", "svc_sekiweb"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid keytab_rotation config rejected: %v", err)
+	}
+	eff := cfg.EffectiveKeytabRotation()
+	if eff.Domain != "corp.example.com" || eff.KeytabFile != "/etc/seki/sekiweb.keytab" || eff.Principal != "svc_sekiweb" {
+		t.Fatalf("unexpected inherited EffectiveKeytabRotation: %+v", eff)
+	}
+	// Deduplicated case-insensitively and principal excluded from AdditionalSPNs.
+	if len(eff.AdditionalSPNs) != 2 ||
+		eff.AdditionalSPNs[0] != "http/seki.corp.example.com" ||
+		eff.AdditionalSPNs[1] != "HTTP/seki-alt.corp.example.com" {
+		t.Fatalf("unexpected AdditionalSPNs: %#v", eff.AdditionalSPNs)
+	}
+
+	// Negative/invalid/mutually exclusive keytab rotation settings fail closed.
+	badRot := []struct {
+		name    string
+		kr      KeytabRotationConfig
+		wantSub string
+	}{
+		{"negative interval", KeytabRotationConfig{Interval: config.Duration(-time.Hour)}, "non-negative"},
+		{"drop + retain", KeytabRotationConfig{DropPreviousKVNOs: true, RetainPreviousKVNOs: 1}, "cannot combine"},
+		{"password_length too small", KeytabRotationConfig{PasswordLength: 8}, "password_length"},
+		{"password_length too large", KeytabRotationConfig{PasswordLength: 200}, "password_length"},
+		{"enabled without keytab_file", KeytabRotationConfig{Enabled: true, Domain: "corp.example.com"}, "keytab_file"},
+		{"enabled without domain", KeytabRotationConfig{Enabled: true, KeytabFile: "/etc/seki/k.keytab"}, "domain"},
+	}
+	for _, tc := range badRot {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := DefaultConfig()
+			c.Auth.KeytabRotation = tc.kr
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("Validate() = %v, want substring %q", err, tc.wantSub)
+			}
+		})
+	}
+}

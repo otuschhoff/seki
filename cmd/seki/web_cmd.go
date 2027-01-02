@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	adkrb "github.com/otuschhoff/adkit/kerberos"
 	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/seki/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/otuschhoff/seki/internal/fsutil"
 	"github.com/otuschhoff/seki/logging"
 	"github.com/otuschhoff/seki/web"
+	webauth "github.com/otuschhoff/seki/web/auth"
 )
 
 const (
@@ -74,7 +76,111 @@ func newWebCmd() *cobra.Command {
 	cmd.AddCommand(
 		newInitConfigCmd(),
 		newValidateConfigCmd(&f),
+		newWebKeytabCmd(&f),
 	)
+	return cmd
+}
+
+func newWebKeytabCmd(f *webFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "keytab",
+		Short: "Inspect and rotate Kerberos service principal keytabs via adkit (RFC 3244)",
+	}
+	cmd.AddCommand(
+		newWebKeytabStatusCmd(f),
+		newWebKeytabRotateCmd(f),
+	)
+	return cmd
+}
+
+func newWebKeytabStatusCmd(f *webFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Print resolved keytab rotation settings and principal metadata",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := web.LoadConfig(f.cfgPath)
+			if err != nil {
+				return fmt.Errorf("load sekiweb config: %w", err)
+			}
+			kr := cfg.EffectiveKeytabRotation()
+			intervalStr := kr.Interval.Std().String()
+			if kr.Interval == 0 {
+				intervalStr = adkrb.DefaultPasswordRotationInterval.String()
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(map[string]any{
+				"enabled":               kr.Enabled,
+				"domain":                kr.Domain,
+				"keytab_file":           kr.KeytabFile,
+				"principal":             kr.Principal,
+				"interval":              intervalStr,
+				"retain_previous_kvnos": kr.RetainPreviousKVNOs,
+				"drop_previous_kvnos":   kr.DropPreviousKVNOs,
+				"additional_spns":       kr.AdditionalSPNs,
+			}); err != nil {
+				return fmt.Errorf("encode keytab status: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
+func newWebKeytabRotateCmd(f *webFlags) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "rotate",
+		Short: "Rotate the configured service principal password & keytab via RFC 3244 kpasswd",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := web.LoadConfig(f.cfgPath)
+			if err != nil {
+				return fmt.Errorf("load sekiweb config: %w", err)
+			}
+			kr := cfg.EffectiveKeytabRotation()
+			if kr.KeytabFile == "" || kr.Domain == "" {
+				return errors.New("keytab rotate requires domain and keytab_file in sekiweb config")
+			}
+			rotOpts := web.BuildKeytabRotationOptions(kr, false)
+			rotOpts.Enabled = true
+			rot, err := webauth.NewStandaloneKeytabRotator(kr.Domain, kr.KeytabFile, rotOpts)
+			if err != nil {
+				return fmt.Errorf("init keytab rotator: %w", err)
+			}
+			defer func() {
+				shutCtx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), httpShutdownTO)
+				defer cancel()
+				_ = rot.Close(shutCtx)
+			}()
+
+			var res adkrb.RotationResult
+			if force {
+				res, err = rot.RotatePassword(cmd.Context())
+			} else {
+				res, err = rot.RotatePasswordIfDue(cmd.Context())
+			}
+			if err != nil {
+				return fmt.Errorf("rotate keytab: %w", err)
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(map[string]any{
+				"rotated":        res.Rotated,
+				"principal":      res.Principal,
+				"realm":          res.Realm,
+				"previous_kvno":  res.PreviousKVNO,
+				"new_kvno":       res.NewKVNO,
+				"rotated_at":     res.RotatedAt,
+				"key_age":        res.KeyAge.String(),
+				"kpasswd_server": res.KPasswdServer,
+			}); err != nil {
+				return fmt.Errorf("encode rotation result: %w", err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "Force immediate rotation even if key age is below interval")
 	return cmd
 }
 

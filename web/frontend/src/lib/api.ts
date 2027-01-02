@@ -18,6 +18,8 @@ import type {
   JobConfigUpdate,
   JobRun,
   JobStatus,
+  KeytabRotateResponse,
+  KeytabRotationSummary,
   Order,
   PendingChange,
   PingResponse,
@@ -112,6 +114,8 @@ function getJSON<T>(path: string): Promise<T> {
 export const api = {
   authProviders: () => getJSON<AuthProviders>('/auth/providers'),
   me: () => requestJSON<Identity>('GET', '/api/v1/me'),
+  keytabRotation: () => getJSON<KeytabRotationSummary>('/api/v1/auth/keytab-rotation'),
+  rotateKeytab: () => requestJSON<KeytabRotateResponse>('POST', '/api/v1/auth/keytab-rotation/rotate'),
   logout: () => requestJSON<{ status: string }>('POST', '/auth/logout'),
   ping: () => getJSON<PingResponse>('/api/v1/ping'),
   terminalMode: () => getJSON<TerminalModeResponse>('/api/v1/mode'),

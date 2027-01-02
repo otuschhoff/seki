@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	adkrb "github.com/otuschhoff/adkit/kerberos"
 
 	"github.com/otuschhoff/seki"
 	"github.com/otuschhoff/seki/adapters/timeaccess"
@@ -594,6 +597,139 @@ func TestServerConfigCRUDRBACActorAndStatusPropagation(t *testing.T) {
 	ctrl.crudErr = nil
 	if rr := send(http.MethodDelete, "/api/v1/config/groups/notanumber", adminTok, ``); rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid group id status = %d, want 400", rr.Code)
+	}
+}
+
+type stubKeytabRotator struct {
+	status adkrb.RotationStatus
+	result adkrb.RotationResult
+	err    error
+	calls  int
+}
+
+func (s *stubKeytabRotator) StartPasswordRotation() error { return nil }
+func (s *stubKeytabRotator) RotatePassword(context.Context) (adkrb.RotationResult, error) {
+	s.calls++
+	if s.err != nil {
+		return adkrb.RotationResult{}, s.err
+	}
+	s.status.CurrentKVNO = s.result.NewKVNO
+	s.status.LastRotatedAt = s.result.RotatedAt
+	return s.result, nil
+}
+
+func (s *stubKeytabRotator) RotatePasswordIfDue(ctx context.Context) (adkrb.RotationResult, error) {
+	return s.RotatePassword(ctx)
+}
+func (s *stubKeytabRotator) RotationStatus() adkrb.RotationStatus { return s.status }
+func (s *stubKeytabRotator) Close(context.Context) error          { return nil }
+
+func TestServerKeytabRotationEndpointsRBACAndReload(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	rot := &stubKeytabRotator{
+		status: adkrb.RotationStatus{
+			Enabled:      true,
+			Background:   true,
+			Interval:     30 * 24 * time.Hour,
+			Principal:    "svc_sekiweb",
+			Realm:        "CORP.EXAMPLE.COM",
+			CurrentKVNO:  3,
+			KeyTimestamp: now.Add(-48 * time.Hour),
+		},
+		result: adkrb.RotationResult{
+			Rotated:       true,
+			Principal:     "svc_sekiweb",
+			Realm:         "CORP.EXAMPLE.COM",
+			PreviousKVNO:  3,
+			NewKVNO:       4,
+			RotatedAt:     now,
+			KPasswdServer: "dc01.corp.example.com:464",
+		},
+	}
+	reloads := 0
+	cfg := DefaultConfig()
+	cfg.Auth.KeytabRotation = KeytabRotationConfig{
+		Enabled:    true,
+		Domain:     "corp.example.com",
+		KeytabFile: "/etc/seki/sekiweb.keytab",
+		Principal:  "svc_sekiweb",
+	}
+	sessions := auth.NewSessionStore(auth.SessionStoreOptions{
+		CookieName:   cfg.Session.CookieName,
+		SecureCookie: true,
+	})
+	srv, err := NewServer(t.Context(), ServerOptions{
+		Config:        cfg,
+		Control:       &fakeControlClient{},
+		Version:       "0.7.0-test",
+		Sessions:      sessions,
+		KeytabRotator: rot,
+		ReloadKeytab: func() error {
+			reloads++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	handler := srv.Handler()
+
+	viewerTok, _ := sessions.Create(auth.Identity{Subject: "v1", Username: "viewer@corp.example.com", Role: auth.RoleViewer, Provider: "oidc"})
+	opTok, _ := sessions.Create(auth.Identity{Subject: "o1", Username: "op@corp.example.com", Role: auth.RoleOperator, Provider: "oidc"})
+	adminTok, _ := sessions.Create(auth.Identity{Subject: "a1", Username: "admin@corp.example.com", Role: auth.RoleAdmin, Provider: "oidc"})
+
+	send := func(method, path, tok string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		req.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: tok})
+		if method == http.MethodPost {
+			req.Header.Set(csrfHeaderName, csrfHeaderValue)
+			req.Header.Set("Origin", DefaultExternalURL)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Viewer can inspect redacted rotation status.
+	stRR := send(http.MethodGet, "/api/v1/auth/keytab-rotation", viewerTok)
+	if stRR.Code != http.StatusOK || !strings.Contains(stRR.Body.String(), `"current_kvno":3`) || !strings.Contains(stRR.Body.String(), `"svc_sekiweb"`) {
+		t.Fatalf("GET keytab-rotation = (%d, %q)", stRR.Code, stRR.Body.String())
+	}
+
+	// 2. Viewer and Operator are forbidden (403) from forcing keytab rotation.
+	for _, tok := range []string{viewerTok, opTok} {
+		if rr := send(http.MethodPost, "/api/v1/auth/keytab-rotation/rotate", tok); rr.Code != http.StatusForbidden {
+			t.Fatalf("non-admin POST rotate = %d, want 403", rr.Code)
+		}
+	}
+
+	// 3. Admin rotates keytab and triggers acceptor Reload().
+	rotRR := send(http.MethodPost, "/api/v1/auth/keytab-rotation/rotate", adminTok)
+	if rotRR.Code != http.StatusOK || !strings.Contains(rotRR.Body.String(), `"new_kvno":4`) || reloads != 1 || rot.calls != 1 {
+		t.Fatalf("admin POST rotate = (%d, reloads=%d, calls=%d, body=%q)", rotRR.Code, reloads, rot.calls, rotRR.Body.String())
+	}
+
+	// 4. Rotation failure returns 502 Bad Gateway.
+	rot.err = errors.New("kpasswd unreachable")
+	if failRR := send(http.MethodPost, "/api/v1/auth/keytab-rotation/rotate", adminTok); failRR.Code != http.StatusBadGateway {
+		t.Fatalf("failed POST rotate = %d, want 502", failRR.Code)
+	}
+
+	// 5. Server without rotator returns 503 Service Unavailable on rotate.
+	_, disabledSessions, disabledHandler := newTestWebServer(t, &fakeControlClient{})
+	disAdminTok, _ := disabledSessions.Create(auth.Identity{Subject: "a2", Username: "admin@corp.example.com", Role: auth.RoleAdmin, Provider: "oidc"})
+	disReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/auth/keytab-rotation/rotate", nil)
+	disReq.AddCookie(&http.Cookie{Name: DefaultSecureCookieName, Value: disAdminTok})
+	disReq.Header.Set(csrfHeaderName, csrfHeaderValue)
+	disReq.Header.Set("Origin", DefaultExternalURL)
+	disReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	disRR := httptest.NewRecorder()
+	disabledHandler.ServeHTTP(disRR, disReq)
+	if disRR.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled POST rotate = %d, want 503", disRR.Code)
 	}
 }
 

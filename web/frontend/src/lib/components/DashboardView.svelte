@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { Activity, Cpu, Database, Download, ListChecks, RefreshCw, Zap } from '@lucide/svelte';
-  import type { DaemonEvent, DBHealthResponse, Order, PingResponse, TerminalInfo } from '../../types';
+  import { Activity, Cpu, Database, Download, KeyRound, ListChecks, RefreshCw, Zap } from '@lucide/svelte';
+  import type {
+    DaemonEvent,
+    DBHealthResponse,
+    KeytabRotationSummary,
+    Order,
+    PingResponse,
+    TerminalInfo
+  } from '../../types';
   import { formatTimestamp, formatUptime } from '../format';
   import { t } from '../i18n.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -11,14 +18,17 @@
     dbHealth: DBHealthResponse | null;
     orders: Order[];
     events: DaemonEvent[];
+    keytabRotation?: KeytabRotationSummary | null;
     isAdmin: boolean;
     isOperator?: boolean;
     busyProbe: boolean;
     busySync: boolean;
     busyBundle: boolean;
+    busyKeytabRotate?: boolean;
     onProbeAll: () => void;
     onTriggerSync: () => void;
     onDownloadBundle: () => void;
+    onRotateKeytab?: () => void;
     onRefresh: () => void;
   }
 
@@ -28,14 +38,17 @@
     dbHealth,
     orders,
     events,
+    keytabRotation = null,
     isAdmin,
     isOperator = false,
     busyProbe,
     busySync,
     busyBundle,
+    busyKeytabRotate = false,
     onProbeAll,
     onTriggerSync,
     onDownloadBundle,
+    onRotateKeytab,
     onRefresh
   }: Props = $props();
 
@@ -187,6 +200,53 @@
       </div>
     </div>
   </div>
+
+  {#if keytabRotation?.configured}
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/75 px-4 py-3 text-xs">
+      <div class="flex flex-wrap items-center gap-3">
+        <KeyRound class="h-4 w-4 text-sky-400" />
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-slate-200">Kerberos Keytab Rotation</span>
+            <StatusBadge
+              tone={keytabRotation.last_error ? 'error' : keytabRotation.enabled ? 'ok' : 'muted'}
+              label={keytabRotation.last_error ? 'Error' : keytabRotation.enabled ? 'Active' : 'Disabled'}
+              dot
+            />
+          </div>
+          <div class="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-400">
+            <span>
+              principal: {keytabRotation.principal || '-'}{keytabRotation.realm ? `@${keytabRotation.realm}` : ''}
+            </span>
+            {#if keytabRotation.current_kvno}
+              <span>KVNO: {keytabRotation.current_kvno}</span>
+            {/if}
+            {#if keytabRotation.interval}
+              <span>interval: {keytabRotation.interval}</span>
+            {/if}
+            {#if keytabRotation.next_rotation_at}
+              <span>next: {formatTimestamp(keytabRotation.next_rotation_at)}</span>
+            {/if}
+          </div>
+          {#if keytabRotation.last_error}
+            <div class="mt-1 font-mono text-[11px] text-rose-300">{keytabRotation.last_error}</div>
+          {/if}
+        </div>
+      </div>
+      {#if isAdmin && keytabRotation.enabled && onRotateKeytab}
+        <button
+          type="button"
+          onclick={onRotateKeytab}
+          disabled={busyKeytabRotate}
+          data-testid="rotate-keytab-btn"
+          class="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+        >
+          <KeyRound class="h-3.5 w-3.5 text-sky-400" />
+          {busyKeytabRotate ? 'Rotating…' : 'Rotate Keytab'}
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <div class="rounded-lg border border-slate-800 bg-slate-900/70">
     <div class="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">

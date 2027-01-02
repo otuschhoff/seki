@@ -73,6 +73,34 @@ func TestSekiwebCLI_VersionInitAndValidateConfig(t *testing.T) {
 	if _, _, err := execWebCLI(t, "validate-config", "-c", badPath); err == nil {
 		t.Fatal("expected validate-config to reject invalid config")
 	}
+
+	// 6. web keytab status prints resolved keytab_rotation JSON.
+	ktYAML := `
+external_url: "https://seki.corp.example.com"
+tls:
+  cert_file: "/etc/seki/sekiweb.crt"
+  key_file: "/etc/seki/sekiweb.key"
+auth:
+  mode: "spnego"
+  spnego:
+    enabled: true
+    service_principal: "HTTP/seki.corp.example.com"
+    keytab_file: "/etc/seki/http_sekiweb.keytab"
+    domain: "corp.example.com"
+    admin_groups:
+      - "CN=GG-Seki-Admins,DC=corp,DC=example,DC=com"
+  keytab_rotation:
+    enabled: true
+    principal: "svc_sekiweb"
+`
+	ktCfgPath := filepath.Join(tmp, "sekiweb-kt.yaml")
+	if err := os.WriteFile(ktCfgPath, []byte(ktYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ktOut, _, err := execWebCLI(t, "keytab", "status", "-c", ktCfgPath)
+	if err != nil || !strings.Contains(ktOut, `"enabled": true`) || !strings.Contains(ktOut, `"svc_sekiweb"`) || !strings.Contains(ktOut, `"HTTP/seki.corp.example.com"`) {
+		t.Fatalf("web keytab status = (%q, %v)", ktOut, err)
+	}
 }
 
 func TestRunWebServer_HealthzAndGracefulShutdown(t *testing.T) {
